@@ -3,6 +3,11 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- The bundled Cesium widgets, workers, and WebAssembly bindings generate scripts at runtime. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self' blob: 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://tile.openstreetmap.org; worker-src 'self' blob:; font-src 'self' data:; base-uri 'none'; form-action 'none'"
+    />
     <title>Earth Explorer</title>
     <link rel="stylesheet" href="./node_modules/cesium/Build/Cesium/Widgets/widgets.css" />
     <link rel="stylesheet" href="./styles.css" />
@@ -14,7 +19,10 @@
         <div class="hud">
           <h1>Earth Explorer</h1>
           <p>Drag to rotate, scroll/pinch to zoom to street level.</p>
-          <pre id="debug-log" class="debug-log" aria-live="polite">[boot] waiting...</pre>
+          <details>
+            <summary>Diagnostics</summary>
+            <pre id="debug-log" class="debug-log">[boot] waiting...</pre>
+          </details>
         </div>
         <div id="fatal-error" class="fatal-error" hidden></div>
       </section>
@@ -23,20 +31,24 @@
         <header class="chat-header">
           <h2>Navigator</h2>
           <p>Try: <code>show me Paris</code></p>
+          <p id="backend-status" role="status">Starting the geocoding service…</p>
         </header>
 
         <section id="chat-log" class="chat-log" aria-live="polite"></section>
 
         <form id="chat-form" class="chat-form">
+          <label for="chat-input">Place or travel command</label>
           <input
             id="chat-input"
             type="text"
             name="command"
             placeholder="Type an instruction..."
             autocomplete="off"
+            maxlength="220"
+            disabled
             required
           />
-          <button type="submit">Send</button>
+          <button type="submit" disabled>Send</button>
         </form>
       </aside>
     </main>

@@ -1,56 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-printf "\n[1/5] Installing npm dependencies...\n"
-npm install
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-printf "\n[2/5] Syncing Python backend environment with uv...\n"
-if command -v uv >/dev/null 2>&1; then
-  uv sync --project backend --no-install-project
-  printf "  ok   uv environment synced\n"
-else
-  printf "  warn uv not found (backend cannot run)\n"
+if ! command -v uv >/dev/null 2>&1; then
+  printf 'Install uv as described in README.md and run setup again.\n' >&2
+  exit 1
 fi
 
-printf "\n[3/5] Verifying required local files...\n"
-required=(
-  "node_modules/cesium/Build/Cesium/Cesium.js"
-  "node_modules/cesium/Build/Cesium/Widgets/widgets.css"
-  "index.html"
-  "boot.js"
-  "app.js"
-  "styles.css"
-  "main.js"
-  "backend/main.py"
-  "backend/pyproject.toml"
-  "backend/uv.lock"
-)
+printf '\n[1/3] Installing npm dependencies from the lockfile...\n'
+npm ci
 
-for file in "${required[@]}"; do
-  if [[ -f "$file" ]]; then
-    printf "  ok   %s\n" "$file"
-  else
-    printf "  miss %s\n" "$file"
+printf '\n[2/3] Verifying Electron and Cesium...\n'
+./node_modules/.bin/electron --version
+for file in node_modules/cesium/Build/Cesium/{Cesium.js,Widgets/widgets.css}; do
+  if [[ ! -f "$file" ]]; then
+    printf 'Missing Cesium asset: %s\n' "$file" >&2
     exit 1
   fi
 done
 
-printf "\n[4/5] Checking network endpoints used at runtime...\n"
-if command -v curl >/dev/null 2>&1; then
-  if curl -sSf --max-time 10 "https://tile.openstreetmap.org/0/0/0.png" >/dev/null; then
-    printf "  ok   OSM tiles reachable\n"
-  else
-    printf "  warn OSM tiles not reachable (street imagery will fail)\n"
-  fi
+printf '\n[3/3] Syncing the Python desktop backend from the lockfile...\n'
+uv sync --project backend --locked
 
-  if curl -sSf --max-time 10 "https://nominatim.openstreetmap.org/search?q=Paris&format=json&limit=1" >/dev/null; then
-    printf "  ok   Nominatim geocoding reachable\n"
-  else
-    printf "  warn Nominatim not reachable (chat search via backend will fail)\n"
-  fi
-else
-  printf "  warn curl not available; skipped endpoint checks\n"
-fi
-
-printf "\n[5/5] Setup complete.\n"
-printf "Run: npm start\n\n"
+printf '\nSetup complete. Run npm start.\n'

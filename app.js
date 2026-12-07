@@ -52,24 +52,11 @@ function parseLocationCommand(raw) {
 }
 
 async function geocode(query) {
-  const url = "http://127.0.0.1:8000/api/query";
-
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ action: "geocode", q: query }),
-  });
-
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const detail = payload?.detail ? `: ${payload.detail}` : "";
-    throw new Error(`Backend geocoding failed with ${response.status}${detail}`);
+  const { result, error } = await window.earthExplorer.geocode(query);
+  if (error) {
+    throw new Error(error);
   }
-
-  return payload.result || null;
+  return result;
 }
 
 async function boot() {
@@ -77,21 +64,33 @@ async function boot() {
     throw new Error("Cesium failed to load from local node_modules.");
   }
   debug("Boot start");
-  debug("Geocoding route: POST http://127.0.0.1:8000/api/query");
 
   const globeContainer = document.getElementById("globe-container");
   const chatForm = document.getElementById("chat-form");
   const chatInput = document.getElementById("chat-input");
   const chatLog = document.getElementById("chat-log");
+  const status = document.getElementById("backend-status");
 
-  if (!globeContainer || !chatForm || !chatInput || !chatLog) {
+  if (!globeContainer || !chatForm || !chatInput || !chatLog || !status) {
     throw new Error("Required DOM elements are missing.");
   }
 
   debug("Initializing Cesium viewer");
 
+  const osmProvider = new CesiumLib.OpenStreetMapImageryProvider({
+    url: "https://tile.openstreetmap.org/",
+    credit: new CesiumLib.Credit(
+      '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap contributors</a>',
+      true
+    ),
+  });
+  osmProvider.errorEvent.addEventListener((error) => {
+    debug(`OSM imagery error: ${error.message || "unknown tile error"}`, "error");
+  });
+
   const viewerOptions = {
     animation: false,
+    baseLayer: new CesiumLib.ImageryLayer(osmProvider),
     baseLayerPicker: false,
     geocoder: false,
     homeButton: false,
@@ -106,28 +105,6 @@ async function boot() {
 
   const viewer = new CesiumLib.Viewer("globe-container", viewerOptions);
   viewer.scene.globe.baseColor = CesiumLib.Color.BLACK;
-
-  // Always attach imagery explicitly for cross-version reliability.
-  let osmProvider;
-  if (typeof CesiumLib.OpenStreetMapImageryProvider.fromUrl === "function") {
-    debug("Using OSM provider via fromUrl()");
-    osmProvider = await CesiumLib.OpenStreetMapImageryProvider.fromUrl("https://tile.openstreetmap.org/");
-  } else {
-    debug("Using OSM provider via constructor");
-    osmProvider = new CesiumLib.OpenStreetMapImageryProvider({
-      url: "https://tile.openstreetmap.org/",
-    });
-  }
-
-  if (osmProvider?.errorEvent?.addEventListener) {
-    osmProvider.errorEvent.addEventListener((err) => {
-      debug(`OSM imagery error: ${err?.message || "unknown tile error"}`, "error");
-    });
-  }
-
-  viewer.imageryLayers.removeAll();
-  viewer.imageryLayers.addImageryProvider(osmProvider);
-  debug("OSM imagery layer attached");
 
   viewer.scene.globe.enableLighting = true;
   viewer.camera.setView({
@@ -148,6 +125,7 @@ async function boot() {
     show: false,
   });
   let activeShapeDataSource = null;
+  let latestSearch = 0;
 
   function clearActiveShape() {
     if (activeShapeDataSource) {
@@ -156,12 +134,10 @@ async function boot() {
     }
   }
 
-  async function showShape(feature) {
-    if (!feature?.geometry || !feature.geometry.type) {
-      return false;
+  async function loadShape(feature) {
+    if (feature.kind !== "shape" || !feature.geometry) {
+      return null;
     }
-
-    clearActiveShape();
 
     const geojsonFeature = {
       type: "Feature",
@@ -178,9 +154,6 @@ async function boot() {
       clampToGround: true,
     });
 
-    activeShapeDataSource = ds;
-    viewer.dataSources.add(ds);
-
     // Normalize styling across polygon and line features.
     ds.entities.values.forEach((entity) => {
       if (entity.polygon) {
@@ -194,11 +167,7 @@ async function boot() {
       }
     });
 
-    await viewer.flyTo(ds, {
-      duration: 2.0,
-      offset: new CesiumLib.HeadingPitchRange(0, CesiumLib.Math.toRadians(-50), 0),
-    });
-    return true;
+    return ds;
   }
 
   function addMessage(text, role = "bot") {
@@ -209,7 +178,6 @@ async function boot() {
     chatLog.scrollTop = chatLog.scrollHeight;
   }
 
-  addMessage("Ready. Ask for a place with 'show me <location>'.");
   debug("Scene initialized; drag to rotate and scroll to zoom to streets.");
 
   chatForm.addEventListener("submit", async (event) => {
@@ -217,17 +185,22 @@ async function boot() {
     const raw = chatInput.value;
     const location = parseLocationCommand(raw);
 
-    if (!location) {
+    if (!location || chatInput.disabled) {
       return;
     }
 
+    const search = ++latestSearch;
+    viewer.camera.cancelFlight();
     addMessage(raw, "user");
     chatInput.value = "";
+    status.textContent = `Looking for ${location}…`;
 
     try {
-      addMessage(`Looking for ${location}...`);
       debug(`Geocoding: ${location}`);
       const result = await geocode(location);
+      if (search !== latestSearch) {
+        return;
+      }
 
       if (!result) {
         addMessage(`I could not find '${location}'. Try a more specific name.`);
@@ -236,17 +209,42 @@ async function boot() {
 
       const lat = Number(result.lat);
       const lon = Number(result.lon);
-      const drewShape = await showShape(result);
-
-      if (!drewShape) {
-        clearActiveShape();
+      const shape = await loadShape(result).catch((error) => {
+        debug(`Could not load geometry: ${error.message}`, "error");
+        return null;
+      });
+      if (search !== latestSearch) {
+        return;
+      }
+      if (shape) {
+        shape.show = false;
+        await viewer.dataSources.add(shape);
+        if (search !== latestSearch) {
+          viewer.dataSources.remove(shape, true);
+          return;
+        }
       }
 
+      clearActiveShape();
       const placePoint = CesiumLib.Cartesian3.fromDegrees(lon, lat, 0);
       marker.position = placePoint;
       marker.show = true;
 
-      if (!drewShape) {
+      if (shape) {
+        activeShapeDataSource = shape;
+        shape.show = true;
+        const moved = await viewer.flyTo(shape, {
+          duration: 2.0,
+          offset: new CesiumLib.HeadingPitchRange(0, CesiumLib.Math.toRadians(-50), 0),
+        });
+        if (search !== latestSearch) {
+          return;
+        }
+        if (!moved) {
+          clearActiveShape();
+        }
+      }
+      if (!activeShapeDataSource) {
         viewer.camera.flyToBoundingSphere(new CesiumLib.BoundingSphere(placePoint, 1200), {
           duration: 2.0,
           offset: new CesiumLib.HeadingPitchRange(0, CesiumLib.Math.toRadians(-45), 9000),
@@ -255,11 +253,17 @@ async function boot() {
 
       addMessage(`Showing ${result.display_name}`);
       debug(
-        `Fly-to target lat=${lat.toFixed(4)} lon=${lon.toFixed(4)} mode=${drewShape ? "shape" : "point"}`
+        `Fly-to target lat=${lat.toFixed(4)} lon=${lon.toFixed(4)} mode=${activeShapeDataSource ? "shape" : "point"}`
       );
     } catch (error) {
-      addMessage("Lookup failed. Check your network connection and try again.");
-      debug(`Geocode failed: ${error.message}`, "error");
+      if (search === latestSearch) {
+        addMessage(`Lookup failed. ${error.message}`);
+        debug(`Geocode failed: ${error.message}`, "error");
+      }
+    } finally {
+      if (search === latestSearch) {
+        status.textContent = "";
+      }
     }
   });
 
@@ -270,6 +274,23 @@ async function boot() {
       debug("Render heartbeat OK (120 frames)");
     }
   });
+
+  if (!window.earthExplorer) {
+    status.textContent = "Launch Earth Explorer with npm start to use place search.";
+    return;
+  }
+  try {
+    const { error } = await window.earthExplorer.backendStatus();
+    if (error) {
+      status.textContent = error;
+      return;
+    }
+    status.textContent = "";
+    chatInput.disabled = false;
+    chatForm.querySelector("button").disabled = false;
+  } catch (error) {
+    status.textContent = `Could not connect to the geocoding service. ${error.message}`;
+  }
 }
 
 boot().catch((error) => {

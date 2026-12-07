@@ -3,14 +3,18 @@
   "version": "1.0.0",
   "description": "Desktop 3D globe explorer with chat navigation",
   "main": "main.js",
+  "engines": {
+    "node": ">=26.14.0 <27"
+  },
   "scripts": {
     "setup": "./scripts/setup.sh",
-    "start": "electron ."
+    "start": "electron .",
+    "test": "node --test"
   },
   "devDependencies": {
-    "electron": "^33.2.1"
+    "electron": "45.6.1"
   },
   "dependencies": {
-    "cesium": "^1.138.0"
+    "cesium": "1.148.1"
   }
 }

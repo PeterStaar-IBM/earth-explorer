@@ -1,81 +1,85 @@
-const { app, BrowserWindow } = require("electron");
-const path = require("path");
-const { spawn } = require("child_process");
+const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+const { startBackend } = require("./backend-process");
 
-let backendProc = null;
+const page = path.join(__dirname, "index.html");
+const pageUrl = pathToFileURL(page).href;
+const attributionLinks = new Set([
+  "https://www.openstreetmap.org/copyright",
+  "https://cesium.com/",
+]);
 
-function startBackend() {
-  if (backendProc) {
-    return;
+function registerBackendHandlers(backend) {
+  function handle(channel, action) {
+    ipcMain.handle(channel, async (event, ...args) => {
+      if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== pageUrl) {
+        return { error: "This window cannot use the geocoding service." };
+      }
+      try {
+        return { result: await action(...args) };
+      } catch (error) {
+        return { error: error.message };
+      }
+    });
   }
 
-  const uvCmd = process.platform === "win32" ? "uv.exe" : "uv";
-  const args = [
-    "run",
-    "--project",
-    "backend",
-    "uvicorn",
-    "backend.main:app",
-    "--host",
-    "127.0.0.1",
-    "--port",
-    "8000",
-  ];
-
-  backendProc = spawn(uvCmd, args, {
-    cwd: __dirname,
-    stdio: ["ignore", "pipe", "pipe"],
+  handle("backend:status", () => backend.status());
+  handle("backend:geocode", (query) => {
+    if (typeof query !== "string" || !query.trim() || Array.from(query.trim()).length > 200) {
+      throw new Error("Enter a place name between 1 and 200 characters.");
+    }
+    return backend.geocode(query.trim());
   });
-
-  backendProc.stdout.on("data", (chunk) => {
-    process.stdout.write(`[backend] ${chunk}`);
-  });
-
-  backendProc.stderr.on("data", (chunk) => {
-    process.stderr.write(`[backend] ${chunk}`);
-  });
-
-  backendProc.on("exit", (code, signal) => {
-    console.log(`[backend] exited code=${code} signal=${signal}`);
-    backendProc = null;
-  });
-
-  backendProc.on("error", (error) => {
-    console.error(`[backend] failed to start: ${error.message}`);
-    backendProc = null;
-  });
-}
-
-function stopBackend() {
-  if (!backendProc) {
-    return;
-  }
-
-  backendProc.kill("SIGTERM");
-  backendProc = null;
 }
 
 function createWindow() {
   const win = new BrowserWindow({
     width: 1500,
     height: 920,
-    minWidth: 1000,
+    minWidth: 800,
     minHeight: 700,
     backgroundColor: "#05070d",
     title: "Earth Explorer",
     autoHideMenuBar: true,
     webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
   });
 
-  win.loadFile(path.join(__dirname, "index.html"));
+  function openAttribution(url) {
+    if (attributionLinks.has(url)) {
+      shell.openExternal(url).catch((error) => console.error(error.message));
+    }
+  }
+
+  win.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  win.webContents.session.webRequest.onBeforeSendHeaders(
+    { urls: ["https://tile.openstreetmap.org/*"] },
+    (details, callback) => {
+      const requestHeaders = details.requestHeaders;
+      requestHeaders["User-Agent"] = `EarthExplorer/${app.getVersion()} (desktop-app)`;
+      callback({ requestHeaders });
+    }
+  );
+  win.webContents.on("will-navigate", (event, url) => {
+    event.preventDefault();
+    openAttribution(url);
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openAttribution(url);
+    return { action: "deny" };
+  });
+  win.loadFile(page).catch((error) => console.error(error.message));
 }
 
 app.whenReady().then(() => {
-  startBackend();
+  const backend = startBackend(__dirname);
+  registerBackendHandlers(backend);
+  app.once("before-quit", () => backend.stop());
   createWindow();
 
   app.on("activate", () => {
@@ -83,10 +87,6 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
-});
-
-app.on("before-quit", () => {
-  stopBackend();
 });
 
 app.on("window-all-closed", () => {
