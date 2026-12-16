@@ -30,13 +30,14 @@
       <aside class="chat-panel" aria-label="Location chat interface">
         <header class="chat-header">
           <h2>Navigator</h2>
-          <p>Try: <code>show me Paris</code></p>
+          <p>Try: <code>show me Paris</code> or type <code>/</code> for commands</p>
           <p id="backend-status" role="status">Starting the geocoding service…</p>
         </header>
 
         <section id="chat-log" class="chat-log" aria-live="polite"></section>
 
         <form id="chat-form" class="chat-form">
+          <div id="suggestions" class="suggestions" role="listbox" aria-label="Commands" hidden></div>
           <label for="chat-input">Place or travel command</label>
           <input
             id="chat-input"
@@ -44,6 +45,10 @@
             name="command"
             placeholder="Type an instruction..."
             autocomplete="off"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="suggestions"
+            aria-expanded="false"
             maxlength="220"
             disabled
             required
@@ -53,6 +58,7 @@
       </aside>
     </main>
 
+    <script defer src="./commands.js"></script>
     <script defer src="./boot.js"></script>
   </body>
 </html>

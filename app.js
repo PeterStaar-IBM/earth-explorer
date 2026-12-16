@@ -1,5 +1,8 @@
 const CesiumLib = window.Cesium;
 
+const STARTING_MESSAGE = "Starting the geocoding service…";
+const HOME_VIEW = { longitude: 0, latitude: 15, height: 22_000_000 };
+const MAX_CAMERA_HEIGHT = 50_000_000;
 const MAX_LOG_LINES = 14;
 const debugEl = document.getElementById("debug-log");
 const fatalEl = document.getElementById("fatal-error");
@@ -37,20 +40,6 @@ window.addEventListener("unhandledrejection", (event) => {
   debug(`Unhandled rejection: ${String(event.reason)}`, "error");
 });
 
-function parseLocationCommand(raw) {
-  const input = raw.trim();
-  if (!input) {
-    return null;
-  }
-
-  const match = input.match(/^(show me|go to|fly to)\s+(.+)$/i);
-  if (match) {
-    return match[2].trim();
-  }
-
-  return input;
-}
-
 async function geocode(query) {
   const { result, error } = await window.earthExplorer.geocode(query);
   if (error) {
@@ -70,8 +59,9 @@ async function boot() {
   const chatInput = document.getElementById("chat-input");
   const chatLog = document.getElementById("chat-log");
   const status = document.getElementById("backend-status");
+  const suggestions = document.getElementById("suggestions");
 
-  if (!globeContainer || !chatForm || !chatInput || !chatLog || !status) {
+  if (!globeContainer || !chatForm || !chatInput || !chatLog || !status || !suggestions) {
     throw new Error("Required DOM elements are missing.");
   }
 
@@ -107,9 +97,10 @@ async function boot() {
   viewer.scene.globe.baseColor = CesiumLib.Color.BLACK;
 
   viewer.scene.globe.enableLighting = true;
-  viewer.camera.setView({
-    destination: CesiumLib.Cartesian3.fromDegrees(0, 15, 22000000),
-  });
+  const homePosition = CesiumLib.Cartesian3.fromDegrees(
+    HOME_VIEW.longitude, HOME_VIEW.latitude, HOME_VIEW.height
+  );
+  viewer.camera.setView({ destination: homePosition });
 
   debug("Cesium viewer ready");
 
@@ -180,19 +171,25 @@ async function boot() {
 
   debug("Scene initialized; drag to rotate and scroll to zoom to streets.");
 
-  chatForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const raw = chatInput.value;
-    const location = parseLocationCommand(raw);
-
-    if (!location || chatInput.disabled) {
-      return;
-    }
-
-    const search = ++latestSearch;
+  function cancelSearch() {
+    latestSearch += 1;
     viewer.camera.cancelFlight();
-    addMessage(raw, "user");
-    chatInput.value = "";
+    status.textContent = "";
+  }
+
+  function zoom(direction) {
+    cancelSearch();
+    const { height } = viewer.camera.positionCartographic;
+    if (direction === "in") {
+      viewer.camera.zoomIn(height / 2);
+    } else if (height < MAX_CAMERA_HEIGHT) {
+      viewer.camera.zoomOut(height);
+    }
+  }
+
+  async function goTo(location) {
+    cancelSearch();
+    const search = latestSearch;
     status.textContent = `Looking for ${location}…`;
 
     try {
@@ -265,6 +262,115 @@ async function boot() {
         status.textContent = "";
       }
     }
+  }
+
+  const actions = {
+    go: goTo,
+    zoom,
+    home() {
+      cancelSearch();
+      viewer.camera.flyTo({ destination: homePosition, duration: 2.0 });
+    },
+    clear() {
+      cancelSearch();
+      clearActiveShape();
+      marker.show = false;
+    },
+    help() {
+      addMessage(helpText());
+    },
+    async bye() {
+      addMessage("Goodbye!");
+      const { error } = await window.earthExplorer.quit();
+      if (error) {
+        addMessage(error);
+      }
+    },
+  };
+
+  let selected = 0;
+
+  function renderSuggestions() {
+    const matches = suggestCommands(chatInput.value);
+    selected = Math.max(0, Math.min(selected, matches.length - 1));
+    suggestions.replaceChildren(...matches.map((command, index) => {
+      const option = document.createElement("div");
+      option.id = `suggestion-${command.name}`;
+      option.className = "suggestion";
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", String(index === selected));
+      const usage = document.createElement("code");
+      usage.textContent = commandUsage(command);
+      option.append(usage, command.description);
+      // Keep the focus in the input while clicking.
+      option.addEventListener("mousedown", (event) => event.preventDefault());
+      option.addEventListener("click", () => complete(command));
+      return option;
+    }));
+    suggestions.hidden = matches.length === 0;
+    chatInput.setAttribute("aria-expanded", String(matches.length > 0));
+    if (matches.length) {
+      chatInput.setAttribute("aria-activedescendant", `suggestion-${matches[selected].name}`);
+    } else {
+      chatInput.removeAttribute("aria-activedescendant");
+    }
+    return matches;
+  }
+
+  function hideSuggestions() {
+    suggestions.hidden = true;
+    chatInput.setAttribute("aria-expanded", "false");
+    chatInput.removeAttribute("aria-activedescendant");
+  }
+
+  function complete(command) {
+    chatInput.value = `/${command.name}${command.argument ? " " : ""}`;
+    hideSuggestions();
+    chatInput.focus();
+  }
+
+  chatInput.addEventListener("input", () => {
+    selected = 0;
+    renderSuggestions();
+  });
+  chatInput.addEventListener("blur", hideSuggestions);
+  chatInput.addEventListener("keydown", (event) => {
+    if (suggestions.hidden || event.isComposing) {
+      return;
+    }
+    const matches = suggestCommands(chatInput.value);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      selected = (selected + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
+      renderSuggestions();
+    } else if (event.key === "Tab" && !event.shiftKey) {
+      event.preventDefault();
+      complete(matches[selected]);
+    } else if (event.key === "Enter" && !parseInput(chatInput.value)?.name) {
+      // Enter completes a partly typed command and runs a complete one.
+      event.preventDefault();
+      complete(matches[selected]);
+    } else if (event.key === "Escape") {
+      hideSuggestions();
+    }
+  });
+
+  chatForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const raw = chatInput.value;
+    const command = parseInput(raw);
+    if (!command || chatInput.disabled) {
+      return;
+    }
+
+    addMessage(raw, "user");
+    chatInput.value = "";
+    hideSuggestions();
+    if (command.error) {
+      addMessage(command.error);
+      return;
+    }
+    await actions[command.name](command.argument);
   });
 
   let frames = 0;
@@ -279,15 +385,16 @@ async function boot() {
     status.textContent = "Launch Earth Explorer with npm start to use place search.";
     return;
   }
+  // Commands work without the backend; place searches wait until it is ready.
+  chatInput.disabled = false;
+  chatForm.querySelector("button").disabled = false;
   try {
     const { error } = await window.earthExplorer.backendStatus();
     if (error) {
       status.textContent = error;
-      return;
+    } else if (status.textContent === STARTING_MESSAGE) {
+      status.textContent = "";
     }
-    status.textContent = "";
-    chatInput.disabled = false;
-    chatForm.querySelector("button").disabled = false;
   } catch (error) {
     status.textContent = `Could not connect to the geocoding service. ${error.message}`;
   }

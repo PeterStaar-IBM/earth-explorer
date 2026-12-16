@@ -10,11 +10,11 @@ const attributionLinks = new Set([
   "https://cesium.com/",
 ]);
 
-function registerBackendHandlers(backend) {
+function registerHandlers(backend) {
   function handle(channel, action) {
     ipcMain.handle(channel, async (event, ...args) => {
       if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== pageUrl) {
-        return { error: "This window cannot use the geocoding service." };
+        return { error: "This window cannot control Earth Explorer." };
       }
       try {
         return { result: await action(...args) };
@@ -30,6 +30,10 @@ function registerBackendHandlers(backend) {
       throw new Error("Enter a place name between 1 and 200 characters.");
     }
     return backend.geocode(query.trim());
+  });
+  // Quitting also stops the backend, through the before-quit handler.
+  handle("app:quit", () => {
+    setImmediate(() => app.quit());
   });
 }
 
@@ -78,7 +82,7 @@ function createWindow() {
 
 app.whenReady().then(() => {
   const backend = startBackend(__dirname);
-  registerBackendHandlers(backend);
+  registerHandlers(backend);
   app.once("before-quit", () => backend.stop());
   createWindow();
 

@@ -1,0 +1,59 @@
+// The single list of slash commands. It drives parsing, /help and the suggestions.
+const COMMANDS = [
+  { name: "go", argument: "<place>", description: "Fly to a place" },
+  { name: "zoom", argument: "in|out", choices: ["in", "out"], description: "Zoom in or out" },
+  { name: "home", description: "Return to the full globe" },
+  { name: "clear", description: "Remove the marker and shape" },
+  { name: "help", description: "List the commands" },
+  { name: "bye", aliases: ["quit", "exit"], description: "Close Earth Explorer" },
+];
+
+function commandUsage({ name, argument }) {
+  return argument ? `/${name} ${argument}` : `/${name}`;
+}
+
+// Returns { name, argument }, { error }, or null for empty input.
+function parseInput(raw) {
+  const input = raw.trim();
+  if (!input) {
+    return null;
+  }
+
+  if (!input.startsWith("/")) {
+    const match = input.match(/^(?:show me|go to|fly to)\s+(.+)$/i);
+    return { name: "go", argument: match ? match[1].trim() : input };
+  }
+
+  const [, typed, argument] = input.match(/^\/(\S*)\s*(.*)$/s);
+  const name = typed.toLowerCase();
+  const command = COMMANDS.find((item) => item.name === name || item.aliases?.includes(name));
+  if (!command) {
+    return { error: `Unknown command /${typed}. Type /help to see the commands.` };
+  }
+
+  const value = command.choices ? argument.toLowerCase() : argument;
+  const valid = command.argument
+    ? value && (!command.choices || command.choices.includes(value))
+    : !value;
+  if (!valid) {
+    return { error: `Usage: ${commandUsage(command)}` };
+  }
+  return { name: command.name, argument: value };
+}
+
+function suggestCommands(raw) {
+  const match = raw.match(/^\/(\S*)$/);
+  return match ? COMMANDS.filter(({ name }) => name.startsWith(match[1].toLowerCase())) : [];
+}
+
+function helpText() {
+  return [
+    ...COMMANDS.map((command) => `${commandUsage(command)}: ${command.description}`),
+    "",
+    "You can also type a place name, or “show me Paris”.",
+  ].join("\n");
+}
+
+if (typeof module !== "undefined") {
+  module.exports = { COMMANDS, parseInput, suggestCommands, helpText };
+}
