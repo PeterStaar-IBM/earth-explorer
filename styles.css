@@ -32,50 +32,10 @@ body {
 }
 
 .view-panel {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  min-width: 0;
-}
-
-.view-tabs {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.5rem 1rem;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel);
-}
-
-.view-tabs h1 {
-  margin: 0 1rem 0 0;
-  font-size: 1rem;
-  white-space: nowrap;
-}
-
-.view-tabs button {
-  border: 0;
-  border-radius: 8px;
-  padding: 0.4rem 0.75rem;
-  background: none;
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.88rem;
-  cursor: pointer;
-}
-
-.view-tabs button:hover {
-  color: var(--text);
-}
-
-.view-tabs button[aria-current] {
-  background: #19446f;
-  color: var(--text);
-}
-
-.views {
   position: relative;
   overflow: hidden;
 }
+
 
 .view {
   position: absolute;
@@ -97,59 +57,18 @@ body {
   margin-inline: auto;
 }
 
-.page-header {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.page-header h2 {
-  margin: 0 auto 0 0;
+.page h2 {
+  margin: 0;
   font-size: 1.3rem;
 }
 
-.page-intro,
 #model-message {
   color: var(--muted);
   font-size: 0.9rem;
 }
 
-#model-message:empty,
-.form-error:empty {
+#model-message:empty {
   display: none;
-}
-
-.page button,
-.chat-form button {
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: #2386c4;
-  color: #fff;
-  padding: 0.5rem 0.85rem;
-  font: inherit;
-  font-size: 0.88rem;
-  cursor: pointer;
-}
-
-.page button:not(:disabled):hover,
-.chat-form button:not(:disabled):hover {
-  background: #2d9bdf;
-}
-
-.page button.secondary {
-  border-color: var(--border);
-  background: none;
-  color: var(--text);
-}
-
-.page button.secondary:hover {
-  border-color: var(--accent);
-  background: none;
-}
-
-.page button:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 
 :focus-visible {
@@ -175,8 +94,7 @@ body {
   gap: 0.75rem;
 }
 
-.server,
-.server-form {
+.server {
   border: 1px solid var(--border);
   border-radius: 12px;
   background: #0a1426;
@@ -188,32 +106,16 @@ body {
   gap: 0.35rem;
 }
 
-.server header {
-  display: flex;
-  align-items: start;
-  gap: 0.5rem;
-}
-
 .server-title {
-  flex: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 0.2rem 0.6rem;
 }
 
-.server h3,
-.server-form h3 {
+.server h3 {
   margin: 0;
   font-size: 1rem;
-}
-
-.badge {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0.05rem 0.5rem;
-  color: var(--muted);
-  font-size: 0.74rem;
 }
 
 .model-detail {
@@ -224,11 +126,10 @@ body {
 }
 
 #model-file {
-  margin-top: 1rem;
+  margin: 1rem auto 0;
 }
 
-.model-status,
-.form-error {
+.model-status {
   color: #ffb3a7;
   font-size: 0.82rem;
 }
@@ -237,45 +138,164 @@ body {
   color: #8fe0b0;
 }
 
-.page .model-choice {
+.page-header {
+  margin-bottom: 1rem;
   display: flex;
   justify-content: space-between;
-  gap: 1rem;
-  border-color: var(--border);
-  background: #0d1d38;
-  color: var(--text);
-  text-align: left;
-  overflow-wrap: anywhere;
+  align-items: center;
 }
 
-.page .model-choice:not(:disabled):hover {
-  border-color: var(--accent);
-  background: #0d1d38;
+.page button {
+  border: 0;
+  border-radius: 8px;
+  background: #2386c4;
+  color: #fff;
+  padding: 0.45rem 0.8rem;
+  font: inherit;
+  font-size: 0.88rem;
+  cursor: pointer;
 }
 
-.page .model-choice[aria-pressed="true"] {
-  border-color: var(--accent);
+.page button:not(:disabled):hover {
+  background: #2d9bdf;
+}
+
+.page button.text-button,
+.page button.secondary {
+  background: none;
+  color: var(--accent);
+}
+
+.page button.text-button {
+  padding: 0.1rem 0.4rem;
+  font-size: 0.82rem;
+}
+
+.page button.text-button:hover,
+.page button.secondary:hover {
+  text-decoration: underline;
+}
+
+.server-actions {
+  margin-left: auto;
+}
+
+.models {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0.3rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.model-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.75rem;
+  border-radius: 8px;
+  padding-right: 0.6rem;
+}
+
+.model-row:hover {
+  background: #0f2342;
+}
+
+.model-row.active {
   background: #19446f;
 }
 
-.model-use {
+.page .model-choice,
+.page .model-choice:not(:disabled):hover {
+  flex: 1 1 260px;
+  display: flex;
+  gap: 0.75rem;
+  background: none;
+  color: var(--text);
+  text-align: left;
+}
+
+.page .model-choice:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.model-number {
+  min-width: 1.5rem;
   color: var(--muted);
+  text-align: right;
+}
+
+.model-name {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.model-use {
+  color: #8fe0b0;
   white-space: nowrap;
 }
 
-.model-choice[aria-pressed="true"] .model-use {
-  color: #8fe0b0;
+.model-about {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.badge {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.05rem 0.5rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.thinking {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.thinking select {
+  width: 9.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0a1a32;
+  color: var(--text);
+  padding: 0.2rem 0.3rem;
+  font: inherit;
+}
+
+.form-error {
+  color: #ffb3a7;
+  font-size: 0.84rem;
+}
+
+.form-error:empty {
+  display: none;
 }
 
 .server-form {
   display: grid;
   gap: 0.7rem;
   margin-bottom: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #0a1426;
+  padding: 0.85rem 1rem;
 }
 
 .server-form[hidden],
 .server-form [hidden] {
-  display: none;
+  display: none !important;
+}
+
+.server-form h3 {
+  margin: 0;
+  font-size: 1rem;
 }
 
 .server-form label {
@@ -307,12 +327,11 @@ body {
 }
 
 .debug-log {
-  margin: 0.65rem auto 0;
-  padding: 0.75rem;
+  margin: 0;
+  padding: 1rem;
+  overflow: auto;
   overflow-wrap: anywhere;
-  border-radius: 8px;
-  border: 1px solid rgba(164, 197, 255, 0.15);
-  background: rgba(2, 6, 15, 0.7);
+  background: var(--bg-0);
   color: #b6caea;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.72rem;
@@ -391,7 +410,6 @@ body {
 .chat-form {
   border-top: 1px solid var(--border);
   display: grid;
-  grid-template-columns: 1fr auto;
   gap: 0.5rem;
   padding: 0.8rem;
 }
@@ -405,8 +423,9 @@ body {
 
 .suggestion {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.1rem 0.75rem;
   padding: 0.45rem 0.65rem;
   color: var(--muted);
   font-size: 0.84rem;

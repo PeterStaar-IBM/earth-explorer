@@ -4,8 +4,14 @@ const COMMANDS = [
   { name: "zoom", argument: "in|out", choices: ["in", "out"], description: "Zoom in or out" },
   { name: "home", description: "Return to the full globe" },
   { name: "clear", description: "Remove the marker and shape" },
-  { name: "model", argument: "[name|off]", optional: true, description: "Choose or manage chat models" },
-  { name: "diagnostics", description: "Show the messages from this session" },
+  { name: "globe", description: "Show the globe" },
+  {
+    name: "model",
+    argument: "[name, number or off]",
+    optional: true,
+    description: "Show the models, or use one",
+  },
+  { name: "diagnostics", description: "Show the log" },
   { name: "help", description: "List the commands" },
   { name: "bye", aliases: ["quit", "exit"], description: "Close Earth Explorer" },
 ];
@@ -44,9 +50,15 @@ function parseInput(raw) {
   return { name: command.name, argument: value };
 }
 
+// Returns the commands that match the input, with the text to fill in.
 function suggestCommands(raw) {
   const match = raw.match(/^\/(\S*)$/);
-  return match ? COMMANDS.filter(({ name }) => name.startsWith(match[1].toLowerCase())) : [];
+  const commands = match ? COMMANDS.filter(({ name }) => name.startsWith(match[1].toLowerCase())) : [];
+  return commands.map((command) => ({
+    text: `/${command.name}${command.argument && !command.optional ? " " : ""}`,
+    usage: commandUsage(command),
+    description: command.description,
+  }));
 }
 
 function helpText() {

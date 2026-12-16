@@ -29,7 +29,7 @@ test("slash commands are never searched as places", () => {
 
 test("suggestions match the command being typed", () => {
   assert.equal(suggestCommands("/").length, COMMANDS.length);
-  assert.deepEqual(suggestCommands("/h").map(({ name }) => name), ["home", "help"]);
+  assert.deepEqual(suggestCommands("/h").map(({ text }) => text), ["/home", "/help"]);
   assert.deepEqual(suggestCommands("/go "), []);
   assert.deepEqual(suggestCommands("Paris"), []);
   for (const { name } of COMMANDS) {

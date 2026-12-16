@@ -15,65 +15,46 @@
   <body>
     <main class="app-shell">
       <section class="view-panel">
-        <nav class="view-tabs" aria-label="Views">
-          <h1>Earth Explorer</h1>
-          <button type="button" data-view="globe">Globe</button>
-          <button type="button" data-view="models">Models</button>
-          <button type="button" data-view="diagnostics">Diagnostics</button>
-        </nav>
+        <section id="globe-view" class="view" aria-label="Globe">
+          <div id="globe-container" aria-label="Interactive 3D globe"></div>
+          <div id="fatal-error" class="fatal-error" hidden></div>
+        </section>
 
-        <div class="views">
-          <section id="globe-view" class="view" aria-label="Globe">
-            <div id="globe-container" aria-label="Interactive 3D globe"></div>
-            <div id="fatal-error" class="fatal-error" hidden></div>
-          </section>
-
-          <section id="models-view" class="view page hidden-view" aria-label="Models">
-            <header class="page-header">
-              <h2>Models</h2>
-              <button id="refresh-models" type="button" class="secondary">Refresh</button>
-              <button id="add-server" type="button">Add server</button>
-            </header>
-            <p class="page-intro">
-              Choose a model to chat with. Your conversation is sent to the server you choose.
+        <section id="models-view" class="view page hidden-view" aria-label="Models">
+          <header class="page-header">
+            <h2>Models</h2>
+            <button id="add-server" type="button">Add server</button>
+          </header>
+          <p id="model-message" role="status"></p>
+          <form id="server-form" class="server-form" autocomplete="off" hidden>
+            <h3 id="server-form-title"></h3>
+            <label>Name <input name="name" type="text" placeholder="Gateway" required /></label>
+            <label>URL <input name="url" type="text" placeholder="https://gateway.example.com/v1" required /></label>
+            <label>
+              Model
+              <input name="model" type="text" placeholder="Leave empty to list all models on the server" />
+            </label>
+            <label>
+              API key
+              <input name="api_key" type="password" autocomplete="new-password" aria-describedby="key-help" />
+            </label>
+            <label id="remove-key" class="checkbox">
+              <input name="remove_key" type="checkbox" /> Remove the saved API key
+            </label>
+            <p id="key-help" class="model-detail">
+              To read the key from an environment variable, type its name like this: <code>${GATEWAY_API_KEY}</code>
             </p>
+            <p id="server-form-error" class="form-error" role="alert"></p>
+            <div class="form-actions">
+              <button id="cancel-server" type="button" class="secondary">Cancel</button>
+              <button type="submit">Save</button>
+            </div>
+          </form>
+          <div id="model-list" class="model-list"></div>
+          <p id="model-file" class="model-detail"></p>
+        </section>
 
-            <form id="server-form" class="server-form" autocomplete="off" hidden>
-              <h3 id="server-form-title"></h3>
-              <label>Name <input name="name" type="text" placeholder="Gateway" required /></label>
-              <label>URL <input name="url" type="text" placeholder="https://gateway.example.com/v1" required /></label>
-              <label>
-                Model
-                <input name="model" type="text" placeholder="Leave empty to list all models on the server" />
-              </label>
-              <label>
-                API key
-                <input name="api_key" type="password" autocomplete="new-password" aria-describedby="key-help" />
-              </label>
-              <label id="remove-key" class="checkbox">
-                <input name="remove_key" type="checkbox" /> Remove the saved API key
-              </label>
-              <p id="key-help" class="model-detail">
-                To read the key from an environment variable, type its name like this: <code>${GATEWAY_API_KEY}</code>
-              </p>
-              <p id="server-form-error" class="form-error" role="alert"></p>
-              <div class="form-actions">
-                <button id="cancel-server" type="button" class="secondary">Cancel</button>
-                <button type="submit">Save</button>
-              </div>
-            </form>
-
-            <p id="model-message" role="status"></p>
-            <div id="model-list" class="model-list"></div>
-            <p id="model-file" class="model-detail"></p>
-          </section>
-
-          <section id="diagnostics-view" class="view page hidden-view" aria-label="Diagnostics">
-            <header class="page-header"><h2>Diagnostics</h2></header>
-            <p class="page-intro">Startup, map and search messages from this session.</p>
-            <pre id="debug-log" class="debug-log"></pre>
-          </section>
-        </div>
+        <pre id="diagnostics-view" class="view debug-log hidden-view" role="log" aria-label="Diagnostics"></pre>
       </section>
 
       <div
@@ -112,7 +93,6 @@
             disabled
             required
           />
-          <button type="submit" disabled>Send</button>
         </form>
       </aside>
     </main>

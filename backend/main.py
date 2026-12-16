@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend import models
 
@@ -282,10 +282,17 @@ async def use_model(payload: dict[str, Any]) -> dict[str, Any]:
     return {"result": None}
 
 
+@app.post("/api/models/thinking")
+async def set_thinking(payload: dict[str, Any]) -> dict[str, Any]:
+    models.set_thinking(payload.get("name"), payload.get("level"))
+    return {"result": None}
+
+
 @app.post("/api/chat")
-async def chat(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+async def chat(request: Request, payload: dict[str, Any]) -> StreamingResponse:
     name = str(payload.get("model") or "")
-    return {"result": await models.chat(request.app.state.client, name, payload.get("messages"))}
+    lines = models.chat_lines(request.app.state.client, name, payload.get("messages"))
+    return StreamingResponse(lines, media_type="application/x-ndjson")
 
 
 if __name__ == "__main__":

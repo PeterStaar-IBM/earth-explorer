@@ -1,4 +1,4 @@
-// The Models view: choose a model, and add, edit or remove servers.
+// The Models view: choose a model and its thinking level, and manage the servers.
 function createModelPanel({ element, call, onUse, onChange }) {
   const list = element.querySelector("#model-list");
   const message = element.querySelector("#model-message");
@@ -8,6 +8,8 @@ function createModelPanel({ element, call, onUse, onChange }) {
   const formError = element.querySelector("#server-form-error");
   const removeKey = element.querySelector("#remove-key");
   const { name, url, model, api_key: apiKey, remove_key: removeKeyBox } = form.elements;
+
+  const LEVEL_NAMES = { xhigh: "very high", max: "maximum" };
 
   let data = { servers: [], active: null };
   let editing = null;
@@ -21,87 +23,128 @@ function createModelPanel({ element, call, onUse, onChange }) {
   }
 
   function action(text, label, onClick) {
-    const button = create("button", "secondary", text);
+    const button = create("button", "text-button", text);
     button.type = "button";
     button.setAttribute("aria-label", label);
     button.addEventListener("click", onClick);
     return button;
   }
 
-  function choice(title, value, ready) {
-    const active = value === data.active;
-    const button = create("button", "model-choice");
-    button.type = "button";
-    button.disabled = !ready;
-    button.setAttribute("aria-pressed", String(active));
-    button.append(create("span", "model-name", title), create("span", "model-use", active ? "In use" : "Use"));
-    button.addEventListener("click", () => onUse(value));
-    return button;
+  // The order on screen, which gives the numbers for /model <number>.
+  function choices() {
+    return data.servers.flatMap((server) => server.models.map((item) => ({ ...item, server })));
   }
 
-  function card(server) {
-    const section = create("section", "server");
-    const header = create("header", "");
-    const title = create("div", "server-title");
-    title.append(create("h3", "", server.name));
-    if (server.detected) {
-      title.append(create("span", "badge", "Detected"));
-    }
-    title.append(create("span", `model-status${server.ready ? " ready" : ""}`, server.status));
-    header.append(title);
+  function levelName(level) {
+    return LEVEL_NAMES[level] ?? level;
+  }
 
+  function thinkingSelect(item) {
+    const { options, default: standard, level } = item.thinking;
+    const label = create("label", "thinking", "Thinking");
+    const select = create("select", "");
+    select.setAttribute("aria-label", `Thinking level for ${item.name}`);
+    // Keep showing a level from the file that the model doesn't list.
+    const levels = level && !options.includes(level) ? [...options, level] : options;
+    select.append(
+      new Option(standard ? `default (${levelName(standard)})` : "default", ""),
+      ...levels.map((value) => new Option(levelName(value), value))
+    );
+    select.value = level ?? "";
+    select.addEventListener("change", async () => {
+      select.disabled = true;
+      try {
+        await call("setThinking", item.name, select.value || null);
+        const target = data.servers.flatMap(({ models }) => models).find(({ name: other }) => other === item.name);
+        if (target?.thinking) {
+          target.thinking.level = select.value || null;
+        }
+        message.textContent = "";
+        onChange(data);
+      } catch (error) {
+        select.value = level ?? "";
+        message.textContent = error.message;
+      } finally {
+        select.disabled = false;
+      }
+    });
+    label.append(select);
+    return label;
+  }
+
+  function row(number, item) {
+    const active = item.name === data.active;
+    const node = create("li", `model-row${active ? " active" : ""}`);
+    const choose = create("button", "model-choice");
+    choose.type = "button";
+    choose.disabled = !item.ready;
+    choose.setAttribute("aria-pressed", String(active));
+    choose.append(
+      create("span", "model-number", number),
+      create("span", "model-name", item.id),
+      create("span", "model-use", active ? "In use" : "")
+    );
+    choose.addEventListener("click", () => onUse(item.name));
+
+    const about = create("div", "model-about");
+    if (!item.chat) {
+      about.append(create("span", "model-detail", "Can't chat"));
+    } else if (!item.known) {
+      about.append(create("span", "model-detail", "Modes not reported by the server"));
+    }
+    // Thinking has its own control, so it isn't repeated as a mode.
+    about.append(...item.modes.filter((mode) => mode !== "Thinking").map((mode) => create("span", "badge", mode)));
+    if (item.thinking) {
+      about.append(thinkingSelect(item));
+    }
+    node.append(choose, about);
+    return node;
+  }
+
+  function card(server, rows) {
+    const section = create("section", "server");
+    const header = create("header", "server-title");
+    header.append(
+      create("h3", "", server.name),
+      create("span", `model-status${server.ready ? " ready" : ""}`, server.status)
+    );
+    const actions = create("span", "server-actions");
     if (server.detected) {
-      header.append(action("Customize", `Customize ${server.name}`, () => openForm(server)));
+      header.append(create("span", "model-detail", "Detected on this computer"));
+      actions.append(action("Customize", `Customize ${server.name}`, () => openForm(server)));
     } else {
-      header.append(
+      actions.append(
         action("Edit", `Edit ${server.name}`, () => openForm(server)),
         action("Remove", `Remove ${server.name}`, () => remove(server))
       );
     }
-    section.append(
-      header,
-      create("p", "model-detail", server.url),
-      create("p", "model-detail", `API key: ${server.key}`)
-    );
-    for (const value of server.models) {
-      section.append(choice(server.model ?? value.slice(server.name.length + 1), value, server.ready));
-    }
+    header.append(actions);
+    const models = create("ol", "models");
+    models.append(...rows);
+    section.append(header, create("p", "model-detail", `${server.url} · API key: ${server.key}`), models);
     return section;
   }
 
   function render() {
-    const none = create("section", "server");
-    none.append(choice("No model: plain text searches for places", null, true));
-    list.replaceChildren(none, ...data.servers.map(card));
+    let number = 0;
+    list.replaceChildren(...data.servers.map((server) =>
+      card(server, server.models.map((item) => row((number += 1), item)))));
     message.textContent = data.servers.length
-      ? ""
-      : "No models found. Start Ollama or LM Studio and refresh, or add a server.";
+      ? (data.active ? "" : "No model in use. Plain text searches for places.")
+      : "No models found. Start Ollama or LM Studio, or add a server.";
     file.textContent = data.file ? `Saved in ${data.file}` : "";
   }
 
-  function show(result) {
-    data = result;
-    render();
-    onChange(result);
-  }
-
-  async function load() {
+  // Runs a call that returns the list of servers, and displays the result.
+  async function update(method, ...args) {
     const current = ++latestLoad;
-    message.textContent = "Looking for models…";
-    try {
-      const result = await call("models");
-      if (current === latestLoad) {
-        show(result);
-      }
-      return result;
-    } catch (error) {
-      if (current === latestLoad) {
-        data = { servers: [], active: null };
-        list.replaceChildren();
-        message.textContent = error.message;
-      }
-      throw error;
+    const result = await call(method, ...args);
+    if (current === latestLoad) {
+      data = result;
+      render();
+      onChange(result);
     }
+    return result;
   }
 
   function closeForm() {
@@ -132,13 +175,9 @@ function createModelPanel({ element, call, onUse, onChange }) {
     if (!window.confirm(`Remove ${server.name} from your models?`)) {
       return;
     }
-    const current = ++latestLoad;
     try {
-      const result = await call("removeServer", server.name);
-      if (current === latestLoad) {
-        closeForm();
-        show(result);
-      }
+      await update("removeServer", server.name);
+      closeForm();
     } catch (error) {
       message.textContent = error.message;
     }
@@ -153,16 +192,12 @@ function createModelPanel({ element, call, onUse, onChange }) {
     if (key || hadVariable || removeKeyBox.checked) {
       server.api_key = key;
     }
-    const current = ++latestLoad;
     const submit = form.querySelector("[type=submit]");
     submit.disabled = true;
     formError.textContent = "";
     try {
-      const result = await call("saveServer", editing?.name ?? null, server);
+      await update("saveServer", editing?.name ?? null, server);
       closeForm();
-      if (current === latestLoad) {
-        show(result);
-      }
     } catch (error) {
       formError.textContent = error.message;
     } finally {
@@ -171,11 +206,21 @@ function createModelPanel({ element, call, onUse, onChange }) {
   });
 
   element.querySelector("#add-server").addEventListener("click", () => openForm(null));
-  element.querySelector("#refresh-models").addEventListener("click", () => load().catch(() => {}));
-  element.querySelector("#cancel-server").addEventListener("click", closeForm);
 
   return {
-    load,
+    choices,
+    async load() {
+      message.textContent = "Looking for models…";
+      try {
+        return await update("models");
+      } catch (error) {
+        data = { servers: [], active: null };
+        list.replaceChildren();
+        file.textContent = "";
+        message.textContent = error.message;
+        throw error;
+      }
+    },
     setActive(value) {
       data.active = value;
       render();

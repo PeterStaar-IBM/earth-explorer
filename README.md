@@ -35,9 +35,10 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/zoom in`, `/zoom out` | Zoom in or out |
 | `/home` | Return to the full globe |
 | `/clear` | Remove the marker and shape |
-| `/model` | Choose or manage chat models |
-| `/model <name>`, `/model off` | Switch to a model, or stop using one |
-| `/diagnostics` | Show startup, map and search messages |
+| `/globe` | Show the globe |
+| `/model` | Show and manage the [chat models](#chat-models) |
+| `/model <name or number>`, `/model off` | Use a model, or stop using one |
+| `/diagnostics` | Show the log |
 | `/help` | List the commands |
 | `/bye` | Close the app and its backend (also `/quit`, `/exit`) |
 
@@ -47,21 +48,24 @@ Suggestions appear as you type: use the arrow keys to choose and Tab to complete
 
 Connect a model to ask questions such as *"What is the highest mountain in Switzerland? Show it to me."* The model answers, and can move the globe.
 
-Type `/model` or open the **Models** tab:
+Type `/model` to open the Models panel:
 
-- **Ollama and LM Studio** appear by themselves when they are running. Select a model to use it.
-- **Other OpenAI-compatible APIs:** choose **Add server** and enter the URL and API key. You can edit and remove servers there too.
+- **Choose a model** by clicking it, or type `/model` with its number or part of its name. Ollama and LM Studio appear by themselves when they are running.
+- **Add any other OpenAI-compatible API** with **Add server**. You can edit and remove servers there too.
+- **See what each model can do,** such as using tools or reading images, and **set how much it thinks**. Less thinking gives faster answers.
 
 Good to know:
 
-- Choose a model that supports tool calling, or it can't move the globe.
+- Choose a model with **Tools**, or it can't move the globe.
+- Ollama and LM Studio report what their models can do. For other servers, the panel says that this isn't known.
 - While a model is in use, plain text goes to the model. `/go <place>` still searches directly.
+- A new message stops the reply that is being written.
 - Your conversation is sent to the server you choose.
 
 <details>
 <summary><b>Edit the settings file by hand</b></summary>
 
-The app saves servers, and the model in use, in `models.yaml`. Git ignores this file. It can contain API keys, so to keep them out of it, refer to an environment variable instead. See [`models.example.yaml`](models.example.yaml).
+The app saves servers, thinking levels and the model in use in `models.yaml`. Git ignores this file. It can contain API keys, so to keep them out of it, refer to an environment variable instead. See [`models.example.yaml`](models.example.yaml).
 
 ```yaml
 default: Gateway                  # the model in use
@@ -71,9 +75,12 @@ models:
     url: https://gateway.example.com/v1
     model: my-model               # leave out to list every model on the server
     api_key: ${GATEWAY_API_KEY}   # read from an environment variable
+
+thinking:                         # off, on, minimal, low, medium, high, xhigh or max
+  Gateway: low
 ```
 
-Choose **Refresh** in the Models tab after changing the file.
+Type `/model` again after changing the file.
 
 </details>
 
@@ -164,7 +171,7 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `backend-process.js` | Starts, monitors and calls the Python service |
 | `index.html`, `boot.js`, `app.js`, `styles.css` | Globe and chat interface |
 | `commands.js` | The list of chat commands and the input parser |
-| `layout.js` | The view tabs and the chat divider |
+| `layout.js` | The views and the chat divider |
 | `model-panel.js` | The Models view |
 | `backend/main.py` | Local API and geocoding |
 | `backend/models.py` | Chat models and `models.yaml` |

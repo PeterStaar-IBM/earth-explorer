@@ -11,6 +11,10 @@ const KEY = "secret-key-for-testing-1234";
 
 test("models from the YAML file can be listed and used", { timeout: 30_000 }, async (t) => {
   const chats = [];
+  let stopped;
+  const serverStopped = new Promise((resolve) => {
+    stopped = resolve;
+  });
   const server = createServer(async (request, response) => {
     response.setHeader("Content-Type", "application/json");
     const send = (status, body) => {
@@ -19,21 +23,54 @@ test("models from the YAML file can be listed and used", { timeout: 30_000 }, as
     };
     if (request.url.startsWith("/locked") && request.headers.authorization !== `Bearer ${KEY}`) {
       send(401, { error: { message: "Bad key" } });
+    } else if (request.url === "/api/version") {
+      send(200, { version: "1" });
+    } else if (request.url === "/api/show") {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      send(200, JSON.parse(body).model === "large"
+        ? { capabilities: ["completion", "tools", "thinking"],
+          thinking: { values: [false, true, "none", "low", "high"], default: "high" } }
+        : { capabilities: ["embedding"] });
+    } else if (request.url === "/studio/api/v1/models") {
+      send(200, { models: [{ key: "large", type: "llm",
+        capabilities: { vision: true, trained_for_tool_use: false, reasoning: { allowed_options: ["off", "on"], default: "on" } } }] });
     } else if (request.url.endsWith("/models")) {
       send(200, { object: "list", data: [{ id: "small:latest" }, { id: "large" }] });
+    } else if (request.method === "GET") {
+      send(404, {});
     } else {
       let body = "";
       for await (const chunk of request) body += chunk;
       const chat = JSON.parse(body);
       chats.push(chat);
       const question = chat.messages.at(-1).content;
+      const stream = (...deltas) => {
+        response.setHeader("Content-Type", "text/event-stream");
+        for (const delta of deltas) {
+          response.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+        }
+      };
       if (question === "fail") {
         send(400, { error: { message: `No tools for ${KEY}` } });
+      } else if (chat.messages.at(-1).role === "tool") {
+        stream({ content: chat.messages.at(-2).tool_calls[0].function.arguments });
+        response.end("data: [DONE]\n\n");
       } else if (question === "fly") {
-        const call = { function: { name: "fly_to", arguments: '{"place":"Lyon, France"}' } };
-        send(200, { choices: [{ message: { content: null, tool_calls: [call] } }] });
+        const part = (index, fn) => ({ tool_calls: [{ index, function: fn }] });
+        stream(part(0, { name: "fly_to", arguments: '{"place":' }), part(0, { arguments: '"Lyon, France"}' }));
+        response.end("data: [DONE]\n\n");
+      } else if (question === "break") {
+        stream({ content: "Half" });
+        response.end('data: {"error":{"message":"Out of memory"}}\n\n');
+      } else if (question === "endless") {
+        stream({ content: "Once upon" });
+        response.on("close", () => stopped());
+      } else if (question === "whole") {
+        send(200, { choices: [{ message: { content: "All at once" } }] });
       } else {
-        send(200, { choices: [{ message: { content: "<think>Hm.</think>\nHello" } }] });
+        stream({ reasoning: "Hm" }, { content: "<thi" }, { content: "nk>Hm.</think>\n" }, { content: "Hé" }, { content: "llo" });
+        response.end("data: [DONE]\n\n");
       }
     }
   });
@@ -57,10 +94,14 @@ test("models from the YAML file can be listed and used", { timeout: 30_000 }, as
 
   // Without a file, a local server is found and can be selected.
   const detected = await backend.models();
-  assert.deepEqual(detected.servers.map(({ name, detected, models }) => [name, detected, models]), [
+  assert.deepEqual(detected.servers.map(({ name, detected, models }) => [name, detected, models.map(({ name }) => name)]), [
     ["Ollama", true, ["Ollama/small:latest", "Ollama/large"]],
   ]);
   await backend.useModel("Ollama/large");
+  // Adding one of its models keeps the server and the model in use.
+  const single = await backend.saveServer(null, { name: "One", url: `${host}/v1`, model: "small" });
+  assert.deepEqual([single.active, single.servers.map(({ name }) => name)], ["Ollama/large", ["One", "Ollama"]]);
+  await backend.removeServer("One");
   assert.equal((await backend.models()).active, "Ollama/large");
   await backend.useModel(null);
   assert.equal((await backend.models()).active, null);
@@ -89,10 +130,46 @@ models:
     ["Offline", "none", false],
   ]);
 
-  const ask = (model, content) => backend.chat(model, [{ role: "user", content }]);
-  assert.deepEqual(await ask("Gateway", "hi"), { reply: "Hello", place: null });
-  assert.deepEqual(await ask("Local/large", "fly"), { reply: "", place: "Lyon, France" });
-  assert.deepEqual(chats.map(({ model }) => model), ["small", "large"]);
+  const ask = (model, content, onEvent) => backend.chat(model, [{ role: "user", content }], onEvent);
+  const events = [];
+  assert.deepEqual(await ask("Gateway", "hi", (event) => events.push(event)), { reply: "Héllo" });
+  assert.deepEqual(events, [{ thinking: true }, { text: "Hé" }, { text: "llo" }]);
+  events.length = 0;
+  const flown = await ask("Local/large", "fly", (event) => events.push(event));
+  assert.deepEqual(events[0], { place: "Lyon, France" }, "the globe moves before the answer is written");
+  assert.deepEqual(flown, { reply: '{"place": "Lyon, France"}' });
+  assert.deepEqual(chats.map(({ model }) => model), ["small", "large", "large"]);
+  assert.equal((await ask("Gateway", "whole")).reply, "All at once");
+  assert.equal(chats.at(-1).reasoning_effort, undefined);
+
+  // Modes and thinking levels come from the server, and the chosen level is sent to it.
+  const about = async (name) =>
+    (await backend.models()).servers.flatMap(({ models }) => models).find((model) => model.name === name);
+  const local = await about("Local/large");
+  assert.deepEqual([local.modes, local.thinking],
+    [["Tools", "Thinking"], { options: ["off", "low", "high"], default: "high", level: null }]);
+  assert.equal((await about("Local/small:latest")).ready, false, "embedding models can't chat");
+  assert.equal((await about("Gateway")).known, false);
+  for (const [level, effort] of [["low", "low"], ["off", "none"], [null, undefined]]) {
+    await backend.setThinking("Local/large", level);
+    assert.equal((await about("Local/large")).thinking.level, level);
+    await ask("Local/large", "hi");
+    assert.equal(chats.at(-1).reasoning_effort, effort);
+    assert.equal(chats.at(-1).tools.length, 1);
+  }
+  await assert.rejects(backend.setThinking("Local/large", "extreme"), /not valid/);
+  await backend.saveServer(null, { name: "Studio", url: `${host}/studio/v1` });
+  const studio = await about("Studio/large");
+  assert.deepEqual([studio.modes, studio.thinking],
+    [["Vision", "Thinking"], { options: ["off", "on"], default: "on", level: null }]);
+  await ask("Studio/large", "hi");
+  assert.equal(chats.at(-1).tools, undefined, "tools are only sent to models that support them");
+
+  await assert.rejects(ask("Gateway", "break"), /Out of memory/);
+
+  // Stopping a reply also stops the model server.
+  await assert.rejects(ask("Gateway", "endless", () => backend.stopChat()), /stopped/);
+  await serverStopped;
   await assert.rejects(ask("Gateway", "fail"), (error) =>
     /No tools for/.test(error.message) && !error.message.includes(KEY));
   await assert.rejects(ask("Gone", "hi"), /no longer available/);
@@ -106,8 +183,10 @@ models:
   writeFileSync(file, "# My servers\nmodels:\n  # Work\n  - name: Work\n    url: http://127.0.0.1:1/v1\n");
   await backend.saveServer("Work", { name: "Work", url: `${host}/locked`, api_key: KEY });
   await backend.useModel("Work/large");
+  await backend.setThinking("Work/large", "low");
   const renamed = await backend.saveServer("Work", { name: "Office", url: `${host}/locked`, model: "" });
   assert.equal(renamed.active, "Office/large");
+  assert.equal(renamed.servers[0].models[1].thinking.level, "low");
   assert.equal(renamed.servers[0].key, "••••1234");
   assert.match(readFileSync(file, "utf8"), /# My servers[^]*# Work[^]*name: Office/);
   assert.equal(statSync(file).mode & 0o077, 0, "only the owner can read the file");
@@ -119,5 +198,6 @@ models:
   await assert.rejects(backend.saveServer(null, { name: "X", url: "nope" }), /needs a URL/);
   const removed = await backend.removeServer("Office");
   assert.equal(removed.active, null);
-  assert.deepEqual(removed.servers.map(({ name }) => name), ["Second"]);
+  assert.doesNotMatch(readFileSync(file, "utf8"), /thinking/);
+  assert.deepEqual(removed.servers.map(({ name }) => name), ["Second", "Ollama"]);
 });

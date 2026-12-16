@@ -8,17 +8,13 @@ const layout = (() => {
 
   const shell = document.querySelector(".app-shell");
   const divider = document.getElementById("divider");
-  const tabs = [...document.querySelectorAll("[data-view]")];
-  const listeners = [];
+  const views = [...document.querySelectorAll(".view")];
 
   function showView(name) {
-    for (const tab of tabs) {
-      const current = tab.dataset.view === name;
-      tab.toggleAttribute("aria-current", current);
+    for (const view of views) {
       // The globe stays laid out while hidden, so that it keeps its size and camera.
-      document.getElementById(`${tab.dataset.view}-view`).classList.toggle("hidden-view", !current);
+      view.classList.toggle("hidden-view", view.id !== `${name}-view`);
     }
-    listeners.forEach((listener) => listener(name));
   }
 
   let wanted = DEFAULT_CHAT_WIDTH;
@@ -43,7 +39,6 @@ const layout = (() => {
     }
   }
 
-  tabs.forEach((tab) => tab.addEventListener("click", () => showView(tab.dataset.view)));
   divider.addEventListener("pointerdown", (event) => {
     event.preventDefault();
     divider.focus();
@@ -70,7 +65,6 @@ const layout = (() => {
     // Use the default width.
   }
   applyChatWidth();
-  showView("globe");
 
-  return { showView, onShow: (listener) => listeners.push(listener) };
+  return { showView };
 })();

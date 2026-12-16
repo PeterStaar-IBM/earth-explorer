@@ -5,7 +5,7 @@ const HOME_VIEW = { longitude: 0, latitude: 15, height: 22_000_000 };
 const MAX_CAMERA_HEIGHT = 50_000_000;
 const MAX_HISTORY = 20;
 const MAX_LOG_LINES = 300;
-const debugEl = document.getElementById("debug-log");
+const debugEl = document.getElementById("diagnostics-view");
 const fatalEl = document.getElementById("fatal-error");
 
 function debug(message, level = "info") {
@@ -23,6 +23,7 @@ function debug(message, level = "info") {
   const existing = debugEl.textContent ? debugEl.textContent.split("\n") : [];
   existing.push(line);
   debugEl.textContent = existing.slice(-MAX_LOG_LINES).join("\n");
+  debugEl.scrollTop = debugEl.scrollHeight;
 }
 
 function showFatal(message) {
@@ -120,6 +121,8 @@ async function boot() {
   });
   let activeShapeDataSource = null;
   let latestSearch = 0;
+  let latestAnswer = 0;
+  let answering = false;
 
   function clearActiveShape() {
     if (activeShapeDataSource) {
@@ -170,6 +173,7 @@ async function boot() {
     bubble.textContent = text;
     chatLog.appendChild(bubble);
     chatLog.scrollTop = chatLog.scrollHeight;
+    return bubble;
   }
 
   debug("Scene initialized; drag to rotate and scroll to zoom to streets.");
@@ -178,6 +182,16 @@ async function boot() {
     latestSearch += 1;
     viewer.camera.cancelFlight();
     status.textContent = "";
+  }
+
+  // Stops what the previous message started, including a reply that is being written.
+  function cancelAll() {
+    cancelSearch();
+    latestAnswer += 1;
+    if (answering) {
+      answering = false;
+      call("stopChat").catch((error) => debug(error.message, "error"));
+    }
   }
 
   function zoom(direction) {
@@ -293,66 +307,72 @@ async function boot() {
       history = [];
     }
     activeModel = name;
-    modelLabel.textContent = name ? `Using ${name}` : "";
+    const thinking = panel.choices().find((item) => item.name === name)?.thinking;
+    const level = thinking?.level ?? thinking?.default;
+    modelLabel.textContent = name ? `Using ${name}${level ? ` · thinking: ${level}` : ""}` : "";
     modelLabel.hidden = !name;
-  }
-
-  async function useModel(name) {
-    try {
-      await call("useModel", name);
-      setActiveModel(name);
-      panel.setActive(name);
-      addMessage(name ? `Now chatting with ${name}.` : "No chat model. Plain text searches for places.");
-    } catch (error) {
-      addMessage(`Could not change the model. ${error.message}`);
-    }
   }
 
   const panel = createModelPanel({
     element: modelsView,
     call,
-    onUse: useModel,
+    onUse: (name) => useModel(name).catch((error) => addMessage(error.message)),
     onChange: ({ active }) => setActiveModel(active),
   });
-  layout.onShow((view) => {
-    if (view === "models") {
-      panel.load().catch((error) => debug(`Could not load the models: ${error.message}`, "error"));
-    }
-  });
 
-  async function chooseModel(wanted) {
-    const name = wanted.toLowerCase();
+  async function useModel(name) {
+    cancelAll();
+    await call("useModel", name);
+    setActiveModel(name);
+    panel.setActive(name);
     if (!name) {
-      layout.showView("models");
+      addMessage("No chat model. Plain text searches for places.");
       return;
     }
-    if (name === "off") {
-      await useModel(null);
-      return;
-    }
+    const { known, modes } = panel.choices().find((item) => item.name === name) ?? {};
+    addMessage(`Now chatting with ${name}.${known && !modes.includes("Tools")
+      ? " It doesn't support tools, so it can't move the globe." : ""}`);
+  }
+
+  async function changeModels(wanted) {
+    const text = wanted.toLowerCase();
     try {
-      const { servers } = await panel.load();
-      const choices = servers.flatMap((server) => server.models.map((value) => ({ value, server })));
-      const exact = choices.filter(({ value, server }) =>
-        [value, server.model].some((text) => text?.toLowerCase() === name));
-      const found = exact.length ? exact : choices.filter(({ value }) => value.toLowerCase().includes(name));
+      if (!text) {
+        layout.showView("models");
+        await panel.load();
+        return;
+      }
+      if (text === "off") {
+        await useModel(null);
+        return;
+      }
+
+      // A number refers to the list on screen, so use that list as it is.
+      const numbered = /^\d+$/.test(text) && panel.choices()[Number(text) - 1];
+      if (!numbered) {
+        await panel.load();
+      }
+      const choices = panel.choices();
+      const exact = choices.filter(({ name, id }) => [name, id].some((item) => item.toLowerCase() === text));
+      const partial = choices.filter(({ name }) => name.toLowerCase().includes(text));
+      const found = numbered ? [numbered] : exact.length ? exact : partial;
       if (found.length !== 1) {
         layout.showView("models");
         addMessage(`${found.length ? "Several models match" : "No model matches"} '${wanted}'. Choose one from the list.`);
-      } else if (!found[0].server.ready) {
-        addMessage(`${found[0].value} is not available. ${found[0].server.status}`);
+      } else if (!found[0].ready) {
+        addMessage(`${found[0].name} is not available. ${found[0].chat ? found[0].server.status : "It can't chat."}`);
       } else {
-        await useModel(found[0].value);
+        await useModel(found[0].name);
       }
     } catch (error) {
-      addMessage(`Could not load the models. ${error.message}`);
+      addMessage(error.message);
     }
   }
 
   async function restoreModel() {
     try {
       const { active, servers } = await panel.load();
-      const server = servers.find(({ models }) => models.includes(active));
+      const server = servers.find(({ models }) => models.some(({ name }) => name === active));
       if (active && !server?.ready) {
         addMessage(`${active} is not available right now. ${server?.status ?? "Its server may not be running."}`);
       }
@@ -362,30 +382,64 @@ async function boot() {
   }
 
   async function ask(text) {
-    cancelSearch();
-    const search = latestSearch;
+    cancelAll();
+    const current = latestAnswer;
     const model = activeModel;
     const question = { role: "user", content: text };
+    let bubble = null;
     status.textContent = `Waiting for ${model}…`;
+
+    function write(content) {
+      // Follow the reply, unless the user scrolled up to read.
+      const following = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 40;
+      bubble ??= addMessage("");
+      bubble.textContent = content;
+      if (following) {
+        chatLog.scrollTop = chatLog.scrollHeight;
+      }
+    }
+
+    answering = true;
+    let written = "";
+    let place = null;
+    let flight = null;
     try {
-      const { reply, place } = await call("chat", model, [...history, question]);
-      if (search !== latestSearch || model !== activeModel) {
+      const { reply } = await call("chat", model, [...history, question], (event) => {
+        if (current !== latestAnswer) {
+          return;
+        }
+        if (event.place) {
+          place = event.place;
+          flight = goTo(place).then(() => {
+            if (current === latestAnswer && answering) {
+              status.textContent = `${model} is writing…`;
+            }
+          });
+        } else if (event.thinking) {
+          status.textContent = `${model} is thinking…`;
+        } else if (event.text) {
+          status.textContent = `${model} is writing…`;
+          written += event.text;
+          write(written);
+        }
+      });
+      if (current !== latestAnswer) {
         return;
       }
       const answer = { role: "assistant", content: reply || `Showing ${place} on the globe.` };
       history = [...history, question, answer].slice(-MAX_HISTORY);
       if (reply) {
-        addMessage(reply);
+        write(reply);
       }
-      if (place) {
-        await goTo(place);
-      }
+      answering = false;
+      await flight;
     } catch (error) {
-      if (search === latestSearch) {
-        addMessage(`${model} could not answer. ${error.message}`);
+      if (current === latestAnswer) {
+        addMessage(`${model} could not finish. ${error.message}`);
       }
     } finally {
-      if (search === latestSearch) {
+      if (current === latestAnswer) {
+        answering = false;
         status.textContent = "";
       }
     }
@@ -405,7 +459,10 @@ async function boot() {
       clearActiveShape();
       marker.show = false;
     },
-    model: chooseModel,
+    globe() {
+      layout.showView("globe");
+    },
+    model: changeModels,
     diagnostics() {
       layout.showView("diagnostics");
     },
@@ -422,18 +479,19 @@ async function boot() {
   };
 
   let selected = 0;
+  let navigated = false;
 
   function renderSuggestions() {
     const matches = suggestCommands(chatInput.value);
     selected = Math.max(0, Math.min(selected, matches.length - 1));
     suggestions.replaceChildren(...matches.map((command, index) => {
       const option = document.createElement("div");
-      option.id = `suggestion-${command.name}`;
+      option.id = `suggestion-${index}`;
       option.className = "suggestion";
       option.setAttribute("role", "option");
       option.setAttribute("aria-selected", String(index === selected));
       const usage = document.createElement("code");
-      usage.textContent = commandUsage(command);
+      usage.textContent = command.usage;
       option.append(usage, command.description);
       // Keep the focus in the input while clicking.
       option.addEventListener("mousedown", (event) => event.preventDefault());
@@ -443,7 +501,7 @@ async function boot() {
     suggestions.hidden = matches.length === 0;
     chatInput.setAttribute("aria-expanded", String(matches.length > 0));
     if (matches.length) {
-      chatInput.setAttribute("aria-activedescendant", `suggestion-${matches[selected].name}`);
+      chatInput.setAttribute("aria-activedescendant", `suggestion-${selected}`);
     } else {
       chatInput.removeAttribute("aria-activedescendant");
     }
@@ -457,13 +515,14 @@ async function boot() {
   }
 
   function complete(command) {
-    chatInput.value = `/${command.name}${command.argument && !command.optional ? " " : ""}`;
+    chatInput.value = command.text;
     hideSuggestions();
     chatInput.focus();
   }
 
   chatInput.addEventListener("input", () => {
     selected = 0;
+    navigated = false;
     renderSuggestions();
   });
   chatInput.addEventListener("blur", hideSuggestions);
@@ -474,13 +533,14 @@ async function boot() {
     const matches = suggestCommands(chatInput.value);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
+      navigated = true;
       selected = (selected + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
       renderSuggestions();
     } else if (event.key === "Tab" && !event.shiftKey) {
       event.preventDefault();
       complete(matches[selected]);
-    } else if (event.key === "Enter" && !parseInput(chatInput.value)?.name) {
-      // Enter completes a partly typed command and runs a complete one.
+    } else if (event.key === "Enter" && (navigated || !parseInput(chatInput.value)?.name)) {
+      // Enter completes a chosen or partly typed command, and runs a complete one.
       event.preventDefault();
       complete(matches[selected]);
     } else if (event.key === "Escape") {
@@ -499,6 +559,9 @@ async function boot() {
     addMessage(raw, "user");
     chatInput.value = "";
     hideSuggestions();
+    if (["go", "zoom", "home", "clear"].includes(command.name)) {
+      cancelAll();
+    }
     if (command.error) {
       addMessage(command.error);
       return;
@@ -524,7 +587,6 @@ async function boot() {
   }
   // Commands work without the backend; place searches wait until it is ready.
   chatInput.disabled = false;
-  chatForm.querySelector("button").disabled = false;
   try {
     const { error } = await window.earthExplorer.backendStatus();
     if (error) {

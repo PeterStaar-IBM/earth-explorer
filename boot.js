@@ -1,6 +1,6 @@
 (function () {
   const MAX_LINES = 300;
-  const debugEl = document.getElementById("debug-log");
+  const debugEl = document.getElementById("diagnostics-view");
   const fatalEl = document.getElementById("fatal-error");
 
   function log(message, level) {

@@ -11,13 +11,14 @@ const attributionLinks = new Set([
 ]);
 
 function registerHandlers(backend) {
+  // The action receives the arguments, and the page for sending events back.
   function handle(channel, action) {
     ipcMain.handle(channel, async (event, ...args) => {
       if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== pageUrl) {
         return { error: "This window cannot control Earth Explorer." };
       }
       try {
-        return { result: await action(...args) };
+        return { result: await action(args, event.sender) };
       } catch (error) {
         return { error: error.message };
       }
@@ -25,15 +26,21 @@ function registerHandlers(backend) {
   }
 
   handle("backend:status", () => backend.status());
-  handle("backend:geocode", (query) => {
+  handle("backend:geocode", ([query]) => {
     if (typeof query !== "string" || !query.trim() || Array.from(query.trim()).length > 200) {
       throw new Error("Enter a place name between 1 and 200 characters.");
     }
     return backend.geocode(query.trim());
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "chat"]) {
-    handle(`backend:${method}`, (...args) => backend[method](...args));
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "stopChat"]) {
+    handle(`backend:${method}`, (args) => backend[method](...args));
   }
+  handle("backend:chat", ([id, model, messages], page) =>
+    backend.chat(model, messages, (event) => {
+      if (!page.isDestroyed()) {
+        page.send("chat-event", id, event);
+      }
+    }));
   // Quitting also stops the backend, through the before-quit handler.
   handle("app:quit", () => {
     setImmediate(() => app.quit());
