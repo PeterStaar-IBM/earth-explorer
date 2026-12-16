@@ -2,7 +2,7 @@
 
 **Type a place name and fly there.** Earth Explorer is a desktop 3D globe that takes you from orbit to street level, and highlights countries, cities and rivers along the way.
 
-![Earth Explorer showing the globe with the Navigator panel](docs/globe.jpg)
+![Earth Explorer after searching for Switzerland, with the country highlighted](docs/switzerland.jpg)
 
 - **Fly by typing:** `show me Paris`, `go to Mount Everest`, or just `Switzerland`
 - **Use commands:** type `/` to see them all

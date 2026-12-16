@@ -96,7 +96,6 @@ async function boot() {
   const viewer = new CesiumLib.Viewer("globe-container", viewerOptions);
   viewer.scene.globe.baseColor = CesiumLib.Color.BLACK;
 
-  viewer.scene.globe.enableLighting = true;
   const homePosition = CesiumLib.Cartesian3.fromDegrees(
     HOME_VIEW.longitude, HOME_VIEW.latitude, HOME_VIEW.height
   );
