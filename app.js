@@ -187,6 +187,18 @@ async function boot() {
     }
   }
 
+  // Resolves to false when the flight is cancelled, like viewer.flyTo.
+  function flyToPositions(positions, options) {
+    const points = positions.map(([lon, lat]) => CesiumLib.Cartesian3.fromDegrees(lon, lat));
+    return new Promise((resolve) => {
+      viewer.camera.flyToBoundingSphere(CesiumLib.BoundingSphere.fromPoints(points), {
+        ...options,
+        complete: () => resolve(true),
+        cancel: () => resolve(false),
+      });
+    });
+  }
+
   async function goTo(location) {
     cancelSearch();
     const search = latestSearch;
@@ -230,10 +242,14 @@ async function boot() {
       if (shape) {
         activeShapeDataSource = shape;
         shape.show = true;
-        const moved = await viewer.flyTo(shape, {
+        const flight = {
           duration: 2.0,
           offset: new CesiumLib.HeadingPitchRange(0, CesiumLib.Math.toRadians(-50), 0),
-        });
+        };
+        const positions = mainPositions(result.geometry, [lon, lat]);
+        const moved = positions
+          ? await flyToPositions(positions, flight)
+          : await viewer.flyTo(shape, flight);
         if (search !== latestSearch) {
           return;
         }
@@ -244,7 +260,7 @@ async function boot() {
       if (!activeShapeDataSource) {
         viewer.camera.flyToBoundingSphere(new CesiumLib.BoundingSphere(placePoint, 1200), {
           duration: 2.0,
-          offset: new CesiumLib.HeadingPitchRange(0, CesiumLib.Math.toRadians(-45), 9000),
+          offset: new CesiumLib.HeadingPitchRange(0, CesiumLib.Math.toRadians(-45), pointRange(result.feature_type)),
         });
       }
 

@@ -8,7 +8,7 @@ Items marked **(verified)** were reproduced or measured. The others come from re
 
 Contents: [1. Commands](#1-commands-in-the-search-box) · [2. What it does](#2-what-it-does-today) · [3. Short term](#3-short-term-fixes-and-performance) · [4. Medium term](#4-medium-term-features) · [5. Long term](#5-long-term-rust-backend) · [6. Order of work](#6-suggested-order-of-work)
 
-> **Update, 2026-12-16:** slash commands are now in the app: `/go <place>`, `/zoom in`, `/zoom out`, `/home`, `/clear`, `/help` and `/bye` (also `/quit`, `/exit`), with suggestions after typing `/`. Unknown `/` commands show an error instead of searching. Item 4 is done for `/` commands. Section 1 describes the app before this change.
+> **Update, 2026-12-16:** slash commands are now in the app: `/go <place>`, `/zoom in`, `/zoom out`, `/home`, `/clear`, `/help` and `/bye` (also `/quit`, `/exit`), with suggestions after typing `/`. Unknown `/` commands show an error instead of searching. Item 4 is done for `/` commands. Items 1, 2 and 6 are done too: distant territories no longer affect the view, "the Sahara" and "the Rhine" are found, and large places without a shape are shown from farther away. Sections 1 and 3 describe the app before these changes.
 
 ---
 
@@ -230,7 +230,7 @@ Search history, bookmarks, several places at once, distance measuring, GeoJSON/K
 
 ## 6. Suggested order of work
 
-1. **Correct results:** items 1, 2, 5 and 6, plus shape simplification.
+1. **Correct results:** items 1, 2 and 6 are done. Still to do: item 5 (lighting) and shape simplification.
 2. **Commands:** slash commands are done. Still to do: `/back`, exact coordinates and more phrasings, then "did you mean" (item 3).
 3. **Reliability:** items 7 to 12, the cache lock, and tests.
 4. **PDF tools:** items 13 to 20.

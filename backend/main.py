@@ -1,6 +1,7 @@
 import asyncio
 import math
 import os
+import re
 import socket
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -19,6 +20,8 @@ USER_AGENT = "EarthExplorer/1.0 (desktop-app)"
 MAX_QUERY_LENGTH = 200
 CACHE_TTL_SECONDS = 900
 CACHE_MAX_ENTRIES = 256
+# Nominatim scores well-known places above this; chance matches score far lower.
+WELL_KNOWN_IMPORTANCE = 0.5
 GEOMETRY_LENGTHS = {
     "MultiPoint": (1,),
     "LineString": (2,),
@@ -90,7 +93,13 @@ def result_for(
         "osm_type": None,
         "category": None,
         "feature_type": None,
+        "importance": None,
     }
+
+
+def importance_of(result: dict[str, Any] | None) -> float:
+    value = result["importance"] if result else None
+    return value if type(value) in (int, float) else 0.0
 
 
 class Geocoder:
@@ -129,6 +138,7 @@ class Geocoder:
                     osm_type=item.get("osm_type"),
                     category=item.get("class"),
                     feature_type=item.get("type"),
+                    importance=item.get("importance"),
                 )
 
             self.cache[key] = (monotonic() + CACHE_TTL_SECONDS, result)
@@ -136,6 +146,25 @@ class Geocoder:
             if len(self.cache) > CACHE_MAX_ENTRIES:
                 self.cache.popitem(last=False)
             return result
+
+    async def nominatim_best(self, q: str) -> dict[str, Any] | None:
+        """Search as typed, then without a leading "the" unless the match is well known.
+
+        "the Sahara" otherwise finds a street, while "The Hague" needs no second search.
+        """
+        result = await self.nominatim(q)
+        bare = re.sub(r"^the\s+", "", q, flags=re.IGNORECASE)
+        if bare == q or importance_of(result) >= WELL_KNOWN_IMPORTANCE:
+            return result
+        try:
+            alternative = await self.nominatim(bare)
+        except (httpx.HTTPError, ValueError, RecursionError):
+            if result is None:
+                raise
+            return result
+        if result is None or importance_of(alternative) > importance_of(result):
+            return alternative
+        return result
 
     async def open_meteo(self, q: str) -> dict[str, Any] | None:
         response = await self.client.get(
@@ -156,7 +185,7 @@ class Geocoder:
 
     async def lookup(self, q: str) -> dict[str, Any]:
         failures = []
-        for name, provider in (("Nominatim", self.nominatim), ("Open-Meteo", self.open_meteo)):
+        for name, provider in (("Nominatim", self.nominatim_best), ("Open-Meteo", self.open_meteo)):
             try:
                 result = await provider(q)
                 if result is not None:

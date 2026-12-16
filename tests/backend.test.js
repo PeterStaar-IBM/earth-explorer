@@ -26,6 +26,12 @@ test("the desktop backend becomes ready and handles geocoding", { timeout: 30_00
       return;
     }
 
+    if (q === "the Desert" || q === "Desert" || q === "The Town") {
+      const [lat, importance] = q === "Desert" ? ["22", 0.66] : ["33", q === "The Town" ? 0.7 : 0.05];
+      response.end(JSON.stringify([{ lat, lon: "9", display_name: q, type: "desert", importance }]));
+      return;
+    }
+
     const geojson = q === "Region" ? shape : { type: "Point", coordinates: [2, 46] };
     response.end(JSON.stringify([{ lat: "46", lon: "2", display_name: q, geojson }]));
   });
@@ -56,5 +62,11 @@ test("the desktop backend becomes ready and handles geocoding", { timeout: 30_00
   const fallback = await backend.geocode("Fallback");
   assert.equal(fallback.kind, "point");
   assert.equal(fallback.display_name, "Fallback");
+  const desert = await backend.geocode("the Desert");
+  assert.equal(desert.display_name, "Desert");
+  assert.equal(desert.feature_type, "desert");
+  nominatimRequests.length = 0;
+  assert.equal((await backend.geocode("The Town")).display_name, "The Town");
+  assert.deepEqual(nominatimRequests.map(({ q }) => q), ["The Town"]);
   await assert.rejects(backend.geocode(" "), /Enter a place name/);
 });

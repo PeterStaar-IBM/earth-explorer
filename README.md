@@ -97,7 +97,7 @@ Set these environment variables before starting the app:
 npm test
 ```
 
-The tests check the commands and start the real backend against local stand-ins for the map services, so they need no internet connection.
+The tests check the commands and camera framing, and start the real backend against local stand-ins for the map services, so they need no internet connection.
 
 <details>
 <summary><b>Run the backend on its own</b></summary>
@@ -125,7 +125,8 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `commands.js` | The list of chat commands and the input parser |
 | `backend/main.py` | Geocoding service |
 | `backend/scripts/` | PDF and location extraction tools |
-| `tests/` | Backend smoke test and command tests |
+| `framing.js` | Decides what the camera shows for each place |
+| `tests/` | Backend smoke test and command and framing tests |
 
 </details>
 
