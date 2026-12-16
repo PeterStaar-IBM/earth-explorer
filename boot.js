@@ -1,5 +1,5 @@
 (function () {
-  const MAX_LINES = 20;
+  const MAX_LINES = 300;
   const debugEl = document.getElementById("debug-log");
   const fatalEl = document.getElementById("fatal-error");
 

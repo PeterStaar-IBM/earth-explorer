@@ -14,23 +14,82 @@
   </head>
   <body>
     <main class="app-shell">
-      <section class="globe-panel">
-        <div id="globe-container" aria-label="Interactive 3D globe"></div>
-        <div class="hud">
+      <section class="view-panel">
+        <nav class="view-tabs" aria-label="Views">
           <h1>Earth Explorer</h1>
-          <p>Drag to rotate, scroll/pinch to zoom to street level.</p>
-          <details>
-            <summary>Diagnostics</summary>
-            <pre id="debug-log" class="debug-log">[boot] waiting...</pre>
-          </details>
+          <button type="button" data-view="globe">Globe</button>
+          <button type="button" data-view="models">Models</button>
+          <button type="button" data-view="diagnostics">Diagnostics</button>
+        </nav>
+
+        <div class="views">
+          <section id="globe-view" class="view" aria-label="Globe">
+            <div id="globe-container" aria-label="Interactive 3D globe"></div>
+            <div id="fatal-error" class="fatal-error" hidden></div>
+          </section>
+
+          <section id="models-view" class="view page hidden-view" aria-label="Models">
+            <header class="page-header">
+              <h2>Models</h2>
+              <button id="refresh-models" type="button" class="secondary">Refresh</button>
+              <button id="add-server" type="button">Add server</button>
+            </header>
+            <p class="page-intro">
+              Choose a model to chat with. Your conversation is sent to the server you choose.
+            </p>
+
+            <form id="server-form" class="server-form" autocomplete="off" hidden>
+              <h3 id="server-form-title"></h3>
+              <label>Name <input name="name" type="text" placeholder="Gateway" required /></label>
+              <label>URL <input name="url" type="text" placeholder="https://gateway.example.com/v1" required /></label>
+              <label>
+                Model
+                <input name="model" type="text" placeholder="Leave empty to list all models on the server" />
+              </label>
+              <label>
+                API key
+                <input name="api_key" type="password" autocomplete="new-password" aria-describedby="key-help" />
+              </label>
+              <label id="remove-key" class="checkbox">
+                <input name="remove_key" type="checkbox" /> Remove the saved API key
+              </label>
+              <p id="key-help" class="model-detail">
+                To read the key from an environment variable, type its name like this: <code>${GATEWAY_API_KEY}</code>
+              </p>
+              <p id="server-form-error" class="form-error" role="alert"></p>
+              <div class="form-actions">
+                <button id="cancel-server" type="button" class="secondary">Cancel</button>
+                <button type="submit">Save</button>
+              </div>
+            </form>
+
+            <p id="model-message" role="status"></p>
+            <div id="model-list" class="model-list"></div>
+            <p id="model-file" class="model-detail"></p>
+          </section>
+
+          <section id="diagnostics-view" class="view page hidden-view" aria-label="Diagnostics">
+            <header class="page-header"><h2>Diagnostics</h2></header>
+            <p class="page-intro">Startup, map and search messages from this session.</p>
+            <pre id="debug-log" class="debug-log"></pre>
+          </section>
         </div>
-        <div id="fatal-error" class="fatal-error" hidden></div>
       </section>
 
-      <aside class="chat-panel" aria-label="Location chat interface">
+      <div
+        id="divider"
+        class="divider"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize the chat"
+        tabindex="0"
+      ></div>
+
+      <aside class="chat-panel" aria-label="Chat">
         <header class="chat-header">
-          <h2>Navigator</h2>
+          <h2>Chat</h2>
           <p>Try: <code>show me Paris</code> or type <code>/</code> for commands</p>
+          <p id="active-model" hidden></p>
           <p id="backend-status" role="status">Starting the geocoding service…</p>
         </header>
 
@@ -38,18 +97,18 @@
 
         <form id="chat-form" class="chat-form">
           <div id="suggestions" class="suggestions" role="listbox" aria-label="Commands" hidden></div>
-          <label for="chat-input">Place or travel command</label>
+          <label for="chat-input">Message</label>
           <input
             id="chat-input"
             type="text"
             name="command"
-            placeholder="Type an instruction..."
+            placeholder="Type a place, a question or /"
             autocomplete="off"
             role="combobox"
             aria-autocomplete="list"
             aria-controls="suggestions"
             aria-expanded="false"
-            maxlength="220"
+            maxlength="2000"
             disabled
             required
           />
@@ -60,6 +119,8 @@
 
     <script defer src="./commands.js"></script>
     <script defer src="./framing.js"></script>
+    <script defer src="./layout.js"></script>
+    <script defer src="./model-panel.js"></script>
     <script defer src="./boot.js"></script>
   </body>
 </html>

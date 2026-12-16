@@ -3,8 +3,11 @@ const { test } = require("node:test");
 const { COMMANDS, parseInput, suggestCommands, helpText } = require("../commands");
 
 test("plain text and travel phrases search for a place", () => {
-  for (const input of ["Paris", "show me Paris", "GO TO  Paris", " fly to Paris ", "/go Paris", "/GO  Paris"]) {
-    assert.deepEqual(parseInput(input), { name: "go", argument: "Paris" }, input);
+  for (const input of ["Paris", "show me Paris", "GO TO  Paris", " fly to Paris "]) {
+    assert.deepEqual(parseInput(input), { name: "go", argument: "Paris", plain: input.trim() });
+  }
+  for (const input of ["/go Paris", "/GO  Paris"]) {
+    assert.deepEqual(parseInput(input), { name: "go", argument: "Paris" });
   }
   assert.equal(parseInput("   "), null);
 });
@@ -14,6 +17,8 @@ test("slash commands are never searched as places", () => {
   for (const input of ["/bye", "/quit", "/exit"]) {
     assert.equal(parseInput(input).name, "bye");
   }
+  assert.deepEqual(parseInput("/model"), { name: "model", argument: "" });
+  assert.deepEqual(parseInput("/model Ollama/qwen"), { name: "model", argument: "Ollama/qwen" });
   for (const input of ["/", "/nope", "/nope Paris"]) {
     assert.match(parseInput(input).error, /Unknown command/);
   }

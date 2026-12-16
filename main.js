@@ -31,6 +31,9 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim());
   });
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "chat"]) {
+    handle(`backend:${method}`, (...args) => backend[method](...args));
+  }
   // Quitting also stops the backend, through the before-quit handler.
   handle("app:quit", () => {
     setImmediate(() => app.quit());

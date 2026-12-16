@@ -8,7 +8,8 @@
 - **Use commands:** type `/` to see them all
 - **See shapes, not just pins:** borders and rivers are drawn on the globe when OpenStreetMap has them
 - **Zoom all the way in:** OpenStreetMap detail from the whole planet down to single streets
-- **No API keys:** it works with free, public map services
+- **No API keys needed:** maps and search use free, public services
+- **Chat with your own model:** optionally connect Ollama, LM Studio or any OpenAI-compatible API
 - **Mine PDFs for places:** optional command-line tools extract location names from documents
 
 ## Quick start
@@ -34,10 +35,47 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/zoom in`, `/zoom out` | Zoom in or out |
 | `/home` | Return to the full globe |
 | `/clear` | Remove the marker and shape |
+| `/model` | Choose or manage chat models |
+| `/model <name>`, `/model off` | Switch to a model, or stop using one |
+| `/diagnostics` | Show startup, map and search messages |
 | `/help` | List the commands |
 | `/bye` | Close the app and its backend (also `/quit`, `/exit`) |
 
-Suggestions appear as you type: use the arrow keys to choose and Tab to complete.
+Suggestions appear as you type: use the arrow keys to choose and Tab to complete. Drag the divider to resize the chat, or double-click it to reset.
+
+## Chat models
+
+Connect a model to ask questions such as *"What is the highest mountain in Switzerland? Show it to me."* The model answers, and can move the globe.
+
+Type `/model` or open the **Models** tab:
+
+- **Ollama and LM Studio** appear by themselves when they are running. Select a model to use it.
+- **Other OpenAI-compatible APIs:** choose **Add server** and enter the URL and API key. You can edit and remove servers there too.
+
+Good to know:
+
+- Choose a model that supports tool calling, or it can't move the globe.
+- While a model is in use, plain text goes to the model. `/go <place>` still searches directly.
+- Your conversation is sent to the server you choose.
+
+<details>
+<summary><b>Edit the settings file by hand</b></summary>
+
+The app saves servers, and the model in use, in `models.yaml`. Git ignores this file. It can contain API keys, so to keep them out of it, refer to an environment variable instead. See [`models.example.yaml`](models.example.yaml).
+
+```yaml
+default: Gateway                  # the model in use
+
+models:
+  - name: Gateway
+    url: https://gateway.example.com/v1
+    model: my-model               # leave out to list every model on the server
+    api_key: ${GATEWAY_API_KEY}   # read from an environment variable
+```
+
+Choose **Refresh** in the Models tab after changing the file.
+
+</details>
 
 ## How it works
 
@@ -47,6 +85,7 @@ flowchart LR
     Main -->|"localhost + token"| API["Geocoding service<br/>(FastAPI)"]
     API --> Nominatim
     API -.->|fallback| OpenMeteo["Open-Meteo"]
+    API -.->|optional| LLM["Your chat models"]
     UI --> Tiles["OpenStreetMap tiles"]
 ```
 
@@ -90,6 +129,8 @@ Set these environment variables before starting the app:
 | `EARTH_EXPLORER_NOMINATIM_URL` | Use another Nominatim search endpoint |
 | `EARTH_EXPLORER_OPEN_METEO_URL` | Use another Open-Meteo geocoding endpoint |
 | `EARTH_EXPLORER_USER_AGENT` | Identify your app to the geocoding providers |
+| `EARTH_EXPLORER_MODELS_FILE` | Use another file instead of `models.yaml` |
+| `EARTH_EXPLORER_OLLAMA_URL`, `EARTH_EXPLORER_LM_STUDIO_URL` | Look for Ollama or LM Studio at another URL. Leave empty to turn detection off |
 
 ## Development
 
@@ -97,7 +138,7 @@ Set these environment variables before starting the app:
 npm test
 ```
 
-The tests check the commands and camera framing, and start the real backend against local stand-ins for the map services, so they need no internet connection.
+The tests start the real backend against local stand-ins for the map services and chat models, so they need no internet connection.
 
 <details>
 <summary><b>Run the backend on its own</b></summary>
@@ -123,10 +164,13 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `backend-process.js` | Starts, monitors and calls the Python service |
 | `index.html`, `boot.js`, `app.js`, `styles.css` | Globe and chat interface |
 | `commands.js` | The list of chat commands and the input parser |
-| `backend/main.py` | Geocoding service |
+| `layout.js` | The view tabs and the chat divider |
+| `model-panel.js` | The Models view |
+| `backend/main.py` | Local API and geocoding |
+| `backend/models.py` | Chat models and `models.yaml` |
 | `backend/scripts/` | PDF and location extraction tools |
 | `framing.js` | Decides what the camera shows for each place |
-| `tests/` | Backend smoke test and command and framing tests |
+| `tests/` | Automated tests |
 
 </details>
 

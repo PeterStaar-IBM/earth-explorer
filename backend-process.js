@@ -5,6 +5,8 @@ const { setTimeout: delay } = require("node:timers/promises");
 
 const STARTUP_TIMEOUT_MS = 15_000;
 const QUERY_TIMEOUT_MS = 25_000;
+// Slightly longer than the backend allows a model, so its error message arrives first.
+const CHAT_TIMEOUT_MS = 190_000;
 
 function startBackend(cwd) {
   const token = randomBytes(32).toString("hex");
@@ -83,26 +85,34 @@ function startBackend(cwd) {
     return host;
   }
 
+  // Sends a POST when there is a body, and a GET otherwise.
+  async function request(path, body, timeoutMs = QUERY_TIMEOUT_MS) {
+    const host = await getHost();
+    const response = await fetch(`${host}${path}`, {
+      method: body ? "POST" : "GET",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: body && JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+    });
+    const payload = await response.json();
+    if (!response.ok) {
+      throw new Error(typeof payload.detail === "string" ? payload.detail : "The request failed.");
+    }
+    return payload.result;
+  }
+
   return {
     stop,
     async status() {
       await getHost();
     },
-    async geocode(query) {
-      const host = await getHost();
-      const response = await fetch(`${host}/api/query`, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "geocode", q: query }),
-        redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(QUERY_TIMEOUT_MS)]),
-      });
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(typeof payload.detail === "string" ? payload.detail : "The lookup failed.");
-      }
-      return payload.result;
-    },
+    geocode: (query) => request("/api/query", { action: "geocode", q: query }),
+    models: () => request("/api/models"),
+    saveServer: (original, server) => request("/api/models/save", { original, server }),
+    removeServer: (name) => request("/api/models/remove", { name }),
+    useModel: (name) => request("/api/models/use", { name }),
+    chat: (model, messages) => request("/api/chat", { model, messages }, CHAT_TIMEOUT_MS),
   };
 }
 

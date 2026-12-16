@@ -3,7 +3,8 @@ const CesiumLib = window.Cesium;
 const STARTING_MESSAGE = "Starting the geocoding service…";
 const HOME_VIEW = { longitude: 0, latitude: 15, height: 22_000_000 };
 const MAX_CAMERA_HEIGHT = 50_000_000;
-const MAX_LOG_LINES = 14;
+const MAX_HISTORY = 20;
+const MAX_LOG_LINES = 300;
 const debugEl = document.getElementById("debug-log");
 const fatalEl = document.getElementById("fatal-error");
 
@@ -40,8 +41,9 @@ window.addEventListener("unhandledrejection", (event) => {
   debug(`Unhandled rejection: ${String(event.reason)}`, "error");
 });
 
-async function geocode(query) {
-  const { result, error } = await window.earthExplorer.geocode(query);
+// Calls the main process and turns a reported error into an exception.
+async function call(method, ...args) {
+  const { result, error } = await window.earthExplorer[method](...args);
   if (error) {
     throw new Error(error);
   }
@@ -60,8 +62,10 @@ async function boot() {
   const chatLog = document.getElementById("chat-log");
   const status = document.getElementById("backend-status");
   const suggestions = document.getElementById("suggestions");
+  const modelsView = document.getElementById("models-view");
+  const modelLabel = document.getElementById("active-model");
 
-  if (!globeContainer || !chatForm || !chatInput || !chatLog || !status || !suggestions) {
+  if (!globeContainer || !chatForm || !chatInput || !chatLog || !status || !suggestions || !modelsView || !modelLabel) {
     throw new Error("Required DOM elements are missing.");
   }
 
@@ -177,6 +181,7 @@ async function boot() {
   }
 
   function zoom(direction) {
+    layout.showView("globe");
     cancelSearch();
     const { height } = viewer.camera.positionCartographic;
     if (direction === "in") {
@@ -199,13 +204,14 @@ async function boot() {
   }
 
   async function goTo(location) {
+    layout.showView("globe");
     cancelSearch();
     const search = latestSearch;
     status.textContent = `Looking for ${location}…`;
 
     try {
       debug(`Geocoding: ${location}`);
-      const result = await geocode(location);
+      const result = await call("geocode", location);
       if (search !== latestSearch) {
         return;
       }
@@ -279,17 +285,129 @@ async function boot() {
     }
   }
 
+  let activeModel = null;
+  let history = [];
+
+  function setActiveModel(name) {
+    if (name !== activeModel) {
+      history = [];
+    }
+    activeModel = name;
+    modelLabel.textContent = name ? `Using ${name}` : "";
+    modelLabel.hidden = !name;
+  }
+
+  async function useModel(name) {
+    try {
+      await call("useModel", name);
+      setActiveModel(name);
+      panel.setActive(name);
+      addMessage(name ? `Now chatting with ${name}.` : "No chat model. Plain text searches for places.");
+    } catch (error) {
+      addMessage(`Could not change the model. ${error.message}`);
+    }
+  }
+
+  const panel = createModelPanel({
+    element: modelsView,
+    call,
+    onUse: useModel,
+    onChange: ({ active }) => setActiveModel(active),
+  });
+  layout.onShow((view) => {
+    if (view === "models") {
+      panel.load().catch((error) => debug(`Could not load the models: ${error.message}`, "error"));
+    }
+  });
+
+  async function chooseModel(wanted) {
+    const name = wanted.toLowerCase();
+    if (!name) {
+      layout.showView("models");
+      return;
+    }
+    if (name === "off") {
+      await useModel(null);
+      return;
+    }
+    try {
+      const { servers } = await panel.load();
+      const choices = servers.flatMap((server) => server.models.map((value) => ({ value, server })));
+      const exact = choices.filter(({ value, server }) =>
+        [value, server.model].some((text) => text?.toLowerCase() === name));
+      const found = exact.length ? exact : choices.filter(({ value }) => value.toLowerCase().includes(name));
+      if (found.length !== 1) {
+        layout.showView("models");
+        addMessage(`${found.length ? "Several models match" : "No model matches"} '${wanted}'. Choose one from the list.`);
+      } else if (!found[0].server.ready) {
+        addMessage(`${found[0].value} is not available. ${found[0].server.status}`);
+      } else {
+        await useModel(found[0].value);
+      }
+    } catch (error) {
+      addMessage(`Could not load the models. ${error.message}`);
+    }
+  }
+
+  async function restoreModel() {
+    try {
+      const { active, servers } = await panel.load();
+      const server = servers.find(({ models }) => models.includes(active));
+      if (active && !server?.ready) {
+        addMessage(`${active} is not available right now. ${server?.status ?? "Its server may not be running."}`);
+      }
+    } catch (error) {
+      addMessage(`Could not load the models. ${error.message}`);
+    }
+  }
+
+  async function ask(text) {
+    cancelSearch();
+    const search = latestSearch;
+    const model = activeModel;
+    const question = { role: "user", content: text };
+    status.textContent = `Waiting for ${model}…`;
+    try {
+      const { reply, place } = await call("chat", model, [...history, question]);
+      if (search !== latestSearch || model !== activeModel) {
+        return;
+      }
+      const answer = { role: "assistant", content: reply || `Showing ${place} on the globe.` };
+      history = [...history, question, answer].slice(-MAX_HISTORY);
+      if (reply) {
+        addMessage(reply);
+      }
+      if (place) {
+        await goTo(place);
+      }
+    } catch (error) {
+      if (search === latestSearch) {
+        addMessage(`${model} could not answer. ${error.message}`);
+      }
+    } finally {
+      if (search === latestSearch) {
+        status.textContent = "";
+      }
+    }
+  }
+
   const actions = {
     go: goTo,
     zoom,
     home() {
+      layout.showView("globe");
       cancelSearch();
       viewer.camera.flyTo({ destination: homePosition, duration: 2.0 });
     },
     clear() {
+      layout.showView("globe");
       cancelSearch();
       clearActiveShape();
       marker.show = false;
+    },
+    model: chooseModel,
+    diagnostics() {
+      layout.showView("diagnostics");
     },
     help() {
       addMessage(helpText());
@@ -339,7 +457,7 @@ async function boot() {
   }
 
   function complete(command) {
-    chatInput.value = `/${command.name}${command.argument ? " " : ""}`;
+    chatInput.value = `/${command.name}${command.argument && !command.optional ? " " : ""}`;
     hideSuggestions();
     chatInput.focus();
   }
@@ -385,7 +503,11 @@ async function boot() {
       addMessage(command.error);
       return;
     }
-    await actions[command.name](command.argument);
+    if (command.plain && activeModel) {
+      await ask(command.plain);
+    } else {
+      await actions[command.name](command.argument);
+    }
   });
 
   let frames = 0;
@@ -409,6 +531,9 @@ async function boot() {
       status.textContent = error;
     } else if (status.textContent === STARTING_MESSAGE) {
       status.textContent = "";
+    }
+    if (!error) {
+      await restoreModel();
     }
   } catch (error) {
     status.textContent = `Could not connect to the geocoding service. ${error.message}`;

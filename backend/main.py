@@ -14,6 +14,8 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
+from backend import models
+
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OPEN_METEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
 USER_AGENT = "EarthExplorer/1.0 (desktop-app)"
@@ -205,6 +207,7 @@ async def lifespan(app: FastAPI):
         "User-Agent": os.getenv("EARTH_EXPLORER_USER_AGENT", USER_AGENT),
     }
     async with httpx.AsyncClient(headers=headers, timeout=8.0, follow_redirects=True) as client:
+        app.state.client = client
         app.state.geocoder = Geocoder(client)
         yield
 
@@ -220,6 +223,11 @@ async def require_desktop_token(request: Request, call_next):
     ):
         return JSONResponse({"detail": "Unauthorized"}, status_code=401)
     return await call_next(request)
+
+
+@app.exception_handler(models.ModelError)
+async def show_model_error(_request: Request, error: models.ModelError) -> JSONResponse:
+    return JSONResponse({"detail": str(error)}, status_code=502)
 
 
 @app.get("/health")
@@ -248,6 +256,36 @@ async def query(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(400, f"Unsupported action: {action}")
     q = validate_query(payload.get("q") or payload.get("query") or payload.get("location"))
     return {"action": action, **(await request.app.state.geocoder.lookup(q))}
+
+
+@app.get("/api/models")
+async def list_models(request: Request) -> dict[str, Any]:
+    return {"result": await models.list_models(request.app.state.client)}
+
+
+@app.post("/api/models/save")
+async def save_server(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    models.save_server(payload.get("original"), payload.get("server"))
+    return await list_models(request)
+
+
+@app.post("/api/models/remove")
+async def remove_server(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    models.remove_server(payload.get("name"))
+    return await list_models(request)
+
+
+@app.post("/api/models/use")
+async def use_model(payload: dict[str, Any]) -> dict[str, Any]:
+    name = payload.get("name")
+    models.use_model(str(name) if name else None)
+    return {"result": None}
+
+
+@app.post("/api/chat")
+async def chat(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    name = str(payload.get("model") or "")
+    return {"result": await models.chat(request.app.state.client, name, payload.get("messages"))}
 
 
 if __name__ == "__main__":

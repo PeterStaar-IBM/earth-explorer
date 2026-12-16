@@ -4,6 +4,8 @@ const COMMANDS = [
   { name: "zoom", argument: "in|out", choices: ["in", "out"], description: "Zoom in or out" },
   { name: "home", description: "Return to the full globe" },
   { name: "clear", description: "Remove the marker and shape" },
+  { name: "model", argument: "[name|off]", optional: true, description: "Choose or manage chat models" },
+  { name: "diagnostics", description: "Show the messages from this session" },
   { name: "help", description: "List the commands" },
   { name: "bye", aliases: ["quit", "exit"], description: "Close Earth Explorer" },
 ];
@@ -12,7 +14,8 @@ function commandUsage({ name, argument }) {
   return argument ? `/${name} ${argument}` : `/${name}`;
 }
 
-// Returns { name, argument }, { error }, or null for empty input.
+// Returns { name, argument }, { error }, or null for empty input. Text without a slash is
+// a place search that also has its full text in "plain", for when a chat model is in use.
 function parseInput(raw) {
   const input = raw.trim();
   if (!input) {
@@ -21,7 +24,7 @@ function parseInput(raw) {
 
   if (!input.startsWith("/")) {
     const match = input.match(/^(?:show me|go to|fly to)\s+(.+)$/i);
-    return { name: "go", argument: match ? match[1].trim() : input };
+    return { name: "go", argument: match ? match[1].trim() : input, plain: input };
   }
 
   const [, typed, argument] = input.match(/^\/(\S*)\s*(.*)$/s);
@@ -32,9 +35,9 @@ function parseInput(raw) {
   }
 
   const value = command.choices ? argument.toLowerCase() : argument;
-  const valid = command.argument
-    ? value && (!command.choices || command.choices.includes(value))
-    : !value;
+  const valid = value
+    ? command.argument && (!command.choices || command.choices.includes(value))
+    : !command.argument || command.optional;
   if (!valid) {
     return { error: `Usage: ${commandUsage(command)}` };
   }
@@ -50,7 +53,7 @@ function helpText() {
   return [
     ...COMMANDS.map((command) => `${commandUsage(command)}: ${command.description}`),
     "",
-    "You can also type a place name, or “show me Paris”.",
+    "You can also type a place name, or “show me Paris”. With a chat model, plain text goes to the model.",
   ].join("\n");
 }
 
