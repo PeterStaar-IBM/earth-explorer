@@ -169,7 +169,7 @@ function startBackend(cwd) {
     tools: () => request("/api/tools"),
     saveTool: (name, enabled) => request("/api/tools/save", { name, enabled }),
     assets: () => request("/api/assets"),
-    assetMarkers: (assets) => request("/api/assets/markers", { assets }),
+    assetMarkers: (assets, selection) => request("/api/assets/markers", { assets, selection }),
     assetRows: (page) => request("/api/assets/rows", page),
     deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
     useModel: (name) => request("/api/models/use", { name }),

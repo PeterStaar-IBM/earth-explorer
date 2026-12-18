@@ -23,6 +23,7 @@ function describeEntry(entry) {
     markers: () => entry.sets.map(({ title, found }) => `${title} (${found.toLocaleString("en")})`),
     asset: () => [entry.action, entry.title, `version ${entry.version}`, `${entry.rows.toLocaleString("en")} rows`],
     circle: () => [entry.label],
+    chart: () => [entry.title],
     finished: () => [entry.status, seconds, entry.error],
     tool: () => [entry.title, entry.details, entry.result],
   }[entry.type] ?? (() => [entry.text]);

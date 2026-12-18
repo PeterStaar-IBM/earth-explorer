@@ -391,7 +391,9 @@ async function boot() {
   let latestOpening = 0;
 
   function addSession(options) {
-    const session = createConversation({ ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable });
+    const session = createConversation({
+      ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onChart: showChartRows,
+    });
     open.set(session.id, session);
     chats.append(session.element);
     return session;
@@ -474,7 +476,7 @@ async function boot() {
     const isWanted = session.beginSearch();
     try {
       const { map, complete } = await restoreMap(entries, (entry) =>
-        entry.assets ? call("assetMarkers", entry.assets) : call("sessionData", file, entry.data));
+        entry.assets ? call("assetMarkers", entry.assets, entry.selection) : call("sessionData", file, entry.data));
       if (!isWanted()) {
         return;
       }
@@ -559,24 +561,37 @@ async function boot() {
     isOpen: (id) => open.get(id) === active ? "current" : open.has(id) ? "open" : null,
     onOpen: (session) => openSession(session).catch(showError),
   });
-  function openTable(reference) {
+  // Opens a table, with a chart of it above, if there is one.
+  function openTable(reference, chart = null) {
     layout.showView("assets");
-    assetPanel.open(reference).catch(showError);
+    assetPanel.open(reference, chart).catch(showError);
   }
 
-  // Puts a saved dataset on the map of the current session, which is then linked to it.
-  async function showDataset({ id, title }, { number, rows: size, reference }) {
-    const session = active;
-    const markers = await call("assetMarkers", [reference]);
+  // Puts a saved dataset on the map of a session, which is then linked to it. The selection chooses some rows.
+  async function showRows(session, reference, selection) {
+    const markers = await call("assetMarkers", [reference], selection ?? undefined);
     if (session !== active) {
       return;
     }
-    session.record({ type: "asset", action: "shown", id, version: number, title, rows: size });
     session.record({
-      type: "markers", keep: false, assets: markers.assets,
+      type: "markers", keep: false, assets: markers.assets, ...(selection ? { selection } : {}),
       sets: markers.sets.map(({ title: name, source, found }) => ({ title: name, source, found })),
     });
     session.changeMap({ markers });
+  }
+
+  async function showDataset({ id, title }, { number, rows: size, reference }) {
+    active.record({ type: "asset", action: "shown", id, version: number, title, rows: size });
+    await showRows(active, reference, null);
+  }
+
+  // A bar of a chart in the chat was clicked: the globe shows its rows, or all rows again.
+  function showChartRows(session, chart, selection, view) {
+    layout.showView("globe");
+    showRows(session, chart.asset, selection).catch((error) => {
+      view.clearSelection();
+      showError(error);
+    });
   }
 
   const assetPanel = createAssetPanel({

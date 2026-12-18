@@ -18,6 +18,7 @@ import httpx
 
 from backend import services
 from backend.assets import AssetStore, age_of, age_text, reference
+from backend.charts import AGGREGATES, KINDS, make_chart, selected_rows
 from backend.geocoding import Geocoder, result_for
 from backend.settings import AppError
 from backend.tables import TYPES, TableError, distance_km, run_query, with_tag_columns, write_table
@@ -189,6 +190,8 @@ class Toolbox:
             details = f"{near} to {', '.join(place.partition(',')[0] for place in places)}"
         elif name == "create_table":
             details = str(values.get("title") or "")
+        elif name == "make_chart":
+            details = str(values.get("title") or f"{values.get('type')} of {values.get('x')}")
         elif name == "query_tables":
             details = str(values.get("save_as") or values.get("sql") or "")
         elif name == "search_wikidata":
@@ -353,8 +356,10 @@ class Toolbox:
         found = self.assets.resolve(wanted)
         return found[0]["title"] if found else wanted
 
-    async def markers(self, wanted: list[str]) -> dict[str, Any]:
-        """What the map needs to show these datasets."""
+    async def markers(self, wanted: list[str], selection: Any = None) -> dict[str, Any]:
+        """What the map needs to show these datasets, or some rows of one, such as those behind a bar of a chart."""
+        if selection is not None:
+            return await self.selected_markers(wanted, selection)
         found = {item: await self.dataset(item) for item in dict.fromkeys(wanted)}
         missing = [item for item, dataset in found.items() if not dataset]
         if missing:
@@ -367,6 +372,24 @@ class Toolbox:
             "assets": list(found), "place": next(iter(areas.values())) if len(areas) == 1 else None,
             "sets": merge_results(datasets),
             "circles": [dataset["version"]["circle"] for dataset in datasets if dataset["version"].get("circle")],
+        }
+
+    async def selected_markers(self, wanted: list[str], selection: Any) -> dict[str, Any]:
+        found = self.assets.resolve(wanted[0]) if len(wanted) == 1 else None
+        if not found:
+            raise ToolError("This dataset no longer exists.")
+        asset, version = found
+        try:
+            condition, values, label = selected_rows(version["columns"], selection)
+            items, areas = await asyncio.to_thread(self.assets.load, asset, version, condition, values)
+        except TableError as error:
+            raise ToolError(f"These rows can't be shown. {error}") from error
+        report_dataset("shown", asset, version)
+        title = f"{asset['title']} · {label}"
+        return {
+            "assets": wanted, "selection": selection, "place": areas[0] if len(areas) == 1 else None,
+            "sets": [{"title": title, "source": version["source"], "found": len(items), "items": items, "areas": version["by_area"]}],
+            "circles": [version["circle"]] if version.get("circle") else [],
         }
 
     async def search_once(
@@ -967,6 +990,37 @@ async def query_tables(box: Toolbox, arguments: dict[str, Any], _notify: Notify)
     return {**describe_table_for_model(asset, version), **content}, f"“{asset['title']}” saved, {count_rows(total)}"
 
 
+async def chart(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    wanted = arguments.get("asset")
+    found = box.assets.resolve(wanted) if isinstance(wanted, str) else None
+    if not found:
+        raise ToolError(f"There is no table called {wanted}. Use list_assets to see them.")
+    asset, version = found
+    title = text_argument(arguments, "title") if arguments.get("title") else None
+    try:
+        drawn, summary = await asyncio.to_thread(make_chart, box.assets.table_path(asset, version), version["columns"], arguments)
+    except TableError as error:
+        raise ToolError(f"{error} The columns are: {json.dumps(column_names(version), ensure_ascii=False)}") from error
+    except OSError as error:
+        raise ToolError("The table could not be read.") from error
+    report_dataset("used", asset, version)
+    roles = {column.get("role") for column in version["columns"]}
+    x, y = drawn["x"]["name"], drawn["y"]["name"]
+    if not title:
+        title = {"histogram": f"{x}", "scatter": f"{y} by {x}"}.get(drawn["type"]) or (
+            f"{drawn['y']['aggregate']} of {y} by {x}" if y else f"Rows by {x}")
+    drawn.update(
+        title=title, asset=reference(asset, version), asset_title=asset["title"], license=asset["license"],
+        mappable={"latitude", "longitude"} <= roles and drawn["type"] in ("histogram", "bar"),
+    )
+    notify({"chart": drawn})
+    note = "The chart is shown to the user. Describe what it shows, with these numbers only."
+    if drawn["used"] < drawn["rows"]:
+        note += f" {drawn['rows'] - drawn['used']:,} of {drawn['rows']:,} rows have no value here: say so."
+    shown = {"histogram": "Histogram", "bar": "Bar chart", "line": "Line chart", "scatter": "Scatter chart"}[drawn["type"]]
+    return {"asset_id": reference(asset, version), "chart": title, **summary, "note": note}, f"{shown} of {count_rows(drawn['used'])}"
+
+
 async def list_assets(box: Toolbox, _arguments: dict[str, Any], _notify: Notify) -> Outcome:
     assets = await asyncio.to_thread(box.assets.all)
     listed = [
@@ -1123,6 +1177,26 @@ TOOLS = {tool.name: tool for tool in (
             "replaces": REPLACES,
         },
         ("assets", "sql"), (), query_tables,
+    ),
+    Tool(
+        "make_chart", "Make chart", "Draws a histogram, bar, line or scatter chart of a saved table.",
+        "Draw a chart of a saved table in the chat. histogram: how the numbers in x are spread. bar: how many rows "
+        "have each value of x, or an aggregate of y for each value of x. line: y, or the number of rows, along x "
+        "when x is a date or a number. scatter: x against y, both numbers. Returns the numbers behind the chart. "
+        "For rows of a search with a position, the user can click a bar to see those rows on the globe.",
+        {
+            "asset": {"type": "string", "description": "The asset_id of the table"},
+            "type": {"type": "string", "enum": list(KINDS)},
+            "x": {"type": "string", "description": "A column name"},
+            "y": {"type": "string", "description": "A column with numbers, for aggregate, line or scatter"},
+            "aggregate": {"type": "string", "enum": list(AGGREGATES), "description": "What to calculate of y for a bar or line. Default: count of rows"},
+            "where": {"type": "string", "description": "Optional SQL condition to use only some rows, such as distance_km < 20"},
+            "bins": {"type": "integer", "description": "For a histogram: about how many bars. Default: chosen from the number of rows"},
+            "limit": {"type": "integer", "description": "For a bar chart: how many groups, up to 30. Default 15"},
+            "order": {"type": "string", "enum": ["value", "label"], "description": "For a bar chart: largest first, or by label"},
+            "title": {"type": "string", "description": "A short title"},
+        },
+        ("asset", "type", "x"), (), chart,
     ),
     Tool(
         "list_assets", "List tables", "Lists the saved tables, also those of other sessions.",

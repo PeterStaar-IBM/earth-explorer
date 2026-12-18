@@ -152,7 +152,7 @@ async def asset_markers(request: Request, payload: dict[str, Any]) -> dict[str, 
     wanted = payload.get("assets")
     if not isinstance(wanted, list) or not wanted or not all(isinstance(item, str) for item in wanted):
         raise HTTPException(400, "Choose a dataset to show.")
-    return {"result": await request.app.state.toolbox.markers(wanted)}
+    return {"result": await request.app.state.toolbox.markers(wanted, payload.get("selection"))}
 
 
 @app.post("/api/assets/rows")

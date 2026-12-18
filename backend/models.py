@@ -62,6 +62,8 @@ SYSTEM_PROMPT = (
     "- For everything within a distance of a place, use find_features with near and radius_km.\n"
     "- Search results are saved as tables. Use query_tables to read them, to filter or calculate, and to make "
     "a new table from them. Only put values in a table that the user gave or that a tool returned.\n"
+    "- For a histogram or another chart of a table, use make_chart. The user sees the chart, so describe only "
+    "what its numbers show, including how many rows have no value.\n"
     "- Never give coordinates or lists from memory. Only describe what the tools returned.\n"
     "- Name the source and the number found. These sources are incomplete, so never say that a "
     "result is a complete list.\n"

@@ -1,6 +1,6 @@
 // One session: its chat, what the model remembers, and what is on its map.
 // Sessions that aren't on screen keep working, and are up to date when they are shown again.
-function createConversation({ id, title = null, started = false, call, debug, onChange, onMap, onTable }) {
+function createConversation({ id, title = null, started = false, call, debug, onChange, onMap, onTable, onChart }) {
   const element = document.createElement("section");
   element.className = "chat-log";
   element.setAttribute("aria-label", "Messages");
@@ -119,9 +119,19 @@ function createConversation({ id, title = null, started = false, call, debug, on
     outcome.textContent = "Working…";
     step.append(heading, details ? ` ${details}` : "", outcome);
     element.append(step);
+    let chartBox = null;
     return {
       update(text) {
         outcome.textContent = text;
+      },
+      // A chart that the tool made. Clicking a bar shows its rows on the globe.
+      addChart(chart) {
+        step.classList.add("with-chart");
+        chartBox ??= step.appendChild(document.createElement("div"));
+        const view = drawChart(chartBox, chart, {
+          onSelect: (selection) => onChart(conversation, chart, selection, view),
+          onLarger: () => onTable(chart.asset, chart),
+        });
       },
       // The output of some tools is a table.
       finish(text, ok, output) {
@@ -223,6 +233,8 @@ function createConversation({ id, title = null, started = false, call, debug, on
         const { id: stepId, summary, ok, content } = event.tool_result;
         finishStep(stepId, summary, ok, JSON.parse(content));
         setStatus(`Waiting for ${model}…`);
+      } else if (event.chart) {
+        updateChat(() => [...steps.values()].at(-1)?.addChart(event.chart));
       } else {
         // The main process saves this in the session log.
         changeMap(event);
@@ -276,6 +288,8 @@ function createConversation({ id, title = null, started = false, call, debug, on
         thinking.finish("Thinking");
       } else if (entry.type === "tool_call") {
         steps.set(entry.id, addStep(entry));
+      } else if (entry.type === "chart") {
+        steps.get(entry.id)?.addChart(entry.chart);
       } else if (entry.type === "tool_result") {
         steps.get(entry.id)?.finish(entry.summary, entry.ok, entry.output);
       } else if (entry.type === "tool") {

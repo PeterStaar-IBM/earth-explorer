@@ -109,6 +109,9 @@ function createSessionRecorder(log) {
           // The results themselves are in the assets.
           const { keep, assets, sets } = event.markers;
           write({ type: "markers", keep, assets, sets: sets.map(({ title, source, found }) => ({ title, source, found })) });
+        } else if (event.chart) {
+          // The chart belongs to the tool that is running. Its numbers are small, so the log keeps them.
+          write({ type: "chart", id: [...tools.keys()].at(-1), title: event.chart.title, asset: event.chart.asset, chart: event.chart });
         } else if (event.circle) {
           write({ type: "circle", ...event.circle });
         } else if (event.clear) {

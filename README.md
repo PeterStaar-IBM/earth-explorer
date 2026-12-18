@@ -124,6 +124,7 @@ Type `/tools` to see what a model can do:
 | `draw_circle` | Draws a circle with a radius around a place |
 | `create_table` | Makes a new table from values that you give |
 | `query_tables` | Filters, calculates and combines tables, and can save the result |
+| `make_chart` | Draws a histogram, bar, line or scatter chart of a table |
 | `list_assets` | Finds tables, also from other sessions |
 | `clear_map` | Removes everything from the map |
 
@@ -144,6 +145,8 @@ Each search with `find_features` or `search_wikidata` is saved as a dataset in `
 - **Open table** shows the rows, also from the chat. Click a column to sort by it.
 - **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table with the columns site, date and notes". A table with the columns `latitude` and `longitude` can be shown on the globe.
 - **How it was made** shows the SQL of a calculated table, and the tables it came from.
+- **Ask for charts in the chat,** such as "make a histogram of their distances" or "a bar chart of how many are in each town". The chart appears in the chat, with how many rows have no value. Point at a bar to see its numbers. **Open larger** shows it above its table.
+- **Click a bar or column of a chart to see its rows on the globe.** Click it again to see all rows. This works for histograms and bar charts of tables with a position.
 
 - **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
 - **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
@@ -297,6 +300,7 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `model-panel.js` | The Models view |
 | `service-panel.js` | The Services and Tools views |
 | `asset-panel.js`, `table-view.js` | The Assets view and its tables |
+| `chart-view.js` | Draws charts |
 | `results.js` | The results on the globe and the list beside it |
 | `hexagons.js` | Groups many results into hexagons |
 | `backend/main.py` | Local API |
@@ -306,6 +310,7 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `backend/tools.py` | The tools for chat models |
 | `backend/assets.py` | Saves and reads datasets |
 | `backend/tables.py` | Reads and writes tables, and runs SQL on them in isolation |
+| `backend/charts.py` | Calculates the numbers behind a chart |
 | `backend/place_cache.py` | Remembers places and their borders |
 | `backend/trace.py` | Reports requests to services, for the session log |
 | `backend/settings.py` | Reads and saves the settings files |

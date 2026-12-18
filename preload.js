@@ -17,8 +17,8 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   saveTool: (name, enabled) => ipcRenderer.invoke("backend:saveTool", name, enabled),
   assets: () => ipcRenderer.invoke("assets:list"),
   deleteAsset: (id, version) => ipcRenderer.invoke("assets:delete", id, version),
-  // What the map needs to show datasets.
-  assetMarkers: (assets) => ipcRenderer.invoke("backend:assetMarkers", assets),
+  // What the map needs to show datasets, or the rows behind a bar of a chart.
+  assetMarkers: (assets, selection) => ipcRenderer.invoke("backend:assetMarkers", assets, selection),
   // One page of a table.
   assetRows: (page) => ipcRenderer.invoke("backend:assetRows", page),
   // Calls onEvent while the model works. The result has the new messages.

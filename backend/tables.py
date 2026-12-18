@@ -3,6 +3,8 @@
 import json
 import math
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Timer
 from typing import Any
@@ -143,8 +145,13 @@ def read_rows(
     return [plain(row) for row in rows]
 
 
-def read_items(path: Path, columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """What the map needs of each row: its name, position, link and distance."""
+def read_items(
+    path: Path, columns: list[dict[str, Any]], condition: str | None = None, values: tuple[Any, ...] = (),
+) -> list[dict[str, Any]]:
+    """What the map needs of each row: its name, position, link and distance.
+
+    The condition chooses some rows. It can come from a model, so it runs in the sandbox.
+    """
     by_role: dict[str, str] = {}
     for column in columns:
         by_role.setdefault(ROLES.get(column["name"].casefold(), ""), column["name"])
@@ -154,8 +161,13 @@ def read_items(path: Path, columns: list[dict[str, Any]]) -> list[dict[str, Any]
         (by_role.get("url"), "VARCHAR"), (distance, "DOUBLE"),
     ]
     selected = ", ".join(f"TRY_CAST({quoted_name(name)} AS {kind})" if name else "NULL" for name, kind in fields)
-    with connect() as database:
-        rows = database.execute(f"SELECT {selected} FROM read_parquet(?)", [str(path)]).fetchall()
+    if condition:
+        single_select(f"SELECT 1 FROM t1 WHERE {condition}")
+        with sandbox([path]) as database:
+            rows = database.execute(f"SELECT {selected} FROM t1 WHERE {condition}", list(values)).fetchall()
+    else:
+        with connect() as database:
+            rows = database.execute(f"SELECT {selected} FROM read_parquet(?)", [str(path)]).fetchall()
     items = []
     for name, lat, lon, url, away in rows:
         valid = lat is not None and lon is not None and abs(lat) <= 90 and abs(lon) <= 180
@@ -166,38 +178,51 @@ def read_items(path: Path, columns: list[dict[str, Any]]) -> list[dict[str, Any]
     return items
 
 
-def run_query(sql: str, inputs: list[Path], folder: Path, preview: int) -> tuple[int, list[str], list[list[Any]]]:
-    """Runs one SELECT on the inputs, which are called t1, t2 and so on, and writes the result to the folder.
+@contextmanager
+def sandbox(inputs: list[Path], folder: Path | None = None) -> Iterator[duckdb.DuckDBPyConnection]:
+    """A database with the inputs as tables t1, t2 and so on, for SQL from a model.
 
-    The query can only see these tables: no other files, no network, and no changes to these settings.
+    Its queries can only see these tables: no other files, no network, and no changes to these settings.
+    Only the folder can be written to, if there is one.
     """
-    try:
-        statements = duckdb.extract_statements(sql)
-    except duckdb.Error as error:
-        raise TableError(first_line(error)) from error
-    if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
-        raise TableError("Use exactly one SELECT statement.")
     with connect(memory_limit="1GB", threads=4, temp_directory="") as database:
         for number, path in enumerate(inputs, 1):
             database.execute(f"CREATE TABLE t{number} AS FROM read_parquet(?)", [str(path)])
         database.execute(DISTANCE_MACRO)
-        database.execute(f"SET allowed_directories = [{quoted_text(str(folder))}]")
+        if folder:
+            database.execute(f"SET allowed_directories = [{quoted_text(str(folder))}]")
         database.execute("SET enable_external_access = false")
         database.execute("SET lock_configuration = true")
         timer = Timer(QUERY_SECONDS, database.interrupt)
         timer.start()
         try:
-            database.execute(f"CREATE TABLE result AS\n{sql.strip().rstrip(';')}")
-            total = database.execute("SELECT count(*) FROM result").fetchone()[0]
-            if total > MAX_RESULT_ROWS:
-                raise TableError(f"The result has {total:,} rows. The limit is {MAX_RESULT_ROWS:,}.")
-            rows = database.execute(f"FROM result LIMIT {int(preview)}").fetchall()
-            names = [column[0] for column in database.description]
-            database.execute(f"COPY result TO {quoted_text(str(folder / 'data.parquet'))} (FORMAT parquet, COMPRESSION zstd)")
+            yield database
         except duckdb.InterruptException as error:
             raise TableError(f"The query took longer than {QUERY_SECONDS} seconds.") from error
         except duckdb.Error as error:
             raise TableError(first_line(error)) from error
         finally:
             timer.cancel()
+
+
+def single_select(sql: str) -> None:
+    try:
+        statements = duckdb.extract_statements(sql)
+    except duckdb.Error as error:
+        raise TableError(first_line(error)) from error
+    if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
+        raise TableError("Use exactly one SELECT statement.")
+
+
+def run_query(sql: str, inputs: list[Path], folder: Path, preview: int) -> tuple[int, list[str], list[list[Any]]]:
+    """Runs one SELECT on the inputs, which are called t1, t2 and so on, and writes the result to the folder."""
+    single_select(sql)
+    with sandbox(inputs, folder) as database:
+        database.execute(f"CREATE TABLE result AS\n{sql.strip().rstrip(';')}")
+        total = database.execute("SELECT count(*) FROM result").fetchone()[0]
+        if total > MAX_RESULT_ROWS:
+            raise TableError(f"The result has {total:,} rows. The limit is {MAX_RESULT_ROWS:,}.")
+        rows = database.execute(f"FROM result LIMIT {int(preview)}").fetchall()
+        names = [column[0] for column in database.description]
+        database.execute(f"COPY result TO {quoted_text(str(folder / 'data.parquet'))} (FORMAT parquet, COMPRESSION zstd)")
     return total, names, [plain(row) for row in rows]

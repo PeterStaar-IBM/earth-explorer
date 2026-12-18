@@ -282,6 +282,37 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.equal((await rows({ sort: 'x" DESC; DROP' })).rows.length, 3);
   await assert.rejects(rows({ limit: 100_000 }), /does not exist/);
 
+  // Charts: the backend counts, the app draws, and the model gets the numbers.
+  const charted = await ask([{ calls: [
+    ["make_chart", { asset: nearby.asset_id, type: "histogram", x: "distance_km", bins: 2 }],
+    ["make_chart", { asset: more.asset_id, type: "bar", x: "name", y: "depth", aggregate: "sum", limit: 1 }],
+    ["make_chart", { asset: more.asset_id, type: "line", x: "opened" }],
+    ["make_chart", { asset: more.asset_id, type: "scatter", x: "depth", y: "depth", where: "name <> 'New'" }],
+    ["make_chart", { asset: more.asset_id, type: "histogram", x: "name" }],
+    ["make_chart", { asset: more.asset_id, type: "bar", x: "name", where: "name IN (SELECT * FROM read_text('/etc/hosts'))" }],
+    ["make_chart", { asset: more.asset_id, type: "pie", x: "name" }],
+  ] }]);
+  const [spread, summed, dated, paired, notNumbers, sneaky, pie] = charted.results;
+  assert.deepEqual([spread.min, spread.max, spread.bins.map(([, , n]) => n).reduce((a, b) => a + b)], [402.5, 414.75, 2]);
+  assert.deepEqual([summed.shown, summed.other], [[["Rig 3", 120.5]], { groups: 2, value: 5 }]);
+  assert.deepEqual([dated.points, dated.first, dated.with_a_value], [1, ["2020-01-31", 1], 1]);
+  assert.deepEqual([paired.rows, paired.with_both_numbers], [2, 1]);
+  assert.match(notNumbers.error, /no numbers/);
+  assert.match(sneaky.error, /disabled/);
+  assert.match(pie.error, /histogram, bar, line, scatter/);
+  const charts = charted.events.filter(({ chart }) => chart).map(({ chart }) => chart);
+  assert.equal(charts.length, 4);
+  assert.deepEqual([charts[0].mappable, charts[1].mappable, charts[0].asset], [true, false, nearby.asset_id]);
+  assert.match(charted.messages.find(({ role }) => role === "tool").content, /describe what it shows/i);
+  // A column of the chart shows its rows on the globe.
+  const bin = { column: "distance_km", from: charts[0].bins[0].from, to: charts[0].bins[0].to };
+  const picked = await backend.assetMarkers([nearby.asset_id], bin);
+  assert.deepEqual([picked.sets[0].items.map(({ name }) => name), picked.selection], [["Rig 3"], bin]);
+  assert.match(picked.sets[0].title, /distance_km 400 to 410/);
+  const named = await backend.assetMarkers([deep.asset_id], { column: "name", value: "Rig 3", where: "depth > 100" });
+  assert.equal(named.sets[0].found, 1);
+  await assert.rejects(backend.assetMarkers([deep.asset_id], { column: "name", value: "x", where: "1=1; DROP TABLE t1" }), /one SELECT/);
+
   // The session log has every step in order, with what was sent and received.
   const log = createSessionLog(path.join(directory, "sessions"));
   const recorder = createSessionRecorder(log);
@@ -307,7 +338,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   ]);
   const first = (type) => steps.find((entry) => entry.type === type);
   assert.match(first("system").prompt, /Earth Explorer/);
-  assert.equal(first("system").tools.length, 11);
+  assert.equal(first("system").tools.length, 12);
   assert.deepEqual([first("thinking").text, first("answer").text], ["Where?", "Searching."]);
   assert.deepEqual(first("tool_call").arguments, { title: "Wells", tags, areas: ["Delta State"] });
   assert.match(first("api_request").parameters.data, /petroleum_well/);
@@ -351,7 +382,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
     await ask([]);
     return (chats.at(-1).tools ?? []).map((tool) => tool.function.name);
   };
-  assert.equal((await names()).length, 11);
+  assert.equal((await names()).length, 12);
   const { services } = await backend.saveService("overpass", { enabled: false });
   assert.equal(services.find(({ id }) => id === "overpass").status, "Off");
   assert.ok(!(await names()).includes("find_features"));
@@ -360,7 +391,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.ok(!(await names()).includes("clear_map"));
   await backend.saveService("overpass", { enabled: true });
   await backend.saveTool("clear_map", true);
-  assert.equal((await names()).length, 11);
+  assert.equal((await names()).length, 12);
   assert.match(readFileSync(file, "utf8"), /^# Mine/);
 
   await assert.rejects(backend.saveService("overpass", { url: "nope" }), /starts with http/);

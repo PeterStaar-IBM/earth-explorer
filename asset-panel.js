@@ -54,8 +54,12 @@ const { createAssetPanel } = (() => {
       list.hidden = false;
     }
 
-    function openTable(asset, version) {
+    function openTable(asset, version, chart = null) {
       message.textContent = "";
+      // A chart from the chat, larger. Its bars only work in the chat, next to the globe.
+      const chartBox = details.querySelector(".asset-chart");
+      chartBox.hidden = !chart;
+      chartBox.replaceChildren();
       details.querySelector("h3").textContent = asset.title;
       const { recipe } = version;
       const inputs = recipe?.inputs?.map(({ title, version: number }) => `${title} (version ${number})`).join(", ");
@@ -70,6 +74,9 @@ const { createAssetPanel } = (() => {
       details.hidden = false;
       element.scrollTop = 0;
       back.focus();
+      if (chart) {
+        drawChart(chartBox, chart, { size: "large" });
+      }
       table.open(version.reference);
     }
 
@@ -131,12 +138,12 @@ const { createAssetPanel } = (() => {
 
     return {
       load: () => update("assets"),
-      // Opens the table that a reference such as 3f0c1a2b_v1 means.
-      async open(reference) {
+      // Opens the table that a reference such as 3f0c1a2b_v1 means, with a chart of it if there is one.
+      async open(reference, chart = null) {
         await update("assets");
         const asset = known.find(({ versions }) => versions.some((version) => version.reference === reference));
         if (asset) {
-          openTable(asset, asset.versions.find((version) => version.reference === reference));
+          openTable(asset, asset.versions.find((version) => version.reference === reference), chart);
         } else if (!message.textContent) {
           message.textContent = "This table is no longer here. It may be in the trash.";
         }

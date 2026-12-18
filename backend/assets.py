@@ -148,12 +148,14 @@ class AssetStore:
     def table_path(self, asset: dict[str, Any], version: dict[str, Any]) -> Path:
         return self.directory / asset["id"] / f"v{version['number']}" / "data.parquet"
 
-    def load(self, asset: dict[str, Any], version: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """What the map needs: the name, position and link of each row, and the areas."""
+    def load(
+        self, asset: dict[str, Any], version: dict[str, Any], condition: str | None = None, values: tuple[Any, ...] = (),
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """What the map needs: the name, position and link of each row, and the areas. The condition chooses rows."""
         path = self.table_path(asset, version)
         try:
             areas = json.loads(gzip.decompress(path.with_name("areas.json.gz").read_bytes()))
-            return read_items(path, version["columns"]), areas
+            return read_items(path, version["columns"], condition, values), areas
         except (OSError, EOFError, ValueError, duckdb.Error) as error:
             raise AppError(f"The dataset “{asset['title']}” could not be read.") from error
 

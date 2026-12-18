@@ -1155,3 +1155,156 @@ body {
 .page button.text-button.danger {
   color: #ff8f8f;
 }
+
+/* Charts. One series is one blue. Text stays in the text colors, and the grid stays quiet. */
+.chart {
+  --series-1: #338ced;
+  --chart-surface: #0a1a2e;
+  --chart-grid: rgba(164, 197, 255, 0.12);
+  margin: 0.6rem 0 0;
+  position: relative;
+}
+
+.msg.tool-step.with-chart {
+  max-width: none;
+}
+
+.chart-title {
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+
+.chart-note {
+  margin: 0.2rem 0 0.35rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+}
+
+.chart-plot {
+  position: relative;
+  width: 100%;
+}
+
+.chart-plot svg {
+  display: block;
+  overflow: visible;
+}
+
+.chart-large {
+  --chart-surface: var(--bg-0);
+  margin-bottom: 1rem;
+}
+
+.chart-large .chart-title {
+  font-size: 1rem;
+}
+
+.chart-grid {
+  stroke: var(--chart-grid);
+  stroke-width: 1;
+}
+
+.chart-baseline {
+  stroke: rgba(164, 197, 255, 0.35);
+  stroke-width: 1;
+}
+
+.chart-axis,
+.chart-label,
+.chart-value {
+  fill: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-label {
+  fill: var(--text);
+}
+
+.chart-mark path {
+  fill: var(--series-1);
+  transition: opacity 120ms;
+}
+
+.chart-mark.chart-other path {
+  fill: #5d6b82;
+}
+
+.chart-mark.chart-hover path {
+  fill: #519ced;
+}
+
+.chart-mark.chart-dimmed path {
+  opacity: 0.3;
+}
+
+.chart-hit {
+  fill: transparent;
+}
+
+.chart-target {
+  cursor: pointer;
+}
+
+.chart-target:focus {
+  outline: none;
+}
+
+.chart-target:focus-visible {
+  fill: rgba(79, 195, 255, 0.12);
+  stroke: var(--accent);
+  stroke-width: 1;
+}
+
+.chart-line {
+  fill: none;
+  stroke: var(--series-1);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.chart-dot,
+.chart-dots circle {
+  fill: var(--series-1);
+  stroke: var(--chart-surface);
+  stroke-width: 1.5;
+}
+
+.chart-dots circle {
+  fill-opacity: 0.75;
+}
+
+.chart-cross {
+  stroke: rgba(164, 197, 255, 0.45);
+  stroke-width: 1;
+}
+
+.chart-tip {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  display: grid;
+  gap: 0.1rem;
+  max-width: 240px;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0d1526;
+  color: var(--text);
+  font-size: 0.76rem;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+.chart-tip[hidden] {
+  display: none;
+}
+
+.chart-tip span {
+  color: var(--muted);
+}
+
+.chart-note button {
+  margin-top: 0;
+}
