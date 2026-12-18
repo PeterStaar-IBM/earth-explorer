@@ -362,3 +362,13 @@ poetry.toml
 pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/emacs,python,node
+
+# Local model settings, which may contain API keys
+/models.yaml
+/services.yaml
+
+# Saved conversations
+/sessions/
+
+# Saved datasets
+/assets/

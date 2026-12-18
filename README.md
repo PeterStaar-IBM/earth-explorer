@@ -1,133 +1,337 @@
-# Earth Explorer (Desktop)
+# 🌍 Earth Explorer
 
-A desktop globe explorer using Electron + CesiumJS + FastAPI with:
+**Type a place name and fly there.** Earth Explorer is a desktop 3D globe that takes you from orbit to street level, and highlights countries, cities and rivers along the way.
 
-- OpenStreetMap cartography
-- Continuous zoom from globe scale toward street scale
-- Right-side chat panel for navigation commands (for example: `show me Paris`)
-- Python backend query API
-- Shape rendering for countries, rivers, and regions when geometry is available
+![Earth Explorer after searching for Switzerland, with the country highlighted](docs/switzerland.jpg)
 
-## Setup
+- **Fly by typing:** `show me Paris`, `go to Mount Everest`, or just `Switzerland`
+- **Use commands:** type `/` to see them all
+- **See shapes, not just pins:** borders and rivers are drawn on the globe when OpenStreetMap has them
+- **Zoom all the way in:** OpenStreetMap detail from the whole planet down to single streets
+- **No API keys needed:** maps and search use free, public services
+- **Chat with your own model:** optionally connect Ollama, LM Studio or any OpenAI-compatible API
+- **Ask for many places at once:** with a model, try `show the airports in Switzerland`
+- **Mine PDFs for places:** optional command-line tools extract location names from documents
 
-Use the Node 26 LTS version in [`.node-version`](.node-version) with its bundled npm. Install
-[uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.13 or later. uv selects the
-Python version in [`backend/.python-version`](backend/.python-version).
+## Quick start
 
-From this directory:
+You need [Node.js](https://nodejs.org/) 26.14 or a later 26.x release, and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.13 or later. uv takes care of Python for you.
 
 ```bash
+git clone https://github.com/PeterStaar-IBM/earth-explorer.git
+cd earth-explorer
 npm run setup
-```
-
-Setup installs the locked npm and Python dependencies and verifies the Electron launcher and Cesium assets.
-
-## Run
-
-```bash
 npm start
 ```
 
-Electron starts its own FastAPI process on a private loopback port. The search form becomes available
-when the backend is ready. Expand **Diagnostics** in the globe panel to see map and search logs.
+Maps and search need an internet connection.
 
 ## Commands
 
-You can type:
+Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or use a command:
 
-- `show me <place>`
-- `go to <place>`
-- `fly to <place>`
-- or just a place name
+| Command | What it does |
+| --- | --- |
+| `/go <place>` | Fly to a place |
+| `/zoom in`, `/zoom out` | Zoom in or out |
+| `/home` | Return to the full globe |
+| `/clear` | Remove everything from the map |
+| `/results` | Show or hide the list of results |
+| `/globe` | Show the globe |
+| `/model` | Show and manage the [chat models](#chat-models) |
+| `/model <name or number>`, `/model off` | Use a model, or stop using one |
+| `/services` | Show the online services, and turn them on or off |
+| `/tools` | Show what a model can do, and turn tools on or off |
+| `/new` | Start a new [session](#sessions) |
+| `/switch [part of its name]` | Switch to another session, or show the menu |
+| `/sessions` | Show all saved sessions and their logs |
+| `/assets` | Show the saved [datasets](#assets) |
+| `/diagnostics` | Show the log |
+| `/help` | List the commands |
+| `/bye` | Close the app and its backend (also `/quit`, `/exit`) |
 
-Chat requests go to backend query endpoint:
+**Zooming in:** when the visible area is less than about 5 km high, the globe becomes a flat map with north at the top. It then zooms in the same steps as openstreetmap.org, so the map is just as sharp. Zoom out to get the globe back.
 
-- `POST /api/query`
+Suggestions appear as you type: use the arrow keys to choose and Tab to complete. Drag the divider to resize the chat, or double-click it to reset.
 
-Example body:
+## Chat models
 
-```json
-{ "action": "geocode", "q": "France" }
+Connect a model to ask questions such as *"What is the highest mountain in Switzerland? Show it to me."* The model answers, and can use [tools](#services-and-tools) to search and to change the map.
+
+Type `/model` to open the Models panel:
+
+- **Choose a model** by clicking it, or type `/model` with its number or part of its name. Ollama and LM Studio appear by themselves when they are running.
+- **Add any other OpenAI-compatible API** with **Add server**. You can edit and remove servers there too.
+- **See what each model can do,** such as using tools or reading images, and **set how much it thinks**. Less thinking gives faster answers.
+
+Good to know:
+
+- Choose a model with **Tools**, or it can't search or use the globe.
+- **A faster first answer with Ollama:** when the app starts or you choose a model, it loads the model and lets it read the system prompt. You can already ask questions while the chat says "getting ready". The model stays in memory for 30 minutes after its last use. To free memory sooner, add for example `keep_loaded_minutes: 10` to `models.yaml`.
+- Ollama and LM Studio report what their models can do. For other servers, the panel says that this isn't known.
+- While a model is in use, plain text goes to the model. `/go <place>` still searches directly.
+- The line above the input shows what the app is waiting for and how long: loading the model, the model's reply, or a service such as Overpass.
+- You can follow the model's thinking as it happens. It stays open afterwards; click its title to fold it away.
+- A new message stops the reply that is being written.
+- Your conversation is sent to the server you choose.
+
+<details>
+<summary><b>Edit the settings file by hand</b></summary>
+
+The app saves servers, thinking levels and the model in use in `models.yaml`. Git ignores this file. It can contain API keys, so to keep them out of it, refer to an environment variable instead. See [`models.example.yaml`](models.example.yaml).
+
+```yaml
+default: Gateway                  # the model in use
+
+models:
+  - name: Gateway
+    url: https://gateway.example.com/v1
+    model: my-model               # leave out to list every model on the server
+    api_key: ${GATEWAY_API_KEY}   # read from an environment variable
+
+thinking:                         # off, on, minimal, low, medium, high, xhigh or max
+  Gateway: low
 ```
 
-Response includes point coordinates and, when available, GeoJSON geometry (`Polygon`, `MultiPolygon`, `LineString`, etc.).
-The frontend renders geometry overlays and flies camera to the shape extent.
+Type `/model` again after changing the file.
 
-## Manual backend run (optional)
+</details>
+
+## Services and tools
+
+A **service** is an online source that the app uses. A **tool** is something a chat model can do, often with a service. You can turn each of them on or off, and a model only gets the tools that are on.
+
+Type `/services` to see whether each service works, or to use another URL:
+
+| Service | Used for |
+| --- | --- |
+| OpenStreetMap tiles | The map. Always on |
+| Nominatim | Finding places, borders and rivers by name |
+| Open-Meteo | Finding places when Nominatim can't |
+| Overpass | Finding everything of one kind in an area |
+| Wikidata | Finding notable things of one kind, and regions that Nominatim doesn't know |
+
+Type `/tools` to see what a model can do:
+
+| Tool | What it does |
+| --- | --- |
+| `search_places` | Compares the places that match a name |
+| `show_place` | Moves the globe to a place |
+| `find_features` | Finds things on the map, such as airports or oil wells, in areas or within a distance of a place |
+| `search_wikidata` | Finds things with an article, such as oil fields or volcanoes |
+| `show_markers` | Shows results on the globe, with a list beside it |
+| `measure_distance` | Calculates the distance between places, in a straight line |
+| `draw_circle` | Draws a circle with a radius around a place |
+| `create_table` | Makes a new table from values that you give |
+| `edit_table` | Adds, changes and deletes rows and columns of a table |
+| `query_tables` | Filters, calculates and combines tables, and can save the result |
+| `make_chart` | Draws a histogram, bar, line or scatter chart of a table |
+| `list_assets` | Finds tables, also from other sessions |
+| `clear_map` | Removes everything from the map |
+
+Good to know:
+
+- A model can take up to 10 steps for one question. The chat shows each tool it uses and what came out.
+- Click a result to fly to it, or **Source** to open its page in your browser.
+- More than 300 results are grouped into hexagons: the darker, the more results. Zoom in or click a hexagon to see single dots.
+- **Results are often incomplete.** Volunteers edit OpenStreetMap and Wikidata, and a search loads at most 100,000 results from OpenStreetMap or 2,000 from Wikidata.
+- The public Overpass server is often busy. The app waits and tries again up to three times.
+
+Changes are saved in `services.yaml`, which Git ignores.
+
+## Assets
+
+Each search with `find_features` or `search_wikidata` is saved as a dataset in `assets/`. Type `/assets` to see them, and the sessions that use them.
+
+- **Open table** shows the rows, also from the chat. Click a column to sort by it.
+- **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table of properties with name, date, address, coordinate, price, type: apartment|house|ground and url". A table with the columns `latitude` and `longitude`, or a `coordinate` column, can be shown on the globe.
+- **Make your own tables with New table,** then add columns and rows. Columns can hold text, numbers, whole numbers, yes or no, dates, dates with a time, links, coordinates such as `46.54, 10.13`, or a choice of fixed options such as `rent, buy`. Values that don't fit are refused when you save, with the row and the column.
+- **Edit** changes the cells, adds and deletes rows, and renames, adds, deletes or changes columns. **Save** makes a new version; **Cancel** throws the changes away. In the app you can edit tables of up to 5,000 rows; in the chat ("raise the price of Casa Rossa to 450,000", "delete the rentals") up to 50,000.
+- **Search results don't change.** **Edit a copy** makes a table of them that you can change. Older versions can be copied the same way.
+- **How it was made** shows the SQL of a calculated table, and the tables it came from.
+- **Ask for charts in the chat,** such as "make a histogram of their distances" or "a bar chart of how many are in each town". The chart appears in the chat, with how many rows have no value. Point at a bar to see its numbers. **Open larger** shows it above its table.
+- **Click a bar or column of a chart to see its rows on the globe.** Click it again to see all rows. This works for histograms and bar charts of tables with a position.
+
+- **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
+- **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
+- **Delete moves a version to `assets/trash/`.** The app never empties this folder. To restore a dataset that you deleted completely, move its folder back to `assets/`.
+- **Any session can use a dataset:** click **Show on the globe**.
+- **If a new search fails,** the model gets the older results, and is told so.
+
+Each dataset is a folder with an `asset.json` and a `data.parquet` for each version. Python, R and DuckDB can read Parquet files. Each result has its position, area and link. OpenStreetMap results also have all their tags, with a column for each common one.
+
+Git ignores this folder. OpenStreetMap data has a [license](https://www.openstreetmap.org/copyright) that also applies when you share a dataset.
+
+## Sessions
+
+Each session has its own chat, memory and map. The name above the chat is the first question.
+
+- **Start one** with **+**, `/new` or ⌘N (Ctrl+N).
+- **Switch** by clicking the name, with `/switch`, or with ⌘K (Ctrl+K). The map returns to where you left it. What you were typing stays too.
+- **Sessions keep working in the background.** The header shows how many are answering or have a new answer.
+- **Saved sessions continue where they stopped,** also after a restart. The model remembers the last 10 questions. Results that it found before the restart are still on the map, and it can use them again.
+- All sessions use the same model. Local servers such as Ollama often write one answer at a time, so another session may have to wait for its turn. Searches do run at the same time.
+
+### Session logs
+
+Each session is saved as its own file in `sessions/`, for example `sessions/2026-12-17_06-11-31.jsonl`. Type `/sessions` to see them all, latest first, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches.
+
+Each line in a file is a JSON entry with the time and a type:
+
+| Type | Contents |
+| --- | --- |
+| `session` | The session's UUID. Always the first entry |
+| `user` | What you typed |
+| `system` | The system prompt and the tools that the model gets. Saved when a model is chosen or the app starts, and again only when they change |
+| `model_load`, `warm_up` | Ollama loaded the model, and the model read the prompt before the first question |
+| `model_request` | A request to the model. The complete request is in `data` |
+| `thinking`, `answer` | What the model thought and wrote, as separate entries in the order they arrived |
+| `model_response` | The end of the model's reply: the reason, the duration and, if the server says so, the tokens used |
+| `tool_call` | A tool that the model used, with its parameters |
+| `api_request`, `api_response` | A request to a service such as Overpass, and the response exactly as it arrived, also for failed attempts |
+| `api_cached` | A place that was already looked up, so no request was needed |
+| `tool_result` | The result that the model got from the tool |
+| `finished` | The end of the answer: complete, stopped or failed, with the duration |
+| `place` | A place shown on the globe, with its coordinates |
+| `asset` | A [dataset](#assets) that was created, updated, reused or shown, with its ID and version |
+| `circle` | A circle drawn on the globe |
+| `markers` | Results shown on the globe, with their source and number, and the datasets they are in |
+| `clear` | The map was cleared |
+| `app` | Other messages from the app |
+
+A question can take several steps, so `model_request` to `tool_result` can repeat. `model` and `tool` entries are from older sessions, which have less detail.
+
+Large data is saved next to the file, in a folder such as `sessions/2026-12-17_06-11-31.data/`: complete model requests, API responses over 10,000 bytes and highlighted places. The `data` field of an entry has the file name. The map of a saved session needs this folder, and the datasets in `assets/`. A search with many results can take several megabytes.
+
+API keys are not saved. Tiles for the map and the status checks in `/services` are not logged.
+
+The files stay on your computer, and Git ignores them. They aren't deleted automatically. A session without a question or a place doesn't get a file.
+
+## How it works
+
+```mermaid
+flowchart LR
+    UI["Globe and chat<br/>(CesiumJS)"] -->|IPC| Main["Electron main process"]
+    Main -->|"localhost + token"| API["Backend<br/>(FastAPI)"]
+    API --> Nominatim
+    API -.->|fallback| OpenMeteo["Open-Meteo"]
+    API --> Overpass
+    API --> Wikidata
+    API -.->|optional| LLM["Your chat models"]
+    UI --> Tiles["OpenStreetMap tiles"]
+```
+
+Electron starts the Python service on a random local port, protected by a token that changes on every launch. The service limits Nominatim to one request per second and remembers places for 30 days in `assets/places.sqlite`.
+
+## Find places in PDFs
+
+These tools run separately from the app. The first run installs large machine-learning libraries and downloads models.
+
+**1. Convert a PDF to JSON** with [Docling](https://github.com/docling-project/docling):
+
+```bash
+uv run --project backend --locked --group documents \
+  python backend/scripts/process_pdf_docling.py --input /path/to/report.pdf
+```
+
+This writes `backend/output/report.docling.json`.
+
+**2. Extract the locations to CSV** with one of three scripts:
+
+| Script | Model | Needs |
+| --- | --- | --- |
+| `extract_locations_gliner2.py` | `fastino/gliner2-base-v1` | Nothing extra |
+| `extract_locations_nuextract2.py` | `numind/NuExtract-2.0-2B` | Nothing extra; runs code from the model repository |
+| `extract_locations_gpt_oss_lmstudio.py` | `openai/gpt-oss-20b` | [LM Studio](https://lmstudio.ai/) server running with the model loaded |
+
+```bash
+uv run --project backend --locked --group documents \
+  python backend/scripts/extract_locations_gliner2.py \
+  --input-json backend/output/report.docling.json
+```
+
+The CSV is saved next to the input file. Run any script with `--help` for its options.
+
+## Configuration
+
+Set these environment variables before starting the app:
+
+| Variable | Purpose |
+| --- | --- |
+| `EARTH_EXPLORER_NOMINATIM_URL` | Use another Nominatim search endpoint |
+| `EARTH_EXPLORER_OPEN_METEO_URL` | Use another Open-Meteo geocoding endpoint |
+| `EARTH_EXPLORER_OVERPASS_URL`, `EARTH_EXPLORER_WIKIDATA_URL` | Use another Overpass or Wikidata endpoint |
+| `EARTH_EXPLORER_USER_AGENT` | Identify your app to the online services |
+| `EARTH_EXPLORER_SESSIONS_DIR` | Save session logs in another folder |
+| `EARTH_EXPLORER_ASSETS_DIR` | Save datasets in another folder |
+| `EARTH_EXPLORER_MODELS_FILE` | Use another file instead of `models.yaml` |
+| `EARTH_EXPLORER_SERVICES_FILE` | Use another file instead of `services.yaml` |
+| `EARTH_EXPLORER_OLLAMA_URL`, `EARTH_EXPLORER_LM_STUDIO_URL` | Look for Ollama or LM Studio at another URL. Leave empty to turn detection off |
+
+## Development
+
+```bash
+npm test
+```
+
+The tests start the real backend against local stand-ins for the map services and chat models, so they need no internet connection.
+
+<details>
+<summary><b>Run the backend on its own</b></summary>
 
 ```bash
 uv run --project backend --locked uvicorn backend.main:app --host 127.0.0.1 --port 8000
+
+curl -X POST http://127.0.0.1:8000/api/query \
+  -H 'Content-Type: application/json' \
+  -d '{"action": "geocode", "q": "France"}'
 ```
 
-## Offline PDF Processing (Docling)
+The response holds the coordinates, the display name and, when available, a GeoJSON shape.
 
-The standalone document tools use the optional `documents` dependency group. The first run with
-this group installs the document and inference libraries.
+</details>
 
-```bash
-uv run --project backend --locked --group documents python backend/scripts/process_pdf_docling.py \
-  --input /absolute/path/to/file.pdf \
-  --output-dir backend/output
-```
+<details>
+<summary><b>Project layout</b></summary>
 
-Output file format:
+| Path | Contents |
+| --- | --- |
+| `main.js`, `preload.js` | Electron window, security rules and IPC |
+| `backend-process.js` | Starts, monitors and calls the Python service |
+| `index.html`, `boot.js`, `app.js`, `styles.css` | Globe and chat interface |
+| `commands.js` | The list of chat commands and the input parser |
+| `layout.js` | The views and the chat divider |
+| `model-panel.js` | The Models view |
+| `service-panel.js` | The Services and Tools views |
+| `asset-panel.js`, `table-view.js` | The Assets view and its tables |
+| `chart-view.js` | Draws charts |
+| `results.js` | The results on the globe and the list beside it |
+| `hexagons.js` | Groups many results into hexagons |
+| `backend/main.py` | Local API |
+| `backend/geocoding.py` | Finds places by name |
+| `backend/models.py` | Chat models and `models.yaml` |
+| `backend/services.py` | Online services and `services.yaml` |
+| `backend/tools.py` | The tools for chat models |
+| `backend/assets.py` | Saves and reads datasets |
+| `backend/tables.py` | Reads and writes tables, and runs SQL on them in isolation |
+| `backend/editing.py` | The kinds of column, the values that fit them, and edits |
+| `backend/charts.py` | Calculates the numbers behind a chart |
+| `backend/place_cache.py` | Remembers places and their borders |
+| `backend/trace.py` | Reports requests to services, for the session log |
+| `backend/settings.py` | Reads and saves the settings files |
+| `backend/scripts/` | PDF and location extraction tools |
+| `session-log.js` | Saves and reads the session logs |
+| `session-recorder.js` | Writes each step of an answer to the session log |
+| `conversation.js` | One session: its chat, answers and memory |
+| `session-menu.js` | The menu to switch between sessions |
+| `session-restore.js` | Rebuilds a session from its log |
+| `session-panel.js` | The Sessions view |
+| `map-view.js` | Changes between the globe and the flat map, and keeps the map sharp |
+| `framing.js` | Decides what the camera shows for each place |
+| `tests/` | Automated tests |
 
-- `backend/output/<input-stem>.docling.json`
+</details>
 
-## Offline Location Extraction (Docling JSON -> CSV via GLiNER2)
+## Credits
 
-Standalone script:
-
-```bash
-uv run --project backend --locked --group documents python backend/scripts/extract_locations_gliner2.py \
-  --input-json backend/output/<input-stem>.docling.json \
-  --output-csv backend/output/<input-stem>.locations.csv
-```
-
-Notes:
-
-- First run downloads the GLiNER2 model from Hugging Face.
-- Default model: `fastino/gliner2-base-v1` (override with `--model`).
-- Default labels include cities, countries, rivers, oil fields, and related location types.
-
-## Offline Location Extraction (Docling JSON -> CSV via NuExtract2)
-
-Standalone script:
-
-```bash
-uv run --project backend --locked --group documents python backend/scripts/extract_locations_nuextract2.py \
-  --input-json backend/output/<input-stem>.docling.json \
-  --output-csv backend/output/<input-stem>.nuextract.locations.csv
-```
-
-Notes:
-
-- Default model: `numind/NuExtract-2.0-2B` (override with `--model`).
-- First run downloads model weights from Hugging Face.
-
-## Offline Location Extraction (Docling JSON -> CSV via GPT-OSS on LM Studio)
-
-Standalone script:
-
-```bash
-uv run --project backend --locked --group documents python backend/scripts/extract_locations_gpt_oss_lmstudio.py \
-  --input-json backend/output/<input-stem>.docling.json \
-  --output-csv backend/output/<input-stem>.gptoss.locations.csv \
-  --model openai/gpt-oss-20b \
-  --base-url http://127.0.0.1:1234/v1
-```
-
-Notes:
-
-- Ensure LM Studio is running with an OpenAI-compatible local server enabled.
-- Ensure the selected GPT-OSS model is loaded in LM Studio.
-
-## Map and geocoding services
-
-- Street-level map detail requires access to the OpenStreetMap tile service.
-- Location searches use [Nominatim](https://operations.osmfoundation.org/policies/nominatim/) with [Open-Meteo](https://open-meteo.com/en/docs/geocoding-api) as a fallback.
-- Set `EARTH_EXPLORER_NOMINATIM_URL` or `EARTH_EXPLORER_OPEN_METEO_URL` before starting the app to change a geocoding endpoint. Set `EARTH_EXPLORER_USER_AGENT` to identify your application to the geocoding providers.
-
-## Verify
-
-Run `npm test` after setup. The smoke test starts the backend and submits searches against local provider fixtures.
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Globe by [CesiumJS](https://cesium.com/platform/cesiumjs/). Search by [Nominatim](https://nominatim.org/), [Open-Meteo](https://open-meteo.com/), [Overpass](https://overpass-api.de/) and [Wikidata](https://www.wikidata.org/). The public services have usage policies ([tiles](https://operations.osmfoundation.org/policies/tiles/), [Nominatim](https://operations.osmfoundation.org/policies/nominatim/)), so use your own endpoints for heavy traffic.

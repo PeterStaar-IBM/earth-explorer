@@ -83,26 +83,99 @@ function startBackend(cwd) {
     return host;
   }
 
+  // Sends a POST when there is a body, and a GET otherwise.
+  async function send(path, body, stopSignal) {
+    const host = await getHost();
+    return fetch(`${host}${path}`, {
+      method: body ? "POST" : "GET",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: body && JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.any([signal, stopSignal]),
+    });
+  }
+
+  // The trace has the requests to services, for the session log.
+  async function request(path, body, onTrace) {
+    const response = await send(path, body, AbortSignal.timeout(QUERY_TIMEOUT_MS));
+    const payload = await response.json();
+    if (onTrace) {
+      payload.trace?.forEach(onTrace);
+    }
+    if (!response.ok) {
+      throw new Error(typeof payload.detail === "string" ? payload.detail : "The request failed.");
+    }
+    return payload.result;
+  }
+
+  // Passes each event on as it arrives, and returns the last one.
+  // The backend limits how long a model can stay silent, so there is no limit here.
+  async function stream(path, body, stopSignal, onEvent, onTrace) {
+    const response = await send(path, body, stopSignal);
+    if (!response.ok) {
+      throw new Error("The request failed.");
+    }
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for await (const chunk of response.body) {
+      buffer += decoder.decode(chunk, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const event of lines.map((line) => JSON.parse(line))) {
+        if (event.error) {
+          throw new Error(event.error);
+        }
+        if (event.messages || event.ready) {
+          return event;
+        }
+        if (event.trace) {
+          onTrace?.(event.trace);
+        } else {
+          onEvent?.(event);
+        }
+      }
+    }
+    throw new Error("The reply ended early.");
+  }
+
+  // The result has the new messages.
+  function chat(model, messages, onEvent, onTrace, stopSignal = signal) {
+    return stream("/api/chat", { model, messages }, stopSignal, onEvent, onTrace);
+  }
+
+  let currentPreparation = null;
+
+  // Loads a model, so that its first answer is faster. Choosing another model stops this.
+  function prepare(name, onTrace) {
+    currentPreparation?.abort(new Error("Another model was chosen."));
+    currentPreparation = new AbortController();
+    return stream("/api/models/prepare", { name }, currentPreparation.signal, null, onTrace);
+  }
+
   return {
     stop,
+    chat,
+    prepare,
     async status() {
       await getHost();
     },
-    async geocode(query) {
-      const host = await getHost();
-      const response = await fetch(`${host}/api/query`, {
-        method: "POST",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "geocode", q: query }),
-        redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(QUERY_TIMEOUT_MS)]),
-      });
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(typeof payload.detail === "string" ? payload.detail : "The lookup failed.");
-      }
-      return payload.result;
-    },
+    geocode: (query, onTrace) => request("/api/query", { action: "geocode", q: query }, onTrace),
+    models: () => request("/api/models"),
+    saveServer: (original, server) => request("/api/models/save", { original, server }),
+    removeServer: (name) => request("/api/models/remove", { name }),
+    setThinking: (name, level) => request("/api/models/thinking", { name, level }),
+    services: () => request("/api/services"),
+    saveService: (id, { enabled, url }) => request("/api/services/save", { id, enabled, url }),
+    tools: () => request("/api/tools"),
+    saveTool: (name, enabled) => request("/api/tools/save", { name, enabled }),
+    assets: () => request("/api/assets"),
+    assetMarkers: (assets, selection) => request("/api/assets/markers", { assets, selection }),
+    assetRows: (page) => request("/api/assets/rows", page),
+    createAsset: (title, columns) => request("/api/assets/create", { title, columns }),
+    editAsset: (asset, columns, rows) => request("/api/assets/edit", { asset, columns, rows }),
+    copyAsset: (asset) => request("/api/assets/copy", { asset }),
+    deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
+    useModel: (name) => request("/api/models/use", { name }),
   };
 }
 

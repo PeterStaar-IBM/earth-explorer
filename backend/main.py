@@ -1,172 +1,24 @@
-import asyncio
-import math
 import os
 import socket
-from collections import OrderedDict
 from contextlib import asynccontextmanager
 from hmac import compare_digest
-from time import monotonic
 from typing import Any
 
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
-NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
-OPEN_METEO_URL = "https://geocoding-api.open-meteo.com/v1/search"
+from backend import models, services
+from backend.assets import AssetStore
+from backend.geocoding import Geocoder
+from backend.place_cache import PlaceCache
+from backend.settings import AppError
+from backend.tools import Toolbox
+from backend.trace import listening
+
 USER_AGENT = "EarthExplorer/1.0 (desktop-app)"
 MAX_QUERY_LENGTH = 200
-CACHE_TTL_SECONDS = 900
-CACHE_MAX_ENTRIES = 256
-GEOMETRY_LENGTHS = {
-    "MultiPoint": (1,),
-    "LineString": (2,),
-    "MultiLineString": (1, 2),
-    "Polygon": (1, 4),
-    "MultiPolygon": (1, 1, 4),
-}
-
-
-def valid_coordinate(value: Any, limit: float) -> bool:
-    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-        return False
-    try:
-        number = float(value)
-        return math.isfinite(number) and -limit <= number <= limit
-    except (ValueError, OverflowError):
-        return False
-
-
-def valid_positions(value: Any, lengths: tuple[int, ...]) -> bool:
-    if not isinstance(value, list):
-        return False
-    if lengths:
-        return len(value) >= lengths[0] and all(valid_positions(item, lengths[1:]) for item in value)
-    return (
-        len(value) >= 2
-        and all(type(component) in (int, float) for component in value)
-        and valid_coordinate(value[0], 180)
-        and valid_coordinate(value[1], 90)
-        and all(valid_coordinate(component, math.inf) for component in value[2:])
-    )
-
-
-def valid_geometry(value: Any, depth: int = 0) -> bool:
-    if not isinstance(value, dict) or depth > 8:
-        return False
-    kind = value.get("type")
-    if kind == "GeometryCollection":
-        children = value.get("geometries")
-        return isinstance(children, list) and bool(children) and all(
-            valid_geometry(child, depth + 1) for child in children
-        )
-    coordinates = value.get("coordinates")
-    if kind == "Point":
-        return valid_positions(coordinates, ())
-    return isinstance(kind, str) and kind in GEOMETRY_LENGTHS and valid_positions(
-        coordinates, GEOMETRY_LENGTHS[kind]
-    )
-
-
-def first_item(value: Any) -> dict[str, Any] | None:
-    if not isinstance(value, list) or (value and not isinstance(value[0], dict)):
-        raise ValueError("Invalid provider result list")
-    return value[0] if value else None
-
-
-def result_for(
-    lat: Any, lon: Any, name: Any, q: str, geometry: Any = None,
-) -> dict[str, Any]:
-    if not valid_coordinate(lat, 90) or not valid_coordinate(lon, 180):
-        raise ValueError("Invalid geocoding coordinates")
-    return {
-        "kind": "shape" if geometry else "point",
-        "lat": lat,
-        "lon": lon,
-        "display_name": name if isinstance(name, str) and name.strip() else q,
-        "geometry": geometry,
-        "bbox": None,
-        "osm_type": None,
-        "category": None,
-        "feature_type": None,
-    }
-
-
-class Geocoder:
-    def __init__(self, client: httpx.AsyncClient) -> None:
-        self.client = client
-        self.nominatim_url = os.getenv("EARTH_EXPLORER_NOMINATIM_URL", NOMINATIM_URL)
-        self.open_meteo_url = os.getenv("EARTH_EXPLORER_OPEN_METEO_URL", OPEN_METEO_URL)
-        self.nominatim_lock = asyncio.Lock()
-        self.next_nominatim_request = 0.0
-        self.cache: OrderedDict[str, tuple[float, dict[str, Any] | None]] = OrderedDict()
-
-    async def nominatim(self, q: str) -> dict[str, Any] | None:
-        key = q.casefold()
-        async with self.nominatim_lock:
-            cached = self.cache.get(key)
-            if cached and cached[0] > monotonic():
-                self.cache.move_to_end(key)
-                return cached[1]
-
-            await asyncio.sleep(max(0, self.next_nominatim_request - monotonic()))
-            self.next_nominatim_request = monotonic() + 1.0
-            response = await self.client.get(
-                self.nominatim_url,
-                params={"q": q, "format": "json", "limit": 1, "polygon_geojson": 1},
-            )
-            response.raise_for_status()
-            item = first_item(response.json())
-            result = None
-            if item is not None:
-                geometry = item.get("geojson")
-                if not valid_geometry(geometry) or geometry["type"] == "Point":
-                    geometry = None
-                result = result_for(item.get("lat"), item.get("lon"), item.get("display_name"), q, geometry)
-                result.update(
-                    bbox=item.get("boundingbox"),
-                    osm_type=item.get("osm_type"),
-                    category=item.get("class"),
-                    feature_type=item.get("type"),
-                )
-
-            self.cache[key] = (monotonic() + CACHE_TTL_SECONDS, result)
-            self.cache.move_to_end(key)
-            if len(self.cache) > CACHE_MAX_ENTRIES:
-                self.cache.popitem(last=False)
-            return result
-
-    async def open_meteo(self, q: str) -> dict[str, Any] | None:
-        response = await self.client.get(
-            self.open_meteo_url,
-            params={"name": q, "count": 1, "language": "en", "format": "json"},
-        )
-        response.raise_for_status()
-        payload = response.json()
-        if not isinstance(payload, dict) or payload.get("error"):
-            raise ValueError("Invalid Open-Meteo response")
-        results = payload.get("results")
-        item = first_item(results) if results is not None else None
-        if item is None:
-            return None
-        parts = (item.get(field) for field in ("name", "admin1", "country"))
-        name = ", ".join(part for part in parts if isinstance(part, str) and part)
-        return result_for(item.get("latitude"), item.get("longitude"), name, q)
-
-    async def lookup(self, q: str) -> dict[str, Any]:
-        failures = []
-        for name, provider in (("Nominatim", self.nominatim), ("Open-Meteo", self.open_meteo)):
-            try:
-                result = await provider(q)
-                if result is not None:
-                    return {"result": result}
-            except (httpx.HTTPError, ValueError, RecursionError):
-                failures.append(name)
-
-        if failures:
-            raise HTTPException(502, f"Could not complete the lookup via {' or '.join(failures)}.")
-        return {"result": None}
 
 
 @asynccontextmanager
@@ -176,7 +28,10 @@ async def lifespan(app: FastAPI):
         "User-Agent": os.getenv("EARTH_EXPLORER_USER_AGENT", USER_AGENT),
     }
     async with httpx.AsyncClient(headers=headers, timeout=8.0, follow_redirects=True) as client:
-        app.state.geocoder = Geocoder(client)
+        app.state.client = client
+        app.state.assets = AssetStore()
+        app.state.geocoder = Geocoder(client, PlaceCache(app.state.assets.directory / "places.sqlite"))
+        app.state.toolbox = Toolbox(client, app.state.geocoder, app.state.assets)
         yield
 
 
@@ -193,6 +48,12 @@ async def require_desktop_token(request: Request, call_next):
     return await call_next(request)
 
 
+@app.exception_handler(AppError)
+async def show_error(request: Request, error: AppError) -> JSONResponse:
+    trace = getattr(request.state, "trace", [])
+    return JSONResponse({"detail": str(error), "trace": trace}, status_code=502)
+
+
 @app.get("/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -205,9 +66,14 @@ def validate_query(value: Any) -> str:
     return q
 
 
+async def lookup(request: Request, q: str) -> dict[str, Any]:
+    results = await request.app.state.geocoder.search(q)
+    return {"result": results[0] if results else None}
+
+
 @app.get("/api/geocode")
 async def geocode(request: Request, q: str = Query(..., min_length=1)) -> dict[str, Any]:
-    return await request.app.state.geocoder.lookup(validate_query(q))
+    return await lookup(request, validate_query(q))
 
 
 @app.post("/api/query")
@@ -218,7 +84,116 @@ async def query(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     if action != "geocode":
         raise HTTPException(400, f"Unsupported action: {action}")
     q = validate_query(payload.get("q") or payload.get("query") or payload.get("location"))
-    return {"action": action, **(await request.app.state.geocoder.lookup(q))}
+    request.state.trace = []
+    with listening(request.state.trace.append):
+        found = await lookup(request, q)
+    return {"action": action, **found, "trace": request.state.trace}
+
+
+@app.get("/api/models")
+async def list_models(request: Request) -> dict[str, Any]:
+    return {"result": await models.list_models(request.app.state.client)}
+
+
+@app.post("/api/models/save")
+async def save_server(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    models.save_server(payload.get("original"), payload.get("server"))
+    return await list_models(request)
+
+
+@app.post("/api/models/remove")
+async def remove_server(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    models.remove_server(payload.get("name"))
+    return await list_models(request)
+
+
+@app.post("/api/models/use")
+async def use_model(payload: dict[str, Any]) -> dict[str, Any]:
+    name = payload.get("name")
+    models.use_model(str(name) if name else None)
+    return {"result": None}
+
+
+@app.post("/api/models/thinking")
+async def set_thinking(payload: dict[str, Any]) -> dict[str, Any]:
+    models.set_thinking(payload.get("name"), payload.get("level"))
+    return {"result": None}
+
+
+@app.get("/api/services")
+async def list_services(request: Request) -> dict[str, Any]:
+    return {"result": await services.list_services(request.app.state.client)}
+
+
+@app.post("/api/services/save")
+async def save_service(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    services.save_service(payload.get("id"), payload.get("enabled"), payload.get("url"))
+    return await list_services(request)
+
+
+@app.get("/api/tools")
+async def list_tools(request: Request) -> dict[str, Any]:
+    return {"result": request.app.state.toolbox.overview()}
+
+
+@app.post("/api/tools/save")
+async def save_tool(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    request.app.state.toolbox.set_enabled(payload.get("name"), payload.get("enabled"))
+    return await list_tools(request)
+
+
+@app.get("/api/assets")
+def list_assets(request: Request) -> dict[str, Any]:
+    return {"result": request.app.state.assets.overview()}
+
+
+@app.post("/api/assets/markers")
+async def asset_markers(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    wanted = payload.get("assets")
+    if not isinstance(wanted, list) or not wanted or not all(isinstance(item, str) for item in wanted):
+        raise HTTPException(400, "Choose a dataset to show.")
+    return {"result": await request.app.state.toolbox.markers(wanted, payload.get("selection"))}
+
+
+@app.post("/api/assets/rows")
+def asset_rows(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.page(
+        payload.get("asset"), payload.get("offset"), payload.get("limit"), payload.get("sort"), payload.get("descending")
+    )}
+
+
+@app.post("/api/assets/create")
+def create_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.create_table(payload.get("title"), payload.get("columns"))}
+
+
+@app.post("/api/assets/edit")
+def edit_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.save_edit(payload.get("asset"), payload.get("columns"), payload.get("rows"))}
+
+
+@app.post("/api/assets/copy")
+def copy_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.copy(payload.get("asset"))}
+
+
+@app.post("/api/assets/delete")
+def delete_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
+    return list_assets(request)
+
+
+@app.post("/api/chat")
+async def chat(request: Request, payload: dict[str, Any]) -> StreamingResponse:
+    name = str(payload.get("model") or "")
+    events = models.chat(request.app.state.client, request.app.state.toolbox, name, payload.get("messages"))
+    return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
+
+
+@app.post("/api/models/prepare")
+async def prepare_model(request: Request, payload: dict[str, Any]) -> StreamingResponse:
+    events = models.prepare(request.app.state.client, request.app.state.toolbox, str(payload.get("name") or ""))
+    return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
 
 
 if __name__ == "__main__":
