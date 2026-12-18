@@ -106,9 +106,48 @@ const { createServicePanel, createToolPanel } = (() => {
       edit.hidden = true;
       input.focus();
     });
+    if (service.key !== undefined) {
+      card.append(drawKey(service, update));
+    }
+    edit.hidden = Boolean(service.any_site);
     actions.append(edit, createSwitch(`Use ${service.name}`, service.enabled, (enabled) =>
       update("saveService", service.id, { enabled })));
     return card;
+  }
+
+  // An API key, such as for Brave Search. It is never shown: only where it comes from.
+  function drawKey(service, update) {
+    const line = create("p", "model-detail", `API key: ${service.key}`);
+    const change = create("button", "text-button", service.key === "none" ? "Add key" : "Change key");
+    change.type = "button";
+    change.addEventListener("click", () => {
+      const form = create("form", "url-form");
+      const input = document.createElement("input");
+      input.type = "password";
+      input.autocomplete = "off";
+      input.placeholder = "Key, or ${VARIABLE}";
+      input.setAttribute("aria-label", `API key of ${service.name}`);
+      const save = create("button", "", "Save");
+      save.type = "submit";
+      const cancel = create("button", "secondary", "Cancel");
+      cancel.type = "button";
+      cancel.addEventListener("click", () => form.replaceWith(line));
+      form.append(input, cancel, save);
+      if (service.key !== "none" && !service.key.startsWith("$EARTH")) {
+        const remove = create("button", "secondary", "Remove");
+        remove.type = "button";
+        remove.addEventListener("click", () => update("saveService", service.id, { key: "" }));
+        cancel.before(remove);
+      }
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        update("saveService", service.id, { key: input.value });
+      });
+      line.replaceWith(form);
+      input.focus();
+    });
+    line.append(" ", change);
+    return line;
   }
 
   function drawTool(tool, update) {

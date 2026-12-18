@@ -165,7 +165,7 @@ function startBackend(cwd) {
     removeServer: (name) => request("/api/models/remove", { name }),
     setThinking: (name, level) => request("/api/models/thinking", { name, level }),
     services: () => request("/api/services"),
-    saveService: (id, { enabled, url }) => request("/api/services/save", { id, enabled, url }),
+    saveService: (id, { enabled, url, key }) => request("/api/services/save", { id, enabled, url, key }),
     tools: () => request("/api/tools"),
     saveTool: (name, enabled) => request("/api/tools/save", { name, enabled }),
     assets: () => request("/api/assets"),
@@ -175,6 +175,11 @@ function startBackend(cwd) {
     editAsset: (asset, columns, rows) => request("/api/assets/edit", { asset, columns, rows }),
     copyAsset: (asset) => request("/api/assets/copy", { asset }),
     deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
+    library: () => request("/api/library"),
+    addDocument: (url) => request("/api/library/add", { url }),
+    viewDocument: (reference) => request("/api/library/view", { reference }),
+    documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
+    deleteDocument: (id, version) => request("/api/library/delete", { id, version }),
     useModel: (name) => request("/api/models/use", { name }),
   };
 }

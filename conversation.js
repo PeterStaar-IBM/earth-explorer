@@ -1,6 +1,6 @@
 // One session: its chat, what the model remembers, and what is on its map.
 // Sessions that aren't on screen keep working, and are up to date when they are shown again.
-function createConversation({ id, title = null, started = false, call, debug, onChange, onMap, onTable, onChart }) {
+function createConversation({ id, title = null, started = false, call, debug, onChange, onMap, onTable, onDocument, onChart }) {
   const element = document.createElement("section");
   element.className = "chat-log";
   element.setAttribute("aria-label", "Messages");
@@ -142,6 +142,13 @@ function createConversation({ id, title = null, started = false, call, debug, on
           open.type = "button";
           open.textContent = "Open table";
           open.addEventListener("click", () => onTable(output.asset_id));
+          step.append(open);
+        } else if (typeof output?.document_id === "string" && !output.passages && !output.text) {
+          // A web page that was read: it is in the library.
+          const open = document.createElement("button");
+          open.type = "button";
+          open.textContent = "Open document";
+          open.addEventListener("click", () => onDocument?.(output.document_id));
           step.append(open);
         }
       },

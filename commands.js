@@ -16,6 +16,7 @@ const COMMANDS = [
   { name: "services", aliases: ["service"], description: "Show the online services" },
   { name: "tools", aliases: ["tool"], description: "Show what a model can do" },
   { name: "assets", aliases: ["asset", "data"], description: "Show the saved tables" },
+  { name: "library", aliases: ["documents", "docs"], description: "Show the saved documents, such as web pages" },
   { name: "new", description: "Start a new session" },
   {
     name: "switch", argument: "[part of its name]", optional: true,

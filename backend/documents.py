@@ -1,0 +1,400 @@
+"""Documents: web pages that are read, converted with Docling, and kept as DocLang archives (DCLX).
+
+A DCLX file is a zip with the DocLang markup and the original page. It is the master copy: the text,
+the outline and the tables are all read from it.
+"""
+
+import asyncio
+import html
+import ipaddress
+import os
+import re
+import socket
+from collections import OrderedDict
+from io import BytesIO
+from pathlib import Path
+from threading import Lock
+from typing import Any
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+from backend.settings import AppError
+
+MAX_PAGE_BYTES = 15_000_000
+MAX_REDIRECTS = 5
+FETCH_TIMEOUT_SECONDS = 30.0
+# A generic name, so that sites can tell what reads them, without saying who.
+USER_AGENT = "EarthExplorer/0.1 (desktop app; reads pages that its user asks for)"
+PAGE_TYPES = ("text/html", "application/xhtml+xml")
+MAX_OUTLINE = 60
+MAX_TABLE_PREVIEW_ROWS = 50
+PART_CHARACTERS = 6_000
+MAX_FOUND_PASSAGES = 6
+# Documents that were read recently, to answer the next question without loading them again.
+MAX_LOADED = 4
+# Footnote marks such as [3] or [note 4], and the edit links of Wikipedia.
+FOOTNOTE = re.compile(r"\s*\[\s*(?:(?:note|nb|lower-alpha|upper-alpha)\s+)?[\w.]{1,4}\s*\]|\s*\[\s*edit\s*\]", re.IGNORECASE)
+
+
+class DocumentError(AppError):
+    """A page that can't be read or converted, with a reason that helps to try something else."""
+
+
+def is_public(address: str) -> bool:
+    ip = ipaddress.ip_address(address)
+    # Only for the tests, which serve their pages on this computer.
+    if ip.is_loopback and os.getenv("EARTH_EXPLORER_TEST_LOCAL_PAGES") == "1":
+        return True
+    return ip.is_global and not ip.is_multicast
+
+
+async def check_public(url: str) -> None:
+    """Refuses addresses on this computer and the local network, such as this app's own backend."""
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise DocumentError("Only web pages with an address that starts with http:// or https:// can be read.")
+    if parts.username or parts.password:
+        raise DocumentError("Addresses with a user name or password can't be read.")
+    try:
+        found = await asyncio.get_running_loop().getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as error:
+        raise DocumentError(f"{parts.hostname} could not be found.") from error
+    if not found or not all(is_public(item[4][0]) for item in found):
+        raise DocumentError("Pages on this computer or the local network can't be read.")
+
+
+async def fetch_page(client: httpx.AsyncClient, url: str) -> tuple[str, bytes, str]:
+    """Downloads a web page. Returns the final address, the page and its type.
+
+    Each redirect is checked again, so that a public page can't send the request to a local one.
+    """
+    for _ in range(MAX_REDIRECTS + 1):
+        await check_public(url)
+        try:
+            async with client.stream(
+                "GET", url, follow_redirects=False, timeout=FETCH_TIMEOUT_SECONDS,
+                headers={"User-Agent": USER_AGENT, "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"},
+            ) as response:
+                if response.is_redirect and "location" in response.headers:
+                    url = urljoin(url, response.headers["location"])
+                    continue
+                if not response.is_success:
+                    raise DocumentError(f"The site answered with error {response.status_code}.")
+                kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                if kind not in PAGE_TYPES:
+                    raise DocumentError(f"This is not a web page but {kind or 'an unknown type'}. Only web pages can be read so far, not PDFs.")
+                chunks, size = [], 0
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_PAGE_BYTES:
+                        raise DocumentError(f"The page is larger than {MAX_PAGE_BYTES // 1_000_000} MB.")
+                    chunks.append(chunk)
+                return str(response.url), b"".join(chunks), kind
+        except httpx.TimeoutException as error:
+            raise DocumentError("The site took too long to answer.") from error
+        except (httpx.HTTPError, httpx.InvalidURL) as error:
+            raise DocumentError("The site is not reachable.") from error
+    raise DocumentError("The page redirects too often.")
+
+
+def name_for(url: str) -> str:
+    """A file name for the page, which Docling uses as the name of the document."""
+    path = urlsplit(url).path.rstrip("/").rpartition("/")[2] or urlsplit(url).hostname or "page"
+    return re.sub(r"[^\w.-]+", "_", path)[:80].removesuffix(".html").removesuffix(".htm") + ".html"
+
+
+def convert_page(url: str, page: bytes, target: Path) -> dict[str, Any]:
+    """Converts a web page with Docling and saves it as DCLX, with the original page inside.
+
+    Returns what the asset remembers of it: its title, and how many texts and tables it has.
+    """
+    # Docling takes a moment to load, so only when it is needed.
+    from docling.datamodel.base_models import DocumentStream, InputFormat
+    from docling.document_converter import DocumentConverter
+
+    converter = DocumentConverter(allowed_formats=[InputFormat.HTML])
+    try:
+        content = main_content(page)
+        result = converter.convert(DocumentStream(name=name_for(url), stream=BytesIO(content)), raises_on_error=True)
+    except Exception as error:  # Docling has many errors of its own.
+        raise DocumentError(f"Docling could not convert this page. {str(error)[:200]}") from error
+    document = result.document
+    document.save_as_doclang_archive(target, source=page)
+    return {"title": page_title(page) or document.name, "texts": len(document.texts), "tables": len(document.tables)}
+
+
+# Parts of a page that are not its content: menus, sidebars, and Wikipedia's edit links and lists of languages.
+NOT_CONTENT = (
+    "script, style, noscript, template, nav, aside, footer, form, [role=navigation], [role=search], "
+    "[aria-hidden=true], .mw-editsection, .vector-page-toolbar, .vector-page-titlebar-toc, #p-lang-btn, "
+    ".mw-jump-link, .navbox, .metadata, .noprint, #siteSub, #contentSub"
+)
+
+
+def main_content(page: bytes) -> bytes:
+    """The part of a page with its content: its <main>, or its only <article>, without menus.
+
+    The whole page is kept in the DCLX file. This only decides what Docling converts.
+    """
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(page, "lxml")
+    articles = soup.find_all("article")
+    root = soup.find("main") or soup.find(attrs={"role": "main"}) or (articles[0] if len(articles) == 1 else None) or soup.body
+    if root is None:
+        return page
+    for element in root.select(NOT_CONTENT):
+        element.decompose()
+    title = soup.title.string if soup.title and soup.title.string else ""
+    return f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>{html.escape(title)}</title></head><body>{root}</body></html>".encode()
+
+
+def page_title(page: bytes) -> str | None:
+    found = re.search(rb"<title[^>]*>(.*?)</title>", page[:200_000], re.IGNORECASE | re.DOTALL)
+    if not found:
+        return None
+    title = html.unescape(found[1].decode("utf-8", "replace")).strip()
+    return re.sub(r"\s+", " ", title)[:200] or None
+
+
+class Library:
+    """Reads DCLX files, and keeps the last few in memory."""
+
+    def __init__(self) -> None:
+        self.loaded: OrderedDict[Path, Any] = OrderedDict()
+        self.texts: dict[Path, str] = {}
+        self.known_headings: dict[Path, list[str]] = {}
+        self.lock = Lock()
+
+    def document(self, path: Path) -> Any:
+        from docling_core.types.doc.document import DoclingDocument
+
+        with self.lock:
+            if path in self.loaded:
+                self.loaded.move_to_end(path)
+                return self.loaded[path]
+        try:
+            document = DoclingDocument.load_from_doclang_archive(path)
+        except Exception as error:  # A damaged or foreign file.
+            raise DocumentError("This document could not be read.") from error
+        with self.lock:
+            self.loaded[path] = document
+            while len(self.loaded) > MAX_LOADED:
+                self.loaded.popitem(last=False)
+        return document
+
+    def text(self, path: Path) -> str:
+        """The text, with headings, lists and tables in Markdown, from the title on."""
+        with self.lock:
+            cached = self.texts.get(path)
+        if cached is None:
+            cached = plain_text(self.document(path), self.headings(path))
+            with self.lock:
+                self.texts[path] = cached
+                while len(self.texts) > MAX_LOADED:
+                    self.texts.pop(next(iter(self.texts)))
+        return cached
+
+    def headings(self, path: Path) -> list[str]:
+        with self.lock:
+            cached = self.known_headings.get(path)
+        if cached is None:
+            cached = source_headings(path)
+            with self.lock:
+                self.known_headings[path] = cached
+        return cached
+
+    def outline(self, path: Path) -> list[str]:
+        from docling_core.types.doc.document import SectionHeaderItem
+
+        document = self.document(path)
+        headings = []
+        for item, _ in document.iterate_items():
+            if isinstance(item, SectionHeaderItem) and (text := heading_words(document, item, self.headings(path))[0]):
+                headings.append("  " * max(0, item.level - 1) + text)
+        return headings[:MAX_OUTLINE]
+
+    def tables(self, path: Path) -> list[dict[str, Any]]:
+        """Each table with its number, size, caption and first row, so that the right one can be chosen."""
+        document = self.document(path)
+        found = []
+        for number, table in enumerate(document.tables, 1):
+            rows = table_rows(document, table)
+            found.append({
+                "table": number, "rows": max(0, len(rows) - 1), "columns": len(rows[0]) if rows else 0,
+                "caption": clean(table.caption_text(document) or "")[:200] or None,
+                "header": rows[0] if rows else [],
+            })
+        return found
+
+    def table(self, path: Path, number: int) -> list[list[str]]:
+        """The rows of a table, the first one being its header."""
+        document = self.document(path)
+        if not 1 <= number <= len(document.tables):
+            raise DocumentError(f"There is no table {number}. This document has {len(document.tables)} tables.")
+        return table_rows(document, document.tables[number - 1])
+
+    def html(self, path: Path) -> str:
+        return self.document(path).export_to_html()
+
+
+def clean(text: str) -> str:
+    """Text without footnote marks such as [3], and with single spaces."""
+    text = re.sub(r"\s+", " ", FOOTNOTE.sub("", text))
+    return re.sub(r"\( ", "(", re.sub(r" ([,.;:!?)])", r"\1", text)).strip()
+
+
+def inline_words(document: Any, item: Any) -> tuple[str, list[Any]]:
+    """The text of an item, and the items that hold it.
+
+    Headings and list items from web pages can keep their words in an inline group, their first child.
+    What follows a heading is below it too, so only that group belongs to its text.
+    """
+    from docling_core.types.doc.document import InlineGroup
+
+    if getattr(item, "text", ""):
+        return clean(item.text), []
+    if isinstance(item, InlineGroup):
+        group = item
+    else:
+        first = item.children[0].resolve(document) if item.children else None
+        if not isinstance(first, InlineGroup):
+            return "", []
+        group = first
+    parts = [part for part, _ in document.iterate_items(root=group, with_groups=True)]
+    return clean(" ".join(part.text for part in parts if getattr(part, "text", ""))), parts
+
+
+def text_of(document: Any, item: Any) -> str:
+    return inline_words(document, item)[0]
+
+
+def heading_words(document: Any, item: Any, known: list[str]) -> tuple[str, str, list[Any]]:
+    """A heading, and the text that DocLang 0.12 put inside it, such as a "See also" note below it.
+
+    known has the headings of the original page, longest first. Where one starts the text, that is the heading.
+    """
+    text, parts = inline_words(document, item)
+    heading = next((name for name in known if text.casefold().startswith(name.casefold())), None)
+    if not heading:
+        return text, "", parts
+    return text[:len(heading)], text[len(heading):].strip(), parts
+
+
+def source_headings(path: Path) -> list[str]:
+    """The headings of the original page in a DCLX file, longest first."""
+    import zipfile
+
+    from bs4 import BeautifulSoup
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            name = next((name for name in archive.namelist() if name.startswith("source.") and name.endswith((".html", ".htm"))), None)
+            page = archive.read(name) if name else b""
+    except (OSError, zipfile.BadZipFile, KeyError):
+        return []
+    if not page:
+        return []
+    soup = BeautifulSoup(main_content(page), "lxml")
+    names = {clean(heading.get_text(" ")) for heading in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"])}
+    return sorted((name for name in names if name), key=len, reverse=True)
+
+
+def plain_text(document: Any, known: list[str] = ()) -> str:
+    """The text of a document for a model to read: headings as #, lists as -, and tables as rows with |.
+
+    Docling's Markdown pads each table cell with spaces, which makes a page with large tables ten times longer.
+    """
+    from docling_core.types.doc.document import (
+        InlineGroup, ListItem, PictureItem, SectionHeaderItem, TableItem, TextItem, TitleItem,
+    )
+
+    has_title = any(isinstance(item, TitleItem) for item in document.texts)
+    started = not has_title
+    done: set[str] = set()
+    lines: list[str] = []
+    # DocLang 0.12 keeps no paragraphs: their words and links come back as loose texts, one after another.
+    # They are joined until the next heading, list, table or picture.
+    loose: list[str] = []
+
+    def flush() -> None:
+        if loose:
+            lines.append(clean(" ".join(loose)))
+            loose.clear()
+
+    for item, _ in document.iterate_items(with_groups=True):
+        if item.self_ref in done:
+            continue
+        if isinstance(item, TableItem):
+            done.update(child.self_ref for child, _ in document.iterate_items(root=item, with_groups=True))
+        if isinstance(item, TitleItem):
+            started = True
+        if not started:
+            continue
+        is_loose = type(item) is TextItem and str(item.label) in ("text", "DocItemLabel.TEXT") and not item.children
+        if not is_loose:
+            flush()
+        if isinstance(item, PictureItem):
+            continue
+        if is_loose:
+            if text := clean(item.text):
+                loose.append(text)
+        elif isinstance(item, TableItem):
+            rows = table_rows(document, item)
+            caption = clean(item.caption_text(document) or "")
+            lines += ["", *([f"Table: {caption}"] if caption else []), *(" | ".join(row) for row in rows), ""]
+        elif isinstance(item, (SectionHeaderItem, TitleItem)):
+            text, rest, parts = heading_words(document, item, known)
+            done.update(part.self_ref for part in parts)
+            level = 1 if isinstance(item, TitleItem) else min(6, item.level + 1)
+            if text:
+                lines += ["", "#" * level + " " + text, *([rest] if rest else [])]
+        elif isinstance(item, (ListItem, InlineGroup, TextItem)):
+            text, parts = inline_words(document, item)
+            done.update(part.self_ref for part in parts)
+            if not text:
+                continue
+            lines.append(f"- {text}" if isinstance(item, ListItem) else text)
+    flush()
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def table_rows(document: Any, table: Any) -> list[list[str]]:
+    """The cells of a table, row by row. Cells that span rows or columns repeat in each."""
+    return [[clean(cell.text) for cell in row] for row in table.data.grid]
+
+
+def passages(text: str, wanted: str, size: int = 700) -> list[str]:
+    """Short parts of the text around each place where a word appears."""
+    found = []
+    for match in re.finditer(re.escape(wanted), text, re.IGNORECASE):
+        start = max(0, match.start() - size // 2)
+        if found and start < found[-1][1]:
+            continue
+        found.append((start, min(len(text), start + size)))
+        if len(found) == MAX_FOUND_PASSAGES:
+            break
+    return [("…" if start else "") + text[start:end] + ("…" if end < len(text) else "") for start, end in found]
+
+
+def viewable_html(page: str, source: str | None) -> str:
+    """Docling's HTML of a document, to show in a sandboxed frame: links open in the browser, nothing runs."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(page, "lxml")
+    for element in soup.select("script, iframe, object, embed, form, meta[http-equiv], link, base"):
+        element.decompose()
+    for element in soup.find_all(True):
+        for name in [name for name in element.attrs if name.lower().startswith("on")]:
+            del element[name]
+    for link in soup.find_all("a", href=True):
+        address = urljoin(source or "", link["href"]) if source else link["href"]
+        if urlsplit(address).scheme in ("http", "https"):
+            link["href"], link["target"], link["rel"] = address, "_blank", "noopener noreferrer"
+        else:
+            del link["href"]
+    for image in soup.find_all("img", src=True):
+        if not image["src"].startswith("data:"):
+            del image["src"]
+    return str(soup)

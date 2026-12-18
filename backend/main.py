@@ -1,3 +1,4 @@
+import asyncio
 import os
 import socket
 from contextlib import asynccontextmanager
@@ -9,8 +10,9 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from backend import models, services
+from backend import models, services, tools
 from backend.assets import AssetStore
+from backend.documents import viewable_html
 from backend.geocoding import Geocoder
 from backend.place_cache import PlaceCache
 from backend.settings import AppError
@@ -127,7 +129,7 @@ async def list_services(request: Request) -> dict[str, Any]:
 
 @app.post("/api/services/save")
 async def save_service(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
-    services.save_service(payload.get("id"), payload.get("enabled"), payload.get("url"))
+    services.save_service(payload.get("id"), payload.get("enabled"), payload.get("url"), payload.get("key"))
     return await list_services(request)
 
 
@@ -181,6 +183,57 @@ def copy_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
 def delete_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
     return list_assets(request)
+
+
+# The library: documents, such as web pages that were read.
+
+def found_document(request: Request, reference: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    found = request.app.state.assets.resolve(reference, "unstructured")
+    if not found:
+        raise AppError("This document is no longer here. It may be in the trash.")
+    return found
+
+
+@app.get("/api/library")
+def list_library(request: Request) -> dict[str, Any]:
+    return {"result": request.app.state.assets.overview("unstructured")}
+
+
+@app.post("/api/library/add")
+async def add_to_library(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    if not services.is_enabled("web_pages"):
+        raise AppError("Reading web pages is turned off in /services.")
+    box = request.app.state.toolbox
+    asset, version = await tools.save_webpage(box, tools.web_address(payload.get("url")), lambda _event: None)
+    return {"result": {"reference": tools.reference(asset, version), **list_library(request)["result"]}}
+
+
+@app.post("/api/library/view")
+async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    asset, version = found_document(request, payload.get("reference"))
+    box = request.app.state.toolbox
+    path = box.assets.document_path(asset, version)
+
+    def read() -> dict[str, Any]:
+        return {"html": viewable_html(box.library.html(path), asset["origin"].get("url")), "tables": box.library.tables(path)}
+
+    return {"result": await asyncio.to_thread(read)}
+
+
+@app.post("/api/library/table")
+async def document_table(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    asset, version = found_document(request, payload.get("reference"))
+    number, title = payload.get("table"), payload.get("title")
+    if type(number) is not int or not isinstance(title, str) or not 1 <= len(title.strip()) <= 200:
+        raise AppError("Give the number of a table and a name of at most 200 characters.")
+    saved, saved_version, _ = await tools.save_document_table(request.app.state.toolbox, asset, version, number, title.strip())
+    return {"result": {"reference": tools.reference(saved, saved_version)}}
+
+
+@app.post("/api/library/delete")
+def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
+    return list_library(request)
 
 
 @app.post("/api/chat")

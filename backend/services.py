@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,9 +24,20 @@ class Service:
     variable: str | None = None
     # The map itself can't be changed or turned off.
     fixed: bool = False
+    # Some services need an API key, such as some web searches.
+    takes_key: bool = False
+    # There is no single server to check, such as for web pages.
+    any_site: bool = False
 
     def check_request(self, url: str) -> dict[str, Any]:
         """A small request that shows whether the service works."""
+        if self.id == "web_search":
+            provider = search_provider(url)
+            if provider == "brave":
+                return {"url": url, "params": {"q": "earth", "count": 1}, "headers": {"X-Subscription-Token": service_key(self.id) or ""}}
+            if provider == "wikipedia":
+                return {"url": url, "params": {"action": "query", "list": "search", "srsearch": "earth", "srlimit": 1, "format": "json"}}
+            return {"url": url, "params": {"q": "earth", "format": "json"}}
         match self.id:
             case "map_tiles":
                 return {"url": f"{url}/0/0/0.png"}
@@ -57,10 +69,50 @@ SERVICES = {service.id: service for service in (
         "https://overpass-api.de/api/interpreter", "EARTH_EXPLORER_OVERPASS_URL",
     ),
     Service(
-        "wikidata", "Wikidata", "Finds notable things of one kind, and regions that Nominatim doesn't know",
+        "wikidata", "Wikidata", "Finds notable things of one kind, regions that Nominatim doesn't know, and answers SPARQL queries",
         "https://query.wikidata.org/sparql", "EARTH_EXPLORER_WIKIDATA_URL",
     ),
+    Service(
+        "web_search", "Web search",
+        "Searches the web. Without a key it only searches Wikipedia. For the whole web, use the Brave Search API "
+        "(https://api.search.brave.com/res/v1/web/search, with a key) or your own SearXNG server",
+        "https://en.wikipedia.org/w/api.php", "EARTH_EXPLORER_WEB_SEARCH_URL", takes_key=True,
+    ),
+    Service(
+        "web_pages", "Web pages", "Reads the web pages that you or a model ask for, and converts them with Docling",
+        "Any public web page", any_site=True,
+    ),
 )}
+KEY_VARIABLE = "EARTH_EXPLORER_WEB_SEARCH_KEY"
+
+
+def search_provider(url: str) -> str:
+    """Which kind of search a URL is: Brave, Wikipedia, or else a SearXNG server."""
+    if "api.search.brave.com" in url:
+        return "brave"
+    return "wikipedia" if url.endswith("/w/api.php") else "searxng"
+
+
+def service_key(service: str) -> str | None:
+    """The API key: saved in services.yaml, as ${VARIABLE} there, or in EARTH_EXPLORER_WEB_SEARCH_KEY."""
+    key = str(read_section("services").get(service, {}).get("api_key") or "").strip() or None
+    variable = re.fullmatch(r"\$\{(\w+)\}", key) if key else None
+    if variable:
+        key = os.getenv(variable[1])
+    key = key or os.getenv(KEY_VARIABLE)
+    if key and not (key.isascii() and key.isprintable()):
+        raise AppError(f"The API key for {SERVICES[service].name} has unsupported characters.")
+    return key
+
+
+def key_label(service: str) -> str:
+    """Describes the key without revealing it."""
+    saved = str(read_section("services").get(service, {}).get("api_key") or "").strip()
+    if saved.startswith("${"):
+        return saved + ("" if service_key(service) else " (not set)")
+    if saved:
+        return "saved in the settings file"
+    return f"${KEY_VARIABLE}" if os.getenv(KEY_VARIABLE) else "none"
 
 
 def services_file() -> Path:
@@ -111,10 +163,16 @@ def service_url(service: str) -> str:
     return (entry.variable and os.getenv(entry.variable)) or entry.url
 
 
-def save_service(service: Any, enabled: Any, url: Any) -> None:
+def save_service(service: Any, enabled: Any, url: Any, key: Any = None) -> None:
     entry = SERVICES.get(service) if isinstance(service, str) else None
     if not entry or entry.fixed:
         raise AppError("This service can't be changed.")
+    if key is not None:
+        if not entry.takes_key or not isinstance(key, str) or len(key) > 500 or not (key.isascii() and key.isprintable()):
+            raise AppError("This key is not valid.")
+        save_setting("services", entry.id, "api_key", key.strip() or None)
+    if url is not None and entry.any_site:
+        raise AppError("This service has no URL to change.")
     if url is not None:
         address = parse_url(url) if isinstance(url, str) else None
         if url and not address:
@@ -143,12 +201,23 @@ async def list_services(client: httpx.AsyncClient) -> dict[str, Any]:
     async def describe(service: Service) -> dict[str, Any]:
         enabled = is_enabled(service.id)
         url = service_url(service.id)
-        status, ready = await check(client, service, url) if enabled else ("Off", False)
-        return {
+        if not enabled:
+            status, ready = "Off", False
+        elif service.any_site:
+            status, ready = "On", True
+        else:
+            status, ready = await check(client, service, url)
+        described = {
             "id": service.id, "name": service.name, "purpose": service.purpose, "url": url,
             "fixed": service.fixed, "enabled": enabled, "status": status, "ready": ready,
-            "custom": "url" in read_section("services").get(service.id, {}),
+            "custom": "url" in read_section("services").get(service.id, {}), "any_site": service.any_site,
         }
+        if service.takes_key:
+            described["key"] = key_label(service.id)
+            if service.id == "web_search":
+                provider = search_provider(url)
+                described["status"] += {"wikipedia": " · Wikipedia only", "brave": " · Brave", "searxng": " · SearXNG"}[provider]
+        return described
 
     return {
         "file": str(services_file()),

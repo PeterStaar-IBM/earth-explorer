@@ -46,6 +46,7 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/switch [part of its name]` | Switch to another session, or show the menu |
 | `/sessions` | Show all saved sessions and their logs |
 | `/assets` | Show the saved [datasets](#assets) |
+| `/library` | Show the saved [documents](#library), such as web pages |
 | `/diagnostics` | Show the log |
 | `/help` | List the commands |
 | `/bye` | Close the app and its backend (also `/quit`, `/exit`) |
@@ -109,7 +110,9 @@ Type `/services` to see whether each service works, or to use another URL:
 | Nominatim | Finding places, borders and rivers by name |
 | Open-Meteo | Finding places when Nominatim can't |
 | Overpass | Finding everything of one kind in an area |
-| Wikidata | Finding notable things of one kind, and regions that Nominatim doesn't know |
+| Wikidata | Finding notable things of one kind, regions that Nominatim doesn't know, and SPARQL queries |
+| Web search | Searching the web. See [web search](#web-search) |
+| Web pages | Reading the pages that you or a model ask for |
 
 Type `/tools` to see what a model can do:
 
@@ -126,7 +129,11 @@ Type `/tools` to see what a model can do:
 | `edit_table` | Adds, changes and deletes rows and columns of a table |
 | `query_tables` | Filters, calculates and combines tables, and can save the result |
 | `make_chart` | Draws a histogram, bar, line or scatter chart of a table |
-| `list_assets` | Finds tables, also from other sessions |
+| `query_wikidata` | Runs a SPARQL query on Wikidata and saves the rows as a table, or looks up ids of items and properties |
+| `search_web` | Searches the web |
+| `read_webpage` | Reads a web page, converts it with Docling, and saves it in the library |
+| `read_document` | Reads more of a document, finds words in it, or saves one of its tables as a table |
+| `list_assets` | Finds tables and documents, also from other sessions |
 | `clear_map` | Removes everything from the map |
 
 Good to know:
@@ -138,6 +145,22 @@ Good to know:
 - The public Overpass server is often busy. The app waits and tries again up to three times.
 
 Changes are saved in `services.yaml`, which Git ignores.
+
+### Web search
+
+Searching the whole web needs a key or a server of your own. Choose one in `/services` with **Change URL**:
+
+| Search | URL | Key |
+| --- | --- | --- |
+| Wikipedia (default) | `https://en.wikipedia.org/w/api.php` | None. Searches only Wikipedia |
+| [Brave Search API](https://brave.com/search/api/) | `https://api.search.brave.com/res/v1/web/search` | Yes, with **Add key**. It has a free plan |
+| [SearXNG](https://docs.searxng.org/) | Your server, such as `http://localhost:8888/search` | No. JSON must be turned on in its settings |
+
+The key is saved in `services.yaml` and never shown. You can also write `api_key: ${MY_VARIABLE}` there, or set `EARTH_EXPLORER_WEB_SEARCH_KEY`.
+
+### Wikidata queries
+
+A model can write SPARQL for anything in Wikidata, also things without a place, such as "a table of all geological ages with their start and end". You can also give it a query. It looks up the ids it needs, and the rows become a table: items become ids with a link, numbers stay numbers, and coordinates become `latitude` and `longitude`.
 
 ## Assets
 
@@ -161,6 +184,18 @@ Each search with `find_features` or `search_wikidata` is saved as a dataset in `
 Each dataset is a folder with an `asset.json` and a `data.parquet` for each version. Python, R and DuckDB can read Parquet files. Each result has its position, area and link. OpenStreetMap results also have all their tags, with a column for each common one.
 
 Git ignores this folder. OpenStreetMap data has a [license](https://www.openstreetmap.org/copyright) that also applies when you share a dataset.
+
+## Library
+
+Web pages that you or a model read are saved as documents. Type `/library` to see them.
+
+- **Add web page** reads a page by its address. A model does the same with `read_webpage`, such as "read https://en.wikipedia.org/wiki/Geologic_time_scale and make a table of its periods".
+- [Docling](https://github.com/docling-project/docling) converts the page. Menus, sidebars and footers are left out.
+- **Open** shows the document, and the tables in it. **Save as table** makes one of them a table, which you can query, chart, edit and show on the globe.
+- **The same page is read again after a day,** as a new version. Ask the model to read it again sooner.
+- Only public web pages are read: not pages on your computer or local network, and not PDFs yet.
+
+Each document is a folder in `assets/` with a `document.dclx` for each version: a DocLang archive with the converted document and the original page.
 
 ## Sessions
 
@@ -261,6 +296,7 @@ Set these environment variables before starting the app:
 | `EARTH_EXPLORER_NOMINATIM_URL` | Use another Nominatim search endpoint |
 | `EARTH_EXPLORER_OPEN_METEO_URL` | Use another Open-Meteo geocoding endpoint |
 | `EARTH_EXPLORER_OVERPASS_URL`, `EARTH_EXPLORER_WIKIDATA_URL` | Use another Overpass or Wikidata endpoint |
+| `EARTH_EXPLORER_WEB_SEARCH_URL`, `EARTH_EXPLORER_WEB_SEARCH_KEY` | Use another web search, and its key |
 | `EARTH_EXPLORER_USER_AGENT` | Identify your app to the online services |
 | `EARTH_EXPLORER_SESSIONS_DIR` | Save session logs in another folder |
 | `EARTH_EXPLORER_ASSETS_DIR` | Save datasets in another folder |
@@ -304,6 +340,7 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `model-panel.js` | The Models view |
 | `service-panel.js` | The Services and Tools views |
 | `asset-panel.js`, `table-view.js` | The Assets view and its tables |
+| `library-panel.js` | The Library view |
 | `chart-view.js` | Draws charts |
 | `results.js` | The results on the globe and the list beside it |
 | `hexagons.js` | Groups many results into hexagons |
@@ -312,7 +349,8 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `backend/models.py` | Chat models and `models.yaml` |
 | `backend/services.py` | Online services and `services.yaml` |
 | `backend/tools.py` | The tools for chat models |
-| `backend/assets.py` | Saves and reads datasets |
+| `backend/assets.py` | Saves and reads datasets and documents |
+| `backend/documents.py` | Reads web pages safely, converts them with Docling, and reads documents |
 | `backend/tables.py` | Reads and writes tables, and runs SQL on them in isolation |
 | `backend/editing.py` | The kinds of column, the values that fit them, and edits |
 | `backend/charts.py` | Calculates the numbers behind a chart |

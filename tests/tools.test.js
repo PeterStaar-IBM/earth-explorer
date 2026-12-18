@@ -266,7 +266,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.match(outside.error, /disabled/);
   assert.match(drop.error, /one SELECT/);
   assert.match(search2.error, /can't be replaced/);
-  assert.equal(list.assets.find(({ asset_id: id }) => id === deep.asset_id).title, "Deep wells");
+  assert.equal(list.tables.find(({ asset_id: id }) => id === deep.asset_id).title, "Deep wells");
   const shownTable = await backend.assetMarkers([deep.asset_id]);
   assert.deepEqual([shownTable.sets[0].title, shownTable.sets[0].items.length, shownTable.sets[0].source], ["Deep wells", 1, null]);
   const saved1 = (await backend.assets()).assets.find(({ title }) => title === "Deep wells");
@@ -384,7 +384,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   ]);
   const first = (type) => steps.find((entry) => entry.type === type);
   assert.match(first("system").prompt, /Earth Explorer/);
-  assert.equal(first("system").tools.length, 13);
+  assert.equal(first("system").tools.length, 17);
   assert.deepEqual([first("thinking").text, first("answer").text], ["Where?", "Searching."]);
   assert.deepEqual(first("tool_call").arguments, { title: "Wells", tags, areas: ["Delta State"] });
   assert.match(first("api_request").parameters.data, /petroleum_well/);
@@ -428,7 +428,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
     await ask([]);
     return (chats.at(-1).tools ?? []).map((tool) => tool.function.name);
   };
-  assert.equal((await names()).length, 13);
+  assert.equal((await names()).length, 17);
   const { services } = await backend.saveService("overpass", { enabled: false });
   assert.equal(services.find(({ id }) => id === "overpass").status, "Off");
   assert.ok(!(await names()).includes("find_features"));
@@ -437,7 +437,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.ok(!(await names()).includes("clear_map"));
   await backend.saveService("overpass", { enabled: true });
   await backend.saveTool("clear_map", true);
-  assert.equal((await names()).length, 13);
+  assert.equal((await names()).length, 17);
   assert.match(readFileSync(file, "utf8"), /^# Mine/);
 
   await assert.rejects(backend.saveService("overpass", { url: "nope" }), /starts with http/);

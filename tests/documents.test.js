@@ -1,0 +1,237 @@
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } = require("node:fs");
+const { createServer } = require("node:http");
+const { tmpdir } = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const { startBackend } = require("../backend-process");
+const { tableName } = require("../library-panel");
+
+const PAGE = `<!DOCTYPE html><html><head><title>Ages of the Earth - Test</title></head><body>
+<nav><ul><li>Main page</li><li>Random article</li></ul></nav>
+<main>
+  <h1>Ages of the Earth</h1>
+  <p>The <a href="/wiki/Jurassic">Jurassic</a> came after the Triassic.<sup>[3]</sup></p>
+  <h2>Periods <span class="mw-editsection">[edit]</span></h2>
+  <table>
+    <tr><th>Period</th><th>Start, million years ago</th></tr>
+    <tr><td>Cretaceous</td><td>145</td></tr>
+    <tr><td>Jurassic</td><td>201.4</td></tr>
+    <tr><td>Triassic</td><td>251.9</td></tr>
+  </table>
+  <script>alert(1)</script>
+</main>
+<footer>Footer text</footer>
+</body></html>`;
+
+test("Wikidata queries, web search and web pages become tables and documents", { timeout: 120_000 }, async (t) => {
+  const chats = [];
+  let script = [];
+  const searches = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const url = new URL(request.url, "http://localhost");
+    const send = (value, status = 200) => {
+      response.writeHead(status, { "Content-Type": "application/json" });
+      response.end(JSON.stringify(value));
+    };
+    if (url.pathname === "/sparql") {
+      const query = new URLSearchParams(body).get("query") ?? "";
+      if (query.includes("broken")) {
+        response.writeHead(400, { "Content-Type": "text/plain" });
+        response.end("SPARQL-QUERY: ...\njava.util.concurrent.ExecutionException: org.openrdf.query.MalformedQueryException: Encountered \"}\" at line 1, column 30.\n\tat java...");
+        return;
+      }
+      if (query.includes("mwapi")) {
+        const property = query.includes("srnamespace");
+        send({ head: { vars: ["item", "itemLabel", "itemDescription"] }, results: { bindings: [{
+          item: { type: "uri", value: `http://www.wikidata.org/entity/${property ? "P580" : "Q4005761"}` },
+          itemLabel: { type: "literal", value: property ? "start time" : "geochronological unit" },
+        }] } });
+        return;
+      }
+      const number = (value) => ({ type: "literal", datatype: "http://www.w3.org/2001/XMLSchema#decimal", value });
+      const date = (value) => ({ type: "literal", datatype: "http://www.w3.org/2001/XMLSchema#dateTime", value });
+      send({ head: { vars: ["unit", "unitLabel", "start", "place", "end", "named"] }, results: { bindings: [
+        { unit: { type: "uri", value: "http://www.wikidata.org/entity/Q2702" }, unitLabel: { type: "literal", value: "Jurassic" },
+          start: number("-201400000"), place: { type: "literal", datatype: "http://www.opengis.net/ont/geosparql#wktLiteral", value: "Point(7.1 46.5)" },
+          end: date("-145000000-01-01T00:00:00Z"), named: date("1829-01-01T00:00:00Z") },
+        { unit: { type: "uri", value: "http://www.wikidata.org/entity/Q44133" }, unitLabel: { type: "literal", value: "Cretaceous" },
+          start: number("-145000000"), end: date("-66000000-01-01T00:00:00Z") },
+      ] } });
+    } else if (url.pathname === "/w/api.php") {
+      searches.push(url.searchParams.get("srsearch"));
+      send({ query: { search: [{ title: "Geologic time scale", snippet: "The <span class=\"searchmatch\">geologic</span> time &amp; scale" }] } });
+    } else if (url.pathname === "/searx/search") {
+      searches.push(url.searchParams.get("q"));
+      send({ results: [{ title: "A page", url: "https://example.org/page", content: "Snippet" }] });
+    } else if (url.pathname === "/page.html") {
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      response.end(PAGE);
+    } else if (url.pathname === "/moved") {
+      response.writeHead(302, { Location: "/page.html" });
+      response.end();
+    } else if (url.pathname === "/file.pdf") {
+      response.writeHead(200, { "Content-Type": "application/pdf" });
+      response.end("%PDF-1.4");
+    } else if (url.pathname === "/v1/chat/completions") {
+      const chat = JSON.parse(body);
+      chats.push(chat);
+      const step = script.shift() ?? { content: "Finished" };
+      const calls = step.calls?.map(([name, args], index) => ({
+        index, id: `call${chats.length}${index}`, function: { name, arguments: JSON.stringify(args) },
+      }));
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: step.content, tool_calls: calls } }] })}\n\ndata: [DONE]\n\n`);
+    } else {
+      send(url.pathname === "/v1/models" ? { data: [{ id: "m" }] } : {}, 404);
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const host = `http://127.0.0.1:${server.address().port}`;
+
+  const directory = mkdtempSync(path.join(tmpdir(), "earth-explorer-documents-"));
+  const servicesFile = path.join(directory, "services.yaml");
+  writeFileSync(path.join(directory, "models.yaml"), `models:\n  - { name: Test, url: "${host}/v1", model: m }\n`);
+  writeFileSync(servicesFile, "# Mine\n");
+  Object.assign(process.env, {
+    EARTH_EXPLORER_MODELS_FILE: path.join(directory, "models.yaml"),
+    EARTH_EXPLORER_SERVICES_FILE: servicesFile,
+    EARTH_EXPLORER_ASSETS_DIR: path.join(directory, "assets"),
+    EARTH_EXPLORER_OLLAMA_URL: "http://127.0.0.1:1/v1",
+    EARTH_EXPLORER_LM_STUDIO_URL: "http://127.0.0.1:1/v1",
+    EARTH_EXPLORER_WIKIDATA_URL: `${host}/sparql`,
+    EARTH_EXPLORER_WEB_SEARCH_URL: `${host}/w/api.php`,
+    EARTH_EXPLORER_TEST_LOCAL_PAGES: "1",
+  });
+  const backend = startBackend(path.resolve(__dirname, ".."));
+  t.after(() => {
+    backend.stop();
+    server.closeAllConnections();
+    server.close();
+    // Test folders are moved aside, not deleted.
+    renameSync(directory, `${directory}-done`);
+  });
+
+  async function ask(calls) {
+    script = [{ calls }];
+    const { messages } = await backend.chat("Test", [{ role: "user", content: "geological ages" }], () => {});
+    return messages.filter(({ role }) => role === "tool").map(({ content }) => JSON.parse(content));
+  }
+
+  // SPARQL: ids are looked up, and the rows become a table with types, links and coordinates.
+  const sparql = "SELECT ?unit ?unitLabel ?start ?place WHERE { ?unit wdt:P31/wdt:P279* wd:Q4005761 }";
+  const [ids, ages, again, broken, missing, both] = await ask([
+    ["query_wikidata", { find: "geochronological unit" }],
+    ["query_wikidata", { sparql, title: "Geological ages" }],
+    ["query_wikidata", { sparql }],
+    ["query_wikidata", { sparql: "SELECT broken" }],
+    ["query_wikidata", {}],
+    ["query_wikidata", { find: "age", sparql }],
+  ]);
+  assert.deepEqual([ids.items[0].id, ids.properties[0].id], ["Q4005761", "P580"]);
+  // Dates too old to be dates become years, and the model is told so. Others stay dates.
+  assert.deepEqual(ages.columns, ["unit", "unitLabel", "start", "end", "named", "latitude", "longitude", "url"]);
+  assert.deepEqual(ages.rows[0], ["Q2702", "Jurassic", -201400000, -145000000, "1829-01-01", 46.5, 7.1, "https://www.wikidata.org/wiki/Q2702"]);
+  assert.deepEqual(ages.rows[1].slice(4, 7), [null, null, null]);
+  assert.match(ages.years, /^end: the year/);
+  assert.equal(again.asset_id, ages.asset_id);
+  assert.match(broken.error, /can't read this query.*line 1, column 30/);
+  assert.match(missing.error, /sparql/);
+  assert.match(both.error, /Not both/);
+  const [keyword] = await ask([["query_tables", { assets: [ages.asset_id], sql: "SELECT end FROM t1" }]]);
+  assert.match(keyword.error, /double quotes: "end"/);
+  const saved = (await backend.assets()).assets.find(({ title }) => title === "Geological ages");
+  const types = Object.fromEntries(saved.versions[0].columns.map(({ name, type }) => [name, type]));
+  assert.deepEqual([types.start, types.end, types.named], ["DOUBLE", "DOUBLE", "DATE"]);
+
+  // Search: Wikipedia without a key, or a SearXNG server, chosen by its URL.
+  const [wiki] = await ask([["search_web", { query: "geologic time scale" }]]);
+  assert.deepEqual(wiki.results[0], {
+    title: "Geologic time scale", url: `${host}/wiki/Geologic_time_scale`, snippet: "The geologic time & scale",
+  });
+  assert.match(wiki.note, /Only Wikipedia/);
+  await backend.saveService("web_search", { url: `${host}/searx/search`, key: "secret-key" });
+  const [searx] = await ask([["search_web", { query: "ages" }]]);
+  assert.equal(searx.searched_with, "SearXNG");
+  const service = (await backend.services()).services.find(({ id }) => id === "web_search");
+  assert.equal(service.key, "saved in the settings file");
+  assert.doesNotMatch(JSON.stringify(await backend.services()), /secret-key/);
+  assert.match(readFileSync(servicesFile, "utf8"), /# Mine/);
+  await assert.rejects(backend.saveService("web_pages", { url: "https://example.org" }), /no URL/);
+
+  // Web pages: converted with Docling, saved as DCLX with the page, without the menus around the content.
+  const [page] = await ask([["read_webpage", { url: `${host}/moved` }]]);
+  assert.equal(page.title, "Ages of the Earth - Test");
+  assert.deepEqual(page.outline, ["Periods"]);
+  assert.deepEqual(page.tables, [{ table: 1, rows: 3, columns: 2, caption: null, header: ["Period", "Start, million years ago"] }]);
+  assert.match(page.start, /^# Ages of the Earth\nThe Jurassic came after the Triassic\.\n\n## Periods\n\nPeriod \| Start/);
+  assert.doesNotMatch(page.start, /Main page|Footer|alert|\[3\]|edit/);
+  const document = page.document_id;
+
+  const [found2, part2, table2, saved2, reused2, refused2, pdf2, local2, listed2] = await ask([
+    ["read_document", { document, find: "jurassic" }],
+    ["read_document", { document }],
+    ["read_document", { document, table: 1 }],
+    ["read_document", { document, table: 1, save_as: "Periods" }],
+    ["read_webpage", { url: `${host}/moved` }],
+    ["read_webpage", { url: "file:///etc/hosts" }],
+    ["read_webpage", { url: `${host}/file.pdf` }],
+    ["read_webpage", { url: "http://10.0.0.1/" }],
+    ["list_assets", {}],
+  ]);
+  assert.equal(found2.passages.length, 1);
+  assert.match(found2.passages[0], /Jurassic came.*Jurassic \| 201.4/s);
+  assert.deepEqual([part2.part, part2.parts], [1, 1]);
+  assert.deepEqual(table2.rows[1], ["Jurassic", "201.4"]);
+  assert.deepEqual(saved2.first_rows[1], ["Jurassic", 201.4]);
+  assert.equal(reused2.document_id, document);
+  assert.match(reused2.read, /minute|just now/);
+  assert.match(refused2.error, /http/);
+  assert.match(pdf2.error, /application\/pdf/);
+  assert.match(local2.error, /local network/);
+  assert.deepEqual([listed2.documents.length, listed2.documents[0].tables], [1, 1]);
+  assert.ok(listed2.tables.some(({ title }) => title === "Periods"));
+
+  // The library in the app: the DCLX file, a view without scripts, and a table saved from it.
+  const library = await backend.library();
+  assert.equal(library.assets.length, 1);
+  const [entry] = library.assets;
+  assert.deepEqual([entry.kind, entry.origin.url, entry.versions[0].tables], ["unstructured", `${host}/moved`, 1]);
+  const folder = path.join(directory, "assets", entry.id, "v1");
+  assert.ok(existsSync(path.join(folder, "document.dclx")));
+  // The DCLX file is the only copy: no Docling JSON next to it.
+  assert.deepEqual(readdirSync(folder), ["document.dclx"]);
+  assert.ok(readFileSync(path.join(folder, "document.dclx")).subarray(0, 2).equals(Buffer.from("PK")));
+  assert.ok(!(await backend.assets()).assets.some(({ id }) => id === entry.id));
+  const view = await backend.viewDocument(document);
+  assert.match(view.html, /Ages of the Earth/);
+  assert.doesNotMatch(view.html, /<script|alert\(1\)/);
+  assert.match(view.html, new RegExp(`href="${host}/wiki/Jurassic"[^>]*target="_blank"`));
+  const { reference } = await backend.documentTable(document, 1, "Periods from the library");
+  assert.match(reference, /_v1$/);
+  await assert.rejects(backend.documentTable(document, 9, "Nothing"), /no table 9/);
+  await assert.rejects(backend.viewDocument(ages.asset_id), /no longer here/);
+  await assert.rejects(backend.addDocument("http://169.254.169.254/latest"), /local network/);
+  const added = await backend.addDocument(`${host}/page.html`);
+  assert.equal(added.assets.length, 2);
+  const left = await backend.deleteDocument(entry.id, 1);
+  assert.deepEqual(left.assets.map(({ origin }) => origin.url), [`${host}/page.html`]);
+  assert.ok(existsSync(path.join(directory, "assets", "trash")));
+
+  // The model learns when to use them.
+  const system = chats.at(-1).messages[0].content;
+  assert.match(system, /query_wikidata/);
+  assert.match(system, /search_web/);
+  // /services checks a search with "earth".
+  assert.deepEqual(searches.filter((query) => query !== "earth"), ["geologic time scale", "ages"]);
+});
+
+test("a table of a document is named after its caption or its columns", () => {
+  assert.equal(tableName("Ages", { table: 2, caption: "Periods", header: [] }), "Periods");
+  assert.equal(tableName("Ages", { table: 2, caption: null, header: ["Period", "Start", "0"] }), "Ages — Period, Start");
+  assert.equal(tableName("Ages", { table: 3, caption: null, header: ["0", "1"] }), "Ages — table 3");
+});

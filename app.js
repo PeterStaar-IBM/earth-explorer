@@ -71,10 +71,11 @@ async function boot() {
   const toolsView = document.getElementById("tools-view");
   const sessionsView = document.getElementById("sessions-view");
   const assetsView = document.getElementById("assets-view");
+  const libraryView = document.getElementById("library-view");
   const resultList = document.getElementById("results");
 
   if (![globeContainer, chatForm, chatInput, chats, sessionBar, status, suggestions, modelsView, modelLabel,
-    servicesView, toolsView, sessionsView, assetsView, resultList].every(Boolean)) {
+    servicesView, toolsView, sessionsView, assetsView, libraryView, resultList].every(Boolean)) {
     throw new Error("Required DOM elements are missing.");
   }
 
@@ -392,7 +393,7 @@ async function boot() {
 
   function addSession(options) {
     const session = createConversation({
-      ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onChart: showChartRows,
+      ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
     });
     open.set(session.id, session);
     chats.append(session.element);
@@ -561,6 +562,11 @@ async function boot() {
     isOpen: (id) => open.get(id) === active ? "current" : open.has(id) ? "open" : null,
     onOpen: (session) => openSession(session).catch(showError),
   });
+  function openDocument(reference) {
+    layout.showView("library");
+    libraryPanel.open(reference).catch(showError);
+  }
+
   // Opens a table, with a chart of it above, if there is one.
   function openTable(reference, chart = null) {
     layout.showView("assets");
@@ -598,6 +604,12 @@ async function boot() {
     element: assetsView,
     call,
     onShow: showDataset,
+    onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
+  });
+  const libraryPanel = createLibraryPanel({
+    element: libraryView,
+    call,
+    onOpenTable: (reference) => openTable(reference),
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
   });
   const panel = createModelPanel({
@@ -709,6 +721,10 @@ async function boot() {
     async assets() {
       layout.showView("assets");
       await assetPanel.load();
+    },
+    async library() {
+      layout.showView("library");
+      await libraryPanel.load();
     },
     new: () => newSession(),
     async switch(wanted) {

@@ -94,6 +94,37 @@
           </div>
         </section>
 
+        <section id="library-view" class="view page hidden-view" aria-label="Library">
+          <header class="page-header">
+            <h2>Library</h2>
+            <button id="add-document" type="button">Add web page</button>
+          </header>
+          <p class="model-detail page-intro">Documents, such as web pages that you or a model read. Docling converts them, and they are saved as DocLang archives (DCLX) with the original page. Their tables can become tables of their own.</p>
+          <form id="add-document-form" class="server-form" autocomplete="off" hidden>
+            <h3>Add web page</h3>
+            <label>Address <input name="url" type="url" placeholder="https://en.wikipedia.org/wiki/Geologic_time_scale" maxlength="2000" required /></label>
+            <p class="model-detail">The page is downloaded once and converted with Docling. PDFs are not supported yet.</p>
+            <div class="form-actions">
+              <button type="button" class="secondary" id="cancel-add-document">Cancel</button>
+              <button type="submit">Add</button>
+            </div>
+          </form>
+          <p class="page-message" role="status"></p>
+          <div id="document-list">
+            <div class="card-list"></div>
+            <p class="model-detail page-file"></p>
+          </div>
+          <div id="document-details" hidden>
+            <div class="session-actions">
+              <button id="close-document" type="button" class="text-button">← All documents</button>
+            </div>
+            <h3></h3>
+            <p class="model-detail document-origin"></p>
+            <details class="document-tables"><summary></summary><div class="document-table-list"></div></details>
+            <div class="document-frame" role="document" aria-label="Document" tabindex="0"></div>
+          </div>
+        </section>
+
         <section id="assets-view" class="view page hidden-view" aria-label="Assets">
           <header class="page-header">
             <h2>Assets</h2>
@@ -203,6 +234,7 @@
     <script defer src="./chart-view.js"></script>
     <script defer src="./table-view.js"></script>
     <script defer src="./asset-panel.js"></script>
+    <script defer src="./library-panel.js"></script>
     <script defer src="./session-menu.js"></script>
     <script defer src="./session-restore.js"></script>
     <script defer src="./conversation.js"></script>

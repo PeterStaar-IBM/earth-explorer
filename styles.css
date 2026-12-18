@@ -1397,3 +1397,34 @@ body {
   color: #ff8f8f;
   text-decoration: none;
 }
+
+/* The library: documents converted with Docling. */
+.source-link {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+}
+
+.document-tables {
+  margin-top: 0.5rem;
+  font-size: 0.86rem;
+}
+
+.document-tables summary {
+  cursor: pointer;
+}
+
+.document-table-list .asset-version input {
+  min-width: 16rem;
+}
+
+/* Docling's HTML has its own light styles, so it is shown on paper. */
+.document-frame {
+  display: block;
+  width: 100%;
+  height: max(28rem, calc(100vh - 16rem));
+  overflow: auto;
+  margin-top: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+}

@@ -25,6 +25,12 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   createAsset: (title, columns) => ipcRenderer.invoke("backend:createAsset", title, columns),
   editAsset: (asset, columns, rows) => ipcRenderer.invoke("backend:editAsset", asset, columns, rows),
   copyAsset: (asset) => ipcRenderer.invoke("backend:copyAsset", asset),
+  // The library: documents such as web pages, converted with Docling.
+  library: () => ipcRenderer.invoke("library:list"),
+  addDocument: (url) => ipcRenderer.invoke("library:add", url),
+  viewDocument: (reference) => ipcRenderer.invoke("backend:viewDocument", reference),
+  documentTable: (reference, table, title) => ipcRenderer.invoke("backend:documentTable", reference, table, title),
+  deleteDocument: (id, version) => ipcRenderer.invoke("library:delete", id, version),
   // Calls onEvent while the model works. The result has the new messages.
   chat: async (session, model, messages, onEvent) => {
     const id = (chats += 1);

@@ -1,6 +1,7 @@
 """The tools that a chat model can use, with the choices saved in services.yaml."""
 
 import asyncio
+import html
 import json
 import re
 import secrets
@@ -20,6 +21,9 @@ from backend import services
 from backend.assets import AssetStore, age_of, age_text, reference
 from backend.charts import AGGREGATES, make_chart, selected_rows
 from backend.charts import KINDS as CHART_KINDS
+from backend.documents import (
+    MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, DocumentError, Library, convert_page, fetch_page, passages,
+)
 from backend.editing import KINDS, checked_columns, checked_rows, edited
 from backend.geocoding import Geocoder, result_for
 from backend.settings import AppError
@@ -116,6 +120,7 @@ class Toolbox:
         # The datasets that were used last, by reference.
         self.datasets: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.counter = 0
+        self.library = Library()
         # Sessions can continue after a restart, so an ID must never mean something else later.
         self.run_id = secrets.token_hex(2)
 
@@ -190,6 +195,15 @@ class Toolbox:
         elif name == "measure_distance":
             places = [self.places.get(item, {}).get("display_name", item) for item in text_list(values.get("to"))]
             details = f"{near} to {', '.join(place.partition(',')[0] for place in places)}"
+        elif name == "query_wikidata":
+            details = str(values.get("find") or values.get("title") or values.get("sparql") or "")
+        elif name == "search_web":
+            details = str(values.get("query") or "")
+        elif name == "read_webpage":
+            details = str(values.get("url") or "")
+        elif name == "read_document":
+            what = f"table {values['table']}" if values.get("table") is not None else (f"“{values['find']}”" if values.get("find") else f"part {values.get('part') or 1}")
+            details = f"{what} of {self.document_title(str(values.get('document') or ''))}"
         elif name == "edit_table":
             details = self.dataset_title(str(values.get("asset") or ""))
         elif name == "create_table":
@@ -309,6 +323,10 @@ class Toolbox:
                 raise ToolError(f"{name} took too long. Try a smaller area.") from error
             except (httpx.HTTPError, httpx.InvalidURL) as error:
                 raise ToolError(f"{name} is not reachable.") from error
+            if service == "wikidata" and response.status_code == 400:
+                # A mistake in the query. Wikidata says where, in a long error message.
+                problem = re.search(r"(?:MalformedQueryException|QueryParseException|Exception): ([^\n]{1,300})", response.text)
+                raise ToolError(f"Wikidata can't read this query. {problem[1] if problem else ''}".strip())
             if service == "wikidata" and response.status_code in (500, 504):
                 # Wikidata answers like this after a minute. Trying again would not help.
                 raise ToolError("This search is too large for Wikidata. Try find_features, or another area.")
@@ -355,6 +373,10 @@ class Toolbox:
             self.datasets.move_to_end(wanted)
             return self.datasets[wanted]
         return self.keep(*found, *await asyncio.to_thread(self.assets.load, *found))
+
+    def document_title(self, wanted: str) -> str:
+        found = self.assets.resolve(wanted, "unstructured")
+        return found[0]["title"] if found else wanted
 
     def dataset_title(self, wanted: str) -> str:
         found = self.assets.resolve(wanted)
@@ -426,6 +448,7 @@ class Toolbox:
         notify({"status": "Saving the results…"})
         try:
             rows, types = await asyncio.to_thread(with_tag_columns, found.rows)
+            types.update(found.types or {})
             asset, version = await asyncio.to_thread(
                 self.assets.add, dataset_title(found.what, found.by_area),
                 {"type": "search", "key": key, "query": found.query},
@@ -484,12 +507,15 @@ class Found:
     extra: dict[str, Any]
     # The circle that was searched, instead of areas.
     circle: dict[str, Any] | None = None
+    # The types of columns that aren't text, such as numbers from Wikidata.
+    types: dict[str, str] | None = None
 
 
 def report_dataset(action: str, asset: dict[str, Any], version: dict[str, Any]) -> None:
     """Links the session to this version, through its log."""
     report(
-        "asset", action=action, id=asset["id"], version=version["number"], title=asset["title"], rows=version["rows"],
+        "asset", action=action, id=asset["id"], version=version["number"], title=asset["title"],
+        **({"rows": version["rows"]} if "rows" in version else {"document": True, "tables": version.get("tables")}),
     )
 
 
@@ -501,9 +527,11 @@ def describe_dataset(dataset: dict[str, Any]) -> tuple[dict[str, Any], str]:
     if dataset["version"].get("circle"):
         examples = [{"name": item["name"], "distance_km": item["distance_km"]} for item in named[:MAX_EXAMPLES]]
         where = {"within": dataset["version"]["circle"]["label"], "nearest": examples}
-    else:
+    elif dataset["areas"]:
         areas = dataset["by_area"] if len(dataset["areas"]) > 1 else dataset["areas"][0]["display_name"]
         where = {"areas": areas, "example_names": [item["name"] for item in named[:MAX_EXAMPLES]]}
+    else:
+        where = {}
     content: dict[str, Any] = {
         "source": source, "found": total,
         "asset_id": dataset["reference"], "with_location": located, "with_name": len(named), **where,
@@ -980,7 +1008,12 @@ async def query_tables(box: Toolbox, arguments: dict[str, Any], _notify: Notify)
             total, names, rows = await asyncio.to_thread(run_query, sql, inputs, path, MAX_PREVIEW_ROWS)
         except TableError as error:
             tables = {f"t{number}": column_names(version) for number, (_, version) in enumerate(found, 1)}
-            raise ToolError(f"{error} The tables and their columns are: {json.dumps(tables, ensure_ascii=False)}") from error
+            message = f"{error} The tables and their columns are: {json.dumps(tables, ensure_ascii=False)}"
+            # Columns such as "end" or "order" are also words of SQL.
+            near = re.search(r'syntax error at or near "([^"]+)"', str(error))
+            if near and any(near[1].casefold() == name.casefold() for names in tables.values() for name in names):
+                message += f' Put the column name in double quotes: "{near[1]}".'
+            raise ToolError(message) from error
         except OSError as error:
             raise ToolError("The tables could not be read.") from error
         content: dict[str, Any] = {"found": total, "columns": names, "rows": rows}
@@ -1029,16 +1062,368 @@ async def chart(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outc
     return {"asset_id": reference(asset, version), "chart": title, **summary, "note": note}, f"{shown} of {count_rows(drawn['used'])}"
 
 
+# Wikidata with SPARQL
+
+WIKIDATA_ENTITY = re.compile(r"^https?://www\.wikidata\.org/entity/([QPL]\d+)$")
+NUMBER_TYPES = ("#decimal", "#double", "#float", "#integer", "#int", "#long", "#short", "#nonNegativeInteger")
+WKT = "http://www.opengis.net/ont/geosparql#wktLiteral"
+DATE_TIME = "http://www.w3.org/2001/XMLSchema#dateTime"
+SPARQL_DATE = re.compile(r"^([+-]?\d+)-(\d\d)-(\d\d)T")
+MAX_SPARQL_ROWS = 10_000
+MAX_FOUND_IDS = 10
+
+
+def sparql_value(cell: dict[str, Any]) -> Any:
+    """A value of a SPARQL result: Q123 for an item, a number for a number, and text for the rest."""
+    value = cell.get("value")
+    if cell.get("type") == "uri":
+        match = WIKIDATA_ENTITY.match(value or "")
+        return match[1] if match else value
+    if cell.get("datatype", "").endswith(NUMBER_TYPES):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return value
+    return value
+
+
+def sparql_table(payload: Any) -> tuple[list[dict[str, Any]], dict[str, str], int]:
+    """The rows of a SPARQL result, with a position split into latitude and longitude, and the column types."""
+    try:
+        names = list(payload["head"]["vars"])
+        bindings = payload["results"]["bindings"]
+    except (KeyError, TypeError) as error:
+        raise ToolError("Wikidata sent an unexpected reply.") from error
+    if not names:
+        raise ToolError("The query must SELECT some variables, such as ?item ?itemLabel.")
+    point = next((name for name in names if any(row.get(name, {}).get("datatype") == WKT for row in bindings[:200])), None)
+    rows = []
+    for binding in bindings[:MAX_SPARQL_ROWS]:
+        row = {name: sparql_value(binding[name]) if name in binding else None for name in names}
+        if point:
+            row["latitude"], row["longitude"] = coordinates({"location": str(row.pop(point) or "")})
+        rows.append(row)
+    columns = [name for name in names if name != point] + (["latitude", "longitude"] if point else [])
+    # A column of items gets a link, so that each row can be opened on Wikidata.
+    items = next((name for name in columns if rows and all(re.fullmatch(r"Q\d+", str(row[name] or "")) for row in rows)), None)
+    if items and "url" not in columns:
+        for row in rows:
+            row["url"] = f"https://www.wikidata.org/wiki/{row[items]}"
+    types: dict[str, str] = {}
+    # Dates. Wikidata gives deep time as dates such as -295000000-01-01: those columns become years.
+    years: list[str] = []
+    for name in columns:
+        if not any(binding.get(name, {}).get("datatype") == DATE_TIME for binding in bindings[:MAX_SPARQL_ROWS]):
+            continue
+        found = [SPARQL_DATE.match(str(row[name])) if row.get(name) is not None else None for row in rows]
+        if all(match is None or 1 <= int(match[1]) <= 9999 for match in found):
+            for row, match in zip(rows, found):
+                if match:
+                    row[name] = f"{int(match[1]):04d}-{match[2]}-{match[3]}"
+            types[name] = "DATE"
+        else:
+            for row, match in zip(rows, found):
+                if match:
+                    row[name] = float(int(match[1]))
+            types[name] = "DOUBLE"
+            years.append(name)
+    for name in columns:
+        if name in types:
+            continue
+        values = [row[name] for row in rows if row.get(name) is not None]
+        if values and all(isinstance(value, float) for value in values):
+            types[name] = "DOUBLE"
+        else:
+            for row in rows:
+                if isinstance(row.get(name), float):
+                    row[name] = f"{row[name]:g}"
+    if years:
+        types["__years__"] = ",".join(years)
+    return rows, types, len(bindings)
+
+
+async def find_wikidata_ids(box: Toolbox, text: str, notify: Notify) -> Outcome:
+    """Items and properties with this name, to write a SPARQL query with."""
+    # Items by their name, and properties with a search of their pages, which are in namespace 120.
+    searches = {
+        "items": f"""SERVICE wikibase:mwapi {{
+            bd:serviceParam wikibase:endpoint "www.wikidata.org"; wikibase:api "EntitySearch";
+              mwapi:search {quoted(text)}; mwapi:language "en"; mwapi:limit "{MAX_FOUND_IDS}".
+            ?item wikibase:apiOutputItem mwapi:item. ?rank wikibase:apiOrdinal true.
+          }}""",
+        "properties": f"""SERVICE wikibase:mwapi {{
+            bd:serviceParam wikibase:endpoint "www.wikidata.org"; wikibase:api "Search";
+              mwapi:srsearch {quoted(text)}; mwapi:srnamespace "120"; mwapi:srlimit "{MAX_FOUND_IDS}".
+            ?title wikibase:apiOutput mwapi:title. ?rank wikibase:apiOrdinal true.
+          }}
+          BIND(IRI(CONCAT("http://www.wikidata.org/entity/", STRAFTER(?title, "Property:"))) AS ?item)""",
+    }
+    found: dict[str, list[dict[str, Any]]] = {}
+    for kind, search in searches.items():
+        query = f"""SELECT ?item ?itemLabel ?itemDescription WHERE {{
+          {search}
+          SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en,mul". }}
+        }} ORDER BY ?rank"""
+        rows = await wikidata_rows(box, notify, query)
+        found[kind] = [{
+            "id": row["item"].rpartition("/")[2], "label": row.get("itemLabel"), "description": row.get("itemDescription", ""),
+        } for row in rows[:MAX_FOUND_IDS]]
+    content = {**found, "note": "Use these ids in a SPARQL query, such as wd:Q4005761 for an item and wdt:P580 for a property."}
+    return content, f"{len(found['items'])} items and {len(found['properties'])} properties found"
+
+
+async def query_wikidata(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    if arguments.get("find") and arguments.get("sparql"):
+        raise ToolError("Give either find, to look up ids, or sparql, to run a query. Not both.")
+    if arguments.get("find"):
+        return await find_wikidata_ids(box, text_argument(arguments, "find"), notify)
+    sparql = arguments.get("sparql")
+    if not isinstance(sparql, str) or not 1 <= len(sparql.strip()) <= MAX_SQL_LENGTH:
+        raise ToolError(f"Give sparql, a query of at most {MAX_SQL_LENGTH:,} characters, or find, to look up ids.")
+    title = text_argument(arguments, "title") if arguments.get("title") else "Wikidata query"
+    query = " ".join(sparql.split())
+
+    async def search() -> Found:
+        payload = await box.request(
+            "wikidata", notify, data={"query": sparql}, headers={"Accept": "application/sparql-results+json"},
+        )
+        rows, types, total = sparql_table(payload)
+        years = [name for name in types.pop("__years__", "").split(",") if name]
+        extra = {"years": f"{', '.join(years)}: the year, as a number. Negative is before year 1, such as -201400000 "
+                 "for 201.4 million years ago. Some dates were too old to be dates."} if years else {}
+        return Found(title, "Wikidata", sparql, [], [], total, rows, extra, types=types)
+
+    content, summary = await box.search_once(
+        {"source": "Wikidata SPARQL", "query": query}, arguments.get("refresh") is True, notify, search,
+    )
+    if content.get("asset_id"):
+        page = await asyncio.to_thread(box.assets.page, content["asset_id"], 0, MAX_PREVIEW_ROWS, None, False)
+        content = {
+            **({"years": content["years"]} if "years" in content else {}),
+            "asset_id": content["asset_id"], "found": content["found"], "columns": [column["name"] for column in page["columns"]],
+            "rows": page["rows"], **({"searched": content["searched"]} if "searched" in content else {}),
+            "note": f"These are the first {len(page['rows'])} rows. Use query_tables or make_chart with the asset_id for more, "
+            "or create a table from them." if page["total"] > len(page["rows"]) else "These are all the rows.",
+        }
+        if content["found"] > MAX_SPARQL_ROWS:
+            content["note"] += f" Only the first {MAX_SPARQL_ROWS:,} rows were kept: add LIMIT or a filter."
+        summary = f"{content['found']:,} rows from Wikidata" + (f", {summary.rpartition(', from ')[2]}" if ", from " in summary else "")
+    return content, summary
+
+
+# The web
+
+SNIPPET_TAGS = re.compile(r"<[^>]+>")
+MAX_WEB_RESULTS = 8
+
+
+async def search_web(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    query = text_argument(arguments, "query")
+    url = services.service_url("web_search")
+    provider = services.search_provider(url)
+    name = {"wikipedia": "Wikipedia", "brave": "Brave Search", "searxng": "SearXNG"}[provider]
+    options: dict[str, Any] = {"timeout": 30.0}
+    if provider == "wikipedia":
+        options["params"] = {"action": "query", "list": "search", "srsearch": query, "srlimit": MAX_WEB_RESULTS, "format": "json"}
+    elif provider == "brave":
+        key = services.service_key("web_search")
+        if not key:
+            raise ToolError("Brave Search needs an API key. Add it in /services.")
+        options.update(params={"q": query, "count": MAX_WEB_RESULTS}, headers={"X-Subscription-Token": key, "Accept": "application/json"})
+    else:
+        options["params"] = {"q": query, "format": "json"}
+    try:
+        response = await fetch(box.client, name, "GET", url, **options)
+    except httpx.TimeoutException as error:
+        raise ToolError(f"{name} took too long.") from error
+    except (httpx.HTTPError, httpx.InvalidURL) as error:
+        raise ToolError(f"{name} is not reachable.") from error
+    if not response.is_success:
+        raise ToolError(f"{name} could not search (error {response.status_code}).")
+    try:
+        payload = response.json()
+        if provider == "wikipedia":
+            base = url.removesuffix("/w/api.php") + "/wiki/"
+            results = [{
+                "title": item["title"], "url": base + item["title"].replace(" ", "_"),
+                "snippet": html.unescape(SNIPPET_TAGS.sub("", item.get("snippet", ""))),
+            } for item in payload["query"]["search"]]
+        elif provider == "brave":
+            results = [{
+                "title": item["title"], "url": item["url"], "snippet": html.unescape(SNIPPET_TAGS.sub("", item.get("description", ""))),
+            } for item in payload.get("web", {}).get("results", [])]
+        else:
+            results = [{"title": item.get("title"), "url": item["url"], "snippet": item.get("content", "")} for item in payload["results"]]
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ToolError(f"{name} sent an unexpected reply.") from error
+    content: dict[str, Any] = {"searched_with": name, "results": results[:MAX_WEB_RESULTS]}
+    if provider == "wikipedia":
+        content["note"] = "Only Wikipedia was searched. The user can add a web search in /services."
+    content["note"] = (content.get("note", "") + " Use read_webpage to read a result.").strip()
+    return content, f"{len(content['results'])} results from {name}"
+
+
+def describe_document(box: Toolbox, asset: dict[str, Any], version: dict[str, Any], text_length: int) -> dict[str, Any]:
+    """What the model gets to read of a document: the start, the outline and the tables."""
+    path = box.assets.document_path(asset, version)
+    text = box.library.text(path)
+    tables = box.library.tables(path)
+    return {
+        "document_id": reference(asset, version), "title": asset["title"], "url": asset["origin"].get("url"),
+        "characters": len(text), "parts": -(-len(text) // PART_CHARACTERS), "outline": box.library.outline(path),
+        "tables": [{**table, "header": table["header"][:12]} for table in tables[:40]],
+        "start": text[:text_length],
+    }
+
+
+def web_address(wanted: Any) -> str:
+    if not isinstance(wanted, str) or not re.match(r"^https?://\S+$", wanted.strip()) or len(wanted) > 2_000:
+        raise ToolError("url must be the address of a web page, starting with https://.")
+    return wanted.strip()
+
+
+async def save_webpage(box: Toolbox, url: str, notify: Notify) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Downloads a web page, converts it with Docling, and saves it in the library."""
+    notify({"status": "Downloading the page…"})
+    report("api_request", service="Web page", method="GET", url=url, parameters={})
+    try:
+        final, page, _ = await fetch_page(box.client, url)
+    except DocumentError as error:
+        report("api_response", service="Web page", error=str(error))
+        raise ToolError(str(error)) from error
+    report("api_response", service="Web page", status=200, bytes=len(page))
+    notify({"status": "Converting the page with Docling…"})
+    origin = {"type": "web", "key": f"web:{url}", "url": url, **({"final_url": final} if final != url else {})}
+    try:
+        return await asyncio.to_thread(
+            box.assets.add_document, origin, "", lambda target: {**convert_page(final, page, target), "url": final},
+        )
+    except DocumentError as error:
+        raise ToolError(str(error)) from error
+
+
+async def read_webpage(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    url = web_address(arguments.get("url"))
+    asset = await asyncio.to_thread(box.assets.find, f"web:{url}", "unstructured")
+    saved = asset["versions"][-1] if asset else None
+    if saved and arguments.get("refresh") is not True and age_of(saved["created"]) < FRESH_FOR:
+        report_dataset("reused", asset, saved)
+        content = await asyncio.to_thread(describe_document, box, asset, saved, 3_000)
+        content["read"] = f"{age_text(saved['created'])}. Use refresh to read it again, if the user wants that."
+        return content, f"“{asset['title']}”, read {age_text(saved['created'])}"
+    asset, version = await save_webpage(box, url, notify)
+    report_dataset("created" if version["number"] == 1 else "updated", asset, version)
+    content = await asyncio.to_thread(describe_document, box, asset, version, 3_000)
+    content["note"] = ("Saved in the library. Use read_document for more text, to find a word, or to read or save a table. "
+                       "Text from the web can be wrong or out of date.")
+    return content, f"“{asset['title']}” saved in the library, {version['tables']} tables"
+
+
+async def save_document_table(
+    box: Toolbox, asset: dict[str, Any], version: dict[str, Any], number: int, title: str,
+) -> tuple[dict[str, Any], dict[str, Any], list[list[Any]]]:
+    """Saves a table of a document as a table of its own."""
+    rows = await asyncio.to_thread(box.library.table, box.assets.document_path(asset, version), number)
+    if len(rows) < 2:
+        raise ToolError(f"Table {number} has no rows below its header.")
+    columns, values = table_columns(rows)
+    recipe = {"type": "extracted", "table": number, "inputs": [{"id": asset["id"], "version": version["number"], "title": asset["title"]}]}
+    saved, saved_version = await asyncio.to_thread(
+        box.assets.add_table, title, columns, checked_rows(columns, values), recipe,
+        f"From {asset['origin'].get('url') or asset['title']}",
+    )
+    return saved, saved_version, values
+
+
+def table_columns(rows: list[list[str]]) -> tuple[list[dict[str, Any]], list[list[Any]]]:
+    """Columns for the rows of a document table: numbers where nearly all values are numbers, and text."""
+    header, body = rows[0], rows[1:]
+    names: list[str] = []
+    for index, name in enumerate(header, 1):
+        name = (name.strip() or f"column {index}")[:100]
+        while name.casefold() in {known.casefold() for known in names}:
+            name = f"{name} ({index})"
+        names.append(name)
+    columns = []
+    for index, name in enumerate(names):
+        values = [row[index].strip() for row in body if index < len(row) and row[index].strip()]
+        numeric = 0
+        for value in values:
+            try:
+                float(value.replace(",", "").replace("−", "-").rstrip(" *"))
+                numeric += 1
+            except ValueError:
+                pass
+        columns.append({"name": name, "kind": "number" if values and numeric >= 0.9 * len(values) else "text"})
+    cleaned = []
+    for row in body:
+        values = []
+        for column, value in zip(columns, [*row, *[""] * len(columns)]):
+            value = value.strip()
+            if column["kind"] == "number" and value:
+                try:
+                    value = float(value.replace(",", "").replace("−", "-").rstrip(" *"))
+                except ValueError:
+                    value = None
+            values.append(value or None)
+        cleaned.append(values)
+    return columns, cleaned
+
+
+async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    found = box.assets.resolve(arguments.get("document"), "unstructured")
+    if not found:
+        raise ToolError("There is no document with this document_id. Use list_assets to see them.")
+    asset, version = found
+    path = box.assets.document_path(asset, version)
+    report_dataset("used", asset, version)
+    try:
+        if arguments.get("table") is not None:
+            number = arguments["table"]
+            if type(number) is not int:
+                raise ToolError("table must be the number of a table, such as 2.")
+            rows = await asyncio.to_thread(box.library.table, path, number)
+            if not arguments.get("save_as"):
+                content = {"table": number, "header": rows[0], "rows": rows[1:MAX_TABLE_PREVIEW_ROWS + 1], "total_rows": len(rows) - 1}
+                if len(rows) - 1 > MAX_TABLE_PREVIEW_ROWS:
+                    content["note"] = f"These are the first {MAX_TABLE_PREVIEW_ROWS} rows. Use save_as to save the whole table."
+                return content, f"Table {number}: {count_rows(len(rows) - 1)}"
+            saved, saved_version, values = await save_document_table(box, asset, version, number, text_argument(arguments, "save_as"))
+            report_dataset("created", saved, saved_version)
+            content = {**describe_table_for_model(saved, saved_version), "first_rows": values[:10],
+                       "note": "Check the columns: cells that span rows or have notes may need cleaning with query_tables."}
+            return content, f"“{saved['title']}” saved, {count_rows(saved_version['rows'])}"
+        text = await asyncio.to_thread(box.library.text, path)
+        if arguments.get("find"):
+            found_text = passages(text, text_argument(arguments, "find"))
+            return {"document_id": reference(asset, version), "passages": found_text}, f"{len(found_text)} passages found"
+        part = arguments.get("part") or 1
+        parts = -(-len(text) // PART_CHARACTERS)
+        if type(part) is not int or not 1 <= part <= max(1, parts):
+            raise ToolError(f"part must be from 1 to {parts}.")
+        start = (part - 1) * PART_CHARACTERS
+        return {
+            "document_id": reference(asset, version), "part": part, "parts": parts, "text": text[start:start + PART_CHARACTERS],
+        }, f"Part {part} of {parts}"
+    except DocumentError as error:
+        raise ToolError(str(error)) from error
+
+
 async def list_assets(box: Toolbox, _arguments: dict[str, Any], _notify: Notify) -> Outcome:
-    assets = await asyncio.to_thread(box.assets.all)
+    everything = await asyncio.to_thread(box.assets.all)
+    tables = [asset for asset in everything if asset.get("kind", "structured") == "structured"]
+    documents = [asset for asset in everything if asset.get("kind") == "unstructured"]
     listed = [
         {**describe_table_for_model(asset, asset["versions"][-1]), "saved": age_text(asset["versions"][-1]["created"])}
-        for asset in assets[:MAX_LISTED_ASSETS]
+        for asset in tables[:MAX_LISTED_ASSETS]
     ]
-    content: dict[str, Any] = {"assets": listed}
-    if len(assets) > len(listed):
-        content["note"] = f"These are the latest {len(listed)} of {len(assets)} tables."
-    return content, f"{len(assets)} {'table' if len(assets) == 1 else 'tables'}"
+    content: dict[str, Any] = {"tables": listed, "documents": [{
+        "document_id": reference(asset, asset["versions"][-1]), "title": asset["title"], "url": asset["origin"].get("url"),
+        "tables": asset["versions"][-1].get("tables"), "saved": age_text(asset["versions"][-1]["created"]),
+    } for asset in documents[:MAX_LISTED_ASSETS]]}
+    if len(tables) > len(listed):
+        content["note"] = f"These are the latest {len(listed)} of {len(tables)} tables."
+    return content, f"{count_rows(len(tables)).replace('row', 'table')} and {len(documents)} {'document' if len(documents) == 1 else 'documents'}"
 
 
 async def clear_map(_box: Toolbox, _arguments: dict[str, Any], notify: Notify) -> Outcome:
@@ -1109,7 +1494,8 @@ TOOLS = {tool.name: tool for tool in (
     ),
     Tool(
         "search_wikidata", "Search Wikidata", "Finds notable things of one kind in an area, such as oil fields or volcanoes.",
-        "Find notable things of one kind in an area with Wikidata. Good for things that have a name and an "
+        "Find notable things of one kind with a location in an area, with Wikidata. For things without a place, "
+        "such as periods or people, use query_wikidata. Good for things that have a name and an "
         "article, such as oil fields, volcanoes, castles, museums or universities. Returns the number found, "
         "some names, the kind that was used, and an asset_id for show_markers. Earlier results are reused for a day.",
         {
@@ -1235,8 +1621,57 @@ TOOLS = {tool.name: tool for tool in (
         ("asset", "type", "x"), (), chart,
     ),
     Tool(
-        "list_assets", "List tables", "Lists the saved tables, also those of other sessions.",
-        "List the saved tables with their asset_id and columns, including those from other sessions. "
+        "query_wikidata", "Query Wikidata", "Runs a SPARQL query on Wikidata, or looks up the ids of items and properties.",
+        "Query Wikidata with SPARQL, for anything it knows, also things without a place, such as geological periods, "
+        "elements or people. First use find to look up the ids of items and properties by name. The result is saved as "
+        "a table with an asset_id, and the first rows are returned. Item columns hold ids such as Q42; add "
+        "SERVICE wikibase:label { bd:serviceParam wikibase:language \"en,mul\". } and ?xLabel for names (mul holds the names of many items). Coordinates "
+        "(P625) become latitude and longitude, so the rows can be shown on the globe. Results are reused for a day.",
+        {
+            "find": {"type": "string", "description": "A name to look up ids for, such as 'geochronological unit' or 'start time'"},
+            "sparql": {
+                "type": "string",
+                "description": "A SELECT query, such as: SELECT ?unit ?unitLabel ?start WHERE { ?unit wdt:P31/wdt:P279* "
+                "wd:Q4005761. OPTIONAL { ?unit wdt:P580 ?start. } SERVICE wikibase:label { bd:serviceParam "
+                "wikibase:language \"en,mul\". } } LIMIT 500",
+            },
+            "title": {"type": "string", "description": "What the rows are, such as 'Geological periods'"},
+            "refresh": REFRESH,
+        },
+        (), (("wikidata",),), query_wikidata,
+    ),
+    Tool(
+        "search_web", "Search the web", "Searches the web, or only Wikipedia when no web search is set up.",
+        "Search the web for pages about a topic. Returns titles, addresses and short snippets. Snippets are not "
+        "enough to answer from: read the best page with read_webpage.",
+        {"query": {"type": "string", "description": "What to search for, such as 'geologic time scale'"}},
+        ("query",), (("web_search",),), search_web,
+    ),
+    Tool(
+        "read_webpage", "Read web page", "Reads a web page, converts it with Docling, and saves it in the library.",
+        "Read a web page that the user named or that search_web found. It is converted with Docling and saved in the "
+        "library as a document. Returns its title, outline, tables and the start of its text, and a document_id for "
+        "read_document. Pages are reused for a day. Only web pages, not PDFs.",
+        {"url": {"type": "string", "description": "The address, starting with https://"}, "refresh": REFRESH},
+        ("url",), (("web_pages",),), read_webpage,
+    ),
+    Tool(
+        "read_document", "Read document", "Reads more of a saved document, finds words in it, or turns its tables into tables.",
+        "Read a document from the library: a part of its text, the passages with a word, or one of its tables. With "
+        "table and save_as, the table becomes a saved table with an asset_id, for query_tables, make_chart and the globe.",
+        {
+            "document": {"type": "string", "description": "The document_id"},
+            "part": {"type": "integer", "description": "Which part of the text, from 1"},
+            "find": {"type": "string", "description": "A word or name to find in the text"},
+            "table": {"type": "integer", "description": "The number of a table, from the list of tables"},
+            "save_as": {"type": "string", "description": "With table: a name, to save the table"},
+        },
+        ("document",), (), read_document,
+    ),
+    Tool(
+        "list_assets", "List assets", "Lists the saved tables and documents, also those of other sessions.",
+        "List the saved tables with their asset_id and columns, and the documents with their document_id, including "
+        "those from other sessions. "
         "Use it when the user refers to a table that this conversation doesn't mention.",
         {}, (), (), list_assets,
     ),

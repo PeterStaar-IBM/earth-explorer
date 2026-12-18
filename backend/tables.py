@@ -109,7 +109,7 @@ def describe_table(path: Path) -> tuple[int, list[dict[str, Any]]]:
         counts = ", ".join(f"count({quoted_name(row[0])})" for row in found)
         total, *filled = database.execute(f"SELECT count(*), {counts} FROM read_parquet(?)", [str(path)]).fetchone()
     return total, [
-        {"name": name, "type": kind, "role": ROLES.get(name.casefold()), "filled": count}
+        {"name": name, "type": kind, "role": ROLES.get(name.casefold()) or ("label" if name.endswith("Label") else None), "filled": count}
         for (name, kind, *_), count in zip(found, filled)
     ]
 

@@ -9,11 +9,12 @@ dependencies = [
   "httpx==0.29.0",
   "ruamel-yaml==0.19.1",
   "duckdb==2.0.1",
+  "docling-slim[convert-core,format-html]==2.159.1",
 ]
 
 [dependency-groups]
 documents = [
-  "docling==2.73.1",
+  "docling==2.159.1",
   "docling-core",
   "gliner2==1.2.4",
   "accelerate",

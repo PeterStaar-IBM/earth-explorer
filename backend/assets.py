@@ -25,6 +25,8 @@ from backend.settings import ROOT, AppError
 from backend.tables import describe_table, read_items, read_rows
 
 MAX_PAGE_ROWS = 500
+STRUCTURED = "structured"
+UNSTRUCTURED = "unstructured"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # The start of the UUID is enough, and is easier to repeat for a model.
 REFERENCE = re.compile(r"([0-9a-f]{8})_v([1-9]\d{0,5})")
@@ -101,9 +103,11 @@ class AssetStore:
         found = [asset for name in names if (asset := self.read(name))]
         return sorted(found, key=lambda asset: asset["versions"][-1]["created"], reverse=True)
 
-    def find(self, key: str) -> dict[str, Any] | None:
-        """The asset with the results of a search."""
-        return next((asset for asset in self.all() if asset["origin"].get("key") == key), None)
+    def find(self, key: str, kind: str = STRUCTURED) -> dict[str, Any] | None:
+        """The asset with the results of a search, or the document of a web page."""
+        return next((
+            asset for asset in self.all() if asset["origin"].get("key") == key and asset.get("kind", STRUCTURED) == kind
+        ), None)
 
     def add(
         self, title: str, origin: dict[str, Any], license_text: str, write: Callable[[Path], Any], *,
@@ -149,11 +153,13 @@ class AssetStore:
             temporary.rename(self.directory / identifier)
             return asset, version
 
-    def resolve(self, wanted: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        """The asset and version that a reference such as 3f0c1a2b_v1 means."""
-        match = REFERENCE.fullmatch(wanted)
+    def resolve(self, wanted: str, kind: str = STRUCTURED) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """The asset and version that a reference such as 3f0c1a2b_v1 means: a table, or else a document."""
+        match = REFERENCE.fullmatch(wanted) if isinstance(wanted, str) else None
         for folder in self.directory.glob(f"{match[1]}-*") if match else ():
             asset = self.read(folder.name)
+            if asset and asset.get("kind", STRUCTURED) != kind:
+                continue
             for version in asset["versions"] if asset else ():
                 if version["number"] == int(match[2]):
                     return asset, version
@@ -281,9 +287,50 @@ class AssetStore:
         new_asset, new_version = self.add_table(f"{asset['title']} (copy)", columns, rows, recipe, asset["license"])
         return {"reference": reference(new_asset, new_version)}
 
-    def overview(self) -> dict[str, Any]:
+    # Documents
+
+    def document_path(self, asset: dict[str, Any], version: dict[str, Any]) -> Path:
+        return self.directory / asset["id"] / f"v{version['number']}" / "document.dclx"
+
+    def add_document(
+        self, origin: dict[str, Any], license_text: str, convert: Callable[[Path], dict[str, Any]],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Saves a document, as a new version if the same source was saved before.
+
+        convert writes the DCLX file, and returns its title and what else the version remembers.
+        """
+        with self.lock, self.new_folder() as temporary:
+            asset = self.find(origin["key"], UNSTRUCTURED)
+            number = asset["last_version"] + 1 if asset else 1
+            folder = temporary / f"v{number}"
+            folder.mkdir()
+            details = convert(folder / "document.dclx")
+            version = {
+                "number": number, "created": timestamp(),
+                "bytes": sum(path.stat().st_size for path in folder.iterdir()), **details,
+            }
+            if asset:
+                target = self.directory / asset["id"] / folder.name
+                if target.exists():
+                    target.rename(self.trash_folder(f"{asset['id']}_{folder.name}"))
+                folder.rename(target)
+                asset.update(last_version=number, title=details["title"], versions=[*asset["versions"], version])
+                self.save(asset, self.directory / asset["id"])
+                return asset, version
+            identifier = str(uuid4())
+            while any(self.directory.glob(f"{identifier[:8]}*")):
+                identifier = str(uuid4())
+            asset = {
+                "id": identifier, "kind": UNSTRUCTURED, "title": details["title"], "created": version["created"],
+                "origin": origin, "license": license_text, "last_version": number, "versions": [version],
+            }
+            self.save(asset, temporary)
+            temporary.rename(self.directory / identifier)
+            return asset, version
+
+    def overview(self, kind: str = STRUCTURED) -> dict[str, Any]:
         assets = [
             {**asset, "versions": [{**version, "reference": reference(asset, version)} for version in asset["versions"]]}
-            for asset in self.all()
+            for asset in self.all() if asset.get("kind", STRUCTURED) == kind
         ]
         return {"directory": str(self.directory), "assets": assets}

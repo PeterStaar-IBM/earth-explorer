@@ -79,7 +79,7 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim(), findSession(id, page).recorder.trace);
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset"]) {
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentTable"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }
   handle("backend:chat", async ([chatId, id, model, messages], page) => {
@@ -156,6 +156,12 @@ function registerHandlers(backend) {
   }
   handle("assets:list", async () => withSessions(await backend.assets()));
   handle("assets:delete", async ([id, version]) => withSessions(await backend.deleteAsset(id, version)));
+  handle("library:list", async () => withSessions(await backend.library()));
+  handle("library:add", async ([url]) => {
+    const { reference, ...library } = await backend.addDocument(url);
+    return { reference, ...(await withSessions(library)) };
+  });
+  handle("library:delete", async ([id, version]) => withSessions(await backend.deleteDocument(id, version)));
   handle("session:data", ([file, name]) => readSessionData(sessionsDirectory, file, name));
   handle("session:show", ([file, name]) => showSessionData(sessionsDirectory, file, name));
   handle("session:read", ([file]) => readSession(sessionsDirectory, file));
@@ -203,6 +209,12 @@ function createWindow(backend) {
   win.webContents.on("will-navigate", (event, url) => {
     event.preventDefault();
     openLink(url);
+  });
+  // The app has no frames of its own, so none may navigate.
+  win.webContents.on("will-frame-navigate", (event) => {
+    if (!event.isMainFrame) {
+      event.preventDefault();
+    }
   });
   // Links in tables open in a new window, which becomes the default browser. They can be any web page,
   // such as the listing of a property, because they only open when they are clicked.
