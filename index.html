@@ -95,8 +95,20 @@
         </section>
 
         <section id="assets-view" class="view page hidden-view" aria-label="Assets">
-          <header class="page-header"><h2>Assets</h2></header>
+          <header class="page-header">
+            <h2>Assets</h2>
+            <button id="new-table" type="button">New table</button>
+          </header>
           <p class="model-detail page-intro">Datasets that are stored once and can be used in every session. The same search uses its saved results again for a day.</p>
+          <form id="new-table-form" class="server-form" autocomplete="off" hidden>
+            <h3>New table</h3>
+            <label>Name <input name="title" type="text" placeholder="Properties" maxlength="200" required /></label>
+            <p class="model-detail">Add the columns after creating it, or ask in the chat, such as: “create a table of properties with name, date, price and a coordinate”.</p>
+            <div class="form-actions">
+              <button type="button" class="secondary" id="cancel-new-table">Cancel</button>
+              <button type="submit">Create</button>
+            </div>
+          </form>
           <p class="page-message" role="status"></p>
           <div id="asset-list">
             <div class="card-list"></div>
@@ -111,6 +123,7 @@
             <p class="model-detail table-origin"></p>
             <details class="table-sql"><summary>How it was made</summary><pre class="session-json"></pre></details>
             <div class="asset-chart" hidden></div>
+            <div class="table-tools"></div>
             <div class="table-scroller" tabindex="0" role="region" aria-label="Table"><table></table></div>
             <div class="table-pages">
               <span class="model-detail table-position" role="status"></span>

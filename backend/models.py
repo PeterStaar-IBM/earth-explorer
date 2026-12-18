@@ -4,6 +4,7 @@ Servers come from models.yaml, plus Ollama and LM Studio when they run on this c
 """
 
 import asyncio
+from datetime import date
 import json
 import os
 import re
@@ -69,6 +70,11 @@ SYSTEM_PROMPT = (
     "result is a complete list.\n"
     "- If a tool fails or finds nothing, say so, and say what you could try instead."
 )
+
+
+def system_prompt() -> str:
+    """The prompt with today's date, so that "listed today" or "last month" can be written down."""
+    return f"{SYSTEM_PROMPT}\nToday is {date.today().strftime('%A, %Y-%m-%d')}."
 
 
 class ModelError(AppError):
@@ -717,14 +723,14 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> Asy
     Only for Ollama. Other servers manage their memory themselves, and may charge for each request.
     """
     server, model, level, tools, minutes = find_model(name, toolbox)
-    yield {"trace": trace_entry("system", prompt=SYSTEM_PROMPT, tools=tools)}
+    yield {"trace": trace_entry("system", prompt=system_prompt(), tools=tools)}
     if runs_in_ollama(server, model):
         asked = questions_asked
         yield {"trace": await load_model(client, server, model, minutes)}
         for message in WARM_UP_MESSAGES:
             if questions_asked != asked:
                 break  # The question warms up the model too, and should not have to wait.
-            messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": message}]
+            messages = [{"role": "system", "content": system_prompt()}, {"role": "user", "content": message}]
             body = {**request_body(model, level, messages, tools), "stream": False, "max_tokens": 1}
             started = monotonic()
             with connection_errors():
@@ -757,7 +763,7 @@ async def chat(
             {"role": message["role"], "content": message["content"]} for message in conversation
             if message["role"] != "tool" and (message["content"] or not message.get("tool_calls"))
         ]
-    history: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}, *conversation]
+    history: list[dict[str, Any]] = [{"role": "system", "content": system_prompt()}, *conversation]
     start = len(history)
 
     if runs_in_ollama(server, model) and not await is_loaded(client, server, model):

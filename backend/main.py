@@ -162,6 +162,21 @@ def asset_rows(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     )}
 
 
+@app.post("/api/assets/create")
+def create_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.create_table(payload.get("title"), payload.get("columns"))}
+
+
+@app.post("/api/assets/edit")
+def edit_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.save_edit(payload.get("asset"), payload.get("columns"), payload.get("rows"))}
+
+
+@app.post("/api/assets/copy")
+def copy_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.copy(payload.get("asset"))}
+
+
 @app.post("/api/assets/delete")
 def delete_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))

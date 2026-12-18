@@ -282,6 +282,52 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.equal((await rows({ sort: 'x" DESC; DROP' })).rows.length, 3);
   await assert.rejects(rows({ limit: 100_000 }), /does not exist/);
 
+  // Tables that people make: choices, coordinates and links, changed in the chat or the app.
+  const propertyColumns = [
+    { name: "name", type: "text" }, { name: "coordinate", type: "coordinate" }, { name: "price", type: "number" },
+    { name: "type", type: "choice", options: ["apartment", "house", "ground"] }, { name: "url", type: "url" },
+  ];
+  const propertySteps = await ask([{ calls: [
+    ["create_table", { title: "Properties", columns: propertyColumns, rows: [["Casa Rossa", "46.54, 10.13", "1'250'000", "House", "https://example.com/1"]] }],
+    ["create_table", { title: "Bad", columns: propertyColumns, rows: [["Castle", null, null, "castle", null]] }],
+    ["create_table", { title: "Bad", columns: [{ name: "type", type: "choice" }] }],
+  ] }]);
+  const [properties, badChoice, noOptions] = propertySteps.results;
+  assert.equal(properties.rows, 1);
+  assert.match(badChoice.error, /one of: apartment, house, ground/);
+  assert.match(noOptions.error, /needs options/);
+  const edits = await ask([{ calls: [
+    ["edit_table", { asset: properties.asset_id, add_rows: [{ name: "Plot", type: "ground", coordinate: [46.5, 10.1] }],
+      update: [{ where: "name = 'Casa Rossa'", set: { price: 1_100_000 } }], add_columns: [{ name: "surface", type: "number" }] }],
+    ["edit_table", { asset: properties.asset_id.replace("_v1", "_v2"), delete_where: "type = 'ground'", rename_columns: { surface: "surface_m2" } }],
+    ["edit_table", { asset: properties.asset_id.replace("_v1", "_v3"), update: [{ where: "true", set: { type: "castle" } }] }],
+    ["edit_table", { asset: properties.asset_id, add_rows: [{ name: "Old" }] }],
+    ["edit_table", { asset: nearby.asset_id, delete_where: "true" }],
+  ] }]);
+  const [grown, shrunk, refused, old, searched] = edits.results;
+  assert.deepEqual([grown.rows, grown.added, grown.changed, grown.columns.at(-1)], [2, 1, 1, "surface"]);
+  assert.deepEqual([shrunk.rows, shrunk.deleted, shrunk.columns.at(-1)], [1, 1, "surface_m2"]);
+  assert.match(refused.error, /castle.*Nothing was changed/);
+  assert.match(old.error, /latest version/);
+  assert.match(searched.error, /can't be changed/);
+  const propertyRows = await backend.assetRows({ asset: shrunk.asset_id, offset: 0, limit: 10 });
+  assert.deepEqual(propertyRows.rows, [["Casa Rossa", { latitude: 46.54, longitude: 10.13 }, 1_100_000, "house", "https://example.com/1", null]]);
+  assert.deepEqual(propertyRows.columns.map(({ kind }) => kind), ["text", "coordinate", "number", "choice", "url", "number"]);
+  const onMap = await backend.assetMarkers([shrunk.asset_id]);
+  assert.deepEqual(onMap.sets[0].items, [{ name: "Casa Rossa", lat: 46.54, lon: 10.13, url: "https://example.com/1" }]);
+  // The app makes a table, saves the whole table at once, and copies search results.
+  const made2 = await backend.createAsset("Visits", [{ name: "site", kind: "text" }]);
+  const appColumns = [{ name: "site", kind: "text" }, { name: "when", kind: "date" }];
+  const saved2 = await backend.editAsset(made2.reference, appColumns, [["Rig 3", "2026-12-18"], ["Rig 4", ""]]);
+  assert.deepEqual((await backend.assetRows({ asset: saved2.reference, offset: 0, limit: 10 })).rows, [["Rig 3", "2026-12-18"], ["Rig 4", null]]);
+  await assert.rejects(backend.editAsset(saved2.reference, appColumns, [["Rig 5", "18.12.2026"]]), /Row 1: “18.12.2026” doesn't fit when/);
+  await assert.rejects(backend.editAsset(made2.reference, appColumns, []), /latest version/);
+  await assert.rejects(backend.editAsset(nearby.asset_id, appColumns, []), /can't be changed/);
+  await assert.rejects(backend.createAsset("", appColumns), /name/);
+  const copied = await backend.copyAsset(nearby.asset_id);
+  const copiedTable = (await backend.assets()).assets.find(({ versions }) => versions[0].reference === copied.reference);
+  assert.deepEqual([copiedTable.title, copiedTable.versions[0].rows], ["Wells within 450 km of Nigeria (copy)", 2]);
+
   // Charts: the backend counts, the app draws, and the model gets the numbers.
   const charted = await ask([{ calls: [
     ["make_chart", { asset: nearby.asset_id, type: "histogram", x: "distance_km", bins: 2 }],
@@ -338,7 +384,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   ]);
   const first = (type) => steps.find((entry) => entry.type === type);
   assert.match(first("system").prompt, /Earth Explorer/);
-  assert.equal(first("system").tools.length, 12);
+  assert.equal(first("system").tools.length, 13);
   assert.deepEqual([first("thinking").text, first("answer").text], ["Where?", "Searching."]);
   assert.deepEqual(first("tool_call").arguments, { title: "Wells", tags, areas: ["Delta State"] });
   assert.match(first("api_request").parameters.data, /petroleum_well/);
@@ -382,7 +428,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
     await ask([]);
     return (chats.at(-1).tools ?? []).map((tool) => tool.function.name);
   };
-  assert.equal((await names()).length, 12);
+  assert.equal((await names()).length, 13);
   const { services } = await backend.saveService("overpass", { enabled: false });
   assert.equal(services.find(({ id }) => id === "overpass").status, "Off");
   assert.ok(!(await names()).includes("find_features"));
@@ -391,7 +437,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.ok(!(await names()).includes("clear_map"));
   await backend.saveService("overpass", { enabled: true });
   await backend.saveTool("clear_map", true);
-  assert.equal((await names()).length, 12);
+  assert.equal((await names()).length, 13);
   assert.match(readFileSync(file, "utf8"), /^# Mine/);
 
   await assert.rejects(backend.saveService("overpass", { url: "nope" }), /starts with http/);

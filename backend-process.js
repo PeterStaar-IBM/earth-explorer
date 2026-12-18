@@ -171,6 +171,9 @@ function startBackend(cwd) {
     assets: () => request("/api/assets"),
     assetMarkers: (assets, selection) => request("/api/assets/markers", { assets, selection }),
     assetRows: (page) => request("/api/assets/rows", page),
+    createAsset: (title, columns) => request("/api/assets/create", { title, columns }),
+    editAsset: (asset, columns, rows) => request("/api/assets/edit", { asset, columns, rows }),
+    copyAsset: (asset) => request("/api/assets/copy", { asset }),
     deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
     useModel: (name) => request("/api/models/use", { name }),
   };

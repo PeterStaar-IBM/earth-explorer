@@ -20,11 +20,6 @@ QUERY_SECONDS = 15
 MAX_RESULT_ROWS = 200_000
 MAX_SAFE_INTEGER = 2**53
 EARTH_RADIUS_KM = 6371.0088
-# The types that a model can choose for a new table.
-TYPES = {
-    "text": "VARCHAR", "number": "DOUBLE", "integer": "BIGINT", "boolean": "BOOLEAN",
-    "date": "DATE", "timestamp": "TIMESTAMP",
-}
 SEARCH_TYPES = {"latitude": "DOUBLE", "longitude": "DOUBLE", "osm_id": "BIGINT", "distance_km": "DOUBLE"}
 # What a column is for, by its name.
 ROLES = {
@@ -154,13 +149,18 @@ def read_items(
     """
     by_role: dict[str, str] = {}
     for column in columns:
-        by_role.setdefault(ROLES.get(column["name"].casefold(), ""), column["name"])
+        by_role.setdefault(column.get("role") or ROLES.get(column["name"].casefold(), ""), column["name"])
     distance = next((column["name"] for column in columns if column["name"].casefold() == "distance_km"), None)
     fields = [
         (by_role.get("label"), "VARCHAR"), (by_role.get("latitude"), "DOUBLE"), (by_role.get("longitude"), "DOUBLE"),
         (by_role.get("url"), "VARCHAR"), (distance, "DOUBLE"),
     ]
-    selected = ", ".join(f"TRY_CAST({quoted_name(name)} AS {kind})" if name else "NULL" for name, kind in fields)
+    parts = [f"TRY_CAST({quoted_name(name)} AS {kind})" if name else "NULL" for name, kind in fields]
+    # A table that people make has one column with both, such as coordinate.
+    if "coordinate" in by_role and not ("latitude" in by_role and "longitude" in by_role):
+        position = quoted_name(by_role["coordinate"])
+        parts[1:3] = [f"struct_extract({position}, 'latitude')", f"struct_extract({position}, 'longitude')"]
+    selected = ", ".join(parts)
     if condition:
         single_select(f"SELECT 1 FROM t1 WHERE {condition}")
         with sandbox([path]) as database:

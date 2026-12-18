@@ -22,13 +22,27 @@ const { createAssetPanel } = (() => {
     const cards = element.querySelector(".card-list");
     const details = element.querySelector("#asset-table");
     const back = details.querySelector("#close-table");
-    const table = createTableView({ element: details, call });
+    const newButton = element.querySelector("#new-table");
+    const newForm = element.querySelector("#new-table-form");
+    const table = createTableView({
+      element: details,
+      call,
+      // A saved edit or a copy is a new version or a new table: show that one.
+      onSaved: (saved) => open(saved),
+      onEditing: (editing) => {
+        details.querySelector("#show-table").hidden = editing;
+      },
+    });
     const message = element.querySelector(".page-message");
     const file = element.querySelector(".page-file");
     let latest = 0;
     let known = [];
 
     async function update(method, ...args) {
+      if (table.unsaved) {
+        message.textContent = "Save or cancel the changes to the table first.";
+        return;
+      }
       const current = ++latest;
       closeTable();
       message.textContent = "Loading the assets…";
@@ -54,7 +68,7 @@ const { createAssetPanel } = (() => {
       list.hidden = false;
     }
 
-    function openTable(asset, version, chart = null) {
+    function openTable(asset, version, chart = null, options = {}) {
       message.textContent = "";
       // A chart from the chat, larger. Its bars only work in the chat, next to the globe.
       const chartBox = details.querySelector(".asset-chart");
@@ -64,12 +78,15 @@ const { createAssetPanel } = (() => {
       const { recipe } = version;
       const inputs = recipe?.inputs?.map(({ title, version: number }) => `${title} (version ${number})`).join(", ");
       details.querySelector(".table-origin").textContent = [
-        `Version ${version.number}`, dateTime(version.created), inputs && `made from ${inputs}`, asset.license,
+        `Version ${version.number}`, dateTime(version.created), inputs && `made from ${inputs}`,
+        recipe?.type === "edited" && `edited from version ${recipe.from_version}`,
+        { app: "made in the app", chat: "made in a chat" }[recipe?.type], asset.license,
       ].filter(Boolean).join(" · ");
       const sql = details.querySelector(".table-sql");
       sql.hidden = !recipe?.sql;
       sql.querySelector("pre").textContent = recipe?.sql ?? "";
       details.querySelector("#show-table").onclick = () => showOnGlobe(asset, version);
+      details.querySelector("#show-table").hidden = false;
       list.hidden = true;
       details.hidden = false;
       element.scrollTop = 0;
@@ -77,7 +94,9 @@ const { createAssetPanel } = (() => {
       if (chart) {
         drawChart(chartBox, chart, { size: "large" });
       }
-      table.open(version.reference);
+      const newest = version.number === asset.versions.at(-1).number;
+      const searched = asset.origin?.type === "search";
+      return table.open(version.reference, { editable: newest && !searched, copyable: searched || !newest }, options);
     }
 
     async function showOnGlobe(asset, version) {
@@ -90,6 +109,10 @@ const { createAssetPanel } = (() => {
     }
 
     back.addEventListener("click", () => {
+      if (table.unsaved) {
+        message.textContent = "Save or cancel the changes to the table first.";
+        return;
+      }
       closeTable();
       cards.querySelector("button")?.focus();
     });
@@ -136,19 +159,44 @@ const { createAssetPanel } = (() => {
       return card;
     }
 
-    return {
-      load: () => update("assets"),
-      // Opens the table that a reference such as 3f0c1a2b_v1 means, with a chart of it if there is one.
-      async open(reference, chart = null) {
-        await update("assets");
-        const asset = known.find(({ versions }) => versions.some((version) => version.reference === reference));
-        if (asset) {
-          openTable(asset, asset.versions.find((version) => version.reference === reference), chart);
-        } else if (!message.textContent) {
-          message.textContent = "This table is no longer here. It may be in the trash.";
-        }
-      },
-    };
+    // Opens the table that a reference such as 3f0c1a2b_v1 means, with a chart of it if there is one.
+    async function open(reference, chart = null, options = {}) {
+      await update("assets");
+      const asset = known.find(({ versions }) => versions.some((version) => version.reference === reference));
+      if (asset) {
+        await openTable(asset, asset.versions.find((version) => version.reference === reference), chart, options);
+      } else if (!message.textContent) {
+        message.textContent = "This table is no longer here. It may be in the trash.";
+      }
+    }
+
+    newButton.addEventListener("click", () => {
+      if (table.unsaved) {
+        message.textContent = "Save or cancel the changes to the table first.";
+        return;
+      }
+      closeTable();
+      newForm.hidden = false;
+      newForm.elements.title.focus();
+    });
+    element.querySelector("#cancel-new-table").addEventListener("click", () => {
+      newForm.hidden = true;
+      newForm.reset();
+    });
+    // A new table starts with one column, and opens to be edited.
+    newForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      try {
+        const { reference } = await call("createAsset", newForm.elements.title.value, [{ name: "name", kind: "text" }]);
+        newForm.hidden = true;
+        newForm.reset();
+        await open(reference, null, { startEdit: true });
+      } catch (error) {
+        message.textContent = error.message;
+      }
+    });
+
+    return { load: () => update("assets"), open, get unsaved() { return table.unsaved; } };
   }
 
   return { createAssetPanel };

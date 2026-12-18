@@ -1308,3 +1308,92 @@ body {
 .chart-note button {
   margin-top: 0;
 }
+
+/* Editing a table */
+.table-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+
+.table-tools > .model-detail {
+  margin-right: auto;
+}
+
+.table-scroller th.edit-column {
+  min-width: 10rem;
+  max-width: none;
+  overflow: visible;
+  vertical-align: top;
+}
+
+.table-scroller .edit-column > select,
+.table-scroller .edit-column > input {
+  display: block;
+}
+
+.edit-column-top {
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+}
+
+.table-scroller .edit-column input,
+.table-scroller .edit-column select,
+.table-scroller .edit-cell input,
+.table-scroller .edit-cell select {
+  width: 100%;
+  min-width: 7rem;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0a1426;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.82rem;
+}
+
+.table-scroller .edit-column select,
+.table-scroller .edit-column .column-options {
+  margin-top: 0.3rem;
+  color: var(--muted);
+}
+
+.table-scroller .edit-column .column-name {
+  font-weight: 600;
+}
+
+.table-scroller .edit-cell {
+  padding: 0.2rem 0.3rem;
+  overflow: visible;
+}
+
+.table-scroller .edit-cell input:focus,
+.table-scroller .edit-cell select:focus,
+.table-scroller .edit-column input:focus,
+.table-scroller .edit-column select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.table-scroller .edit-row-actions {
+  width: 2rem;
+  padding: 0.2rem 0.3rem;
+  text-align: center;
+}
+
+.page .table-scroller .edit-row-actions button,
+.page .table-scroller .edit-column-top button {
+  padding: 0 0.3rem;
+  color: var(--muted);
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.page .table-scroller .edit-row-actions button:hover,
+.page .table-scroller .edit-column-top button:hover {
+  color: #ff8f8f;
+  text-decoration: none;
+}

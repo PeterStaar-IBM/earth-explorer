@@ -21,6 +21,10 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   assetMarkers: (assets, selection) => ipcRenderer.invoke("backend:assetMarkers", assets, selection),
   // One page of a table.
   assetRows: (page) => ipcRenderer.invoke("backend:assetRows", page),
+  // Tables that you make and change. Each save is a new version.
+  createAsset: (title, columns) => ipcRenderer.invoke("backend:createAsset", title, columns),
+  editAsset: (asset, columns, rows) => ipcRenderer.invoke("backend:editAsset", asset, columns, rows),
+  copyAsset: (asset) => ipcRenderer.invoke("backend:copyAsset", asset),
   // Calls onEvent while the model works. The result has the new messages.
   chat: async (session, model, messages, onEvent) => {
     const id = (chats += 1);

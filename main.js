@@ -79,7 +79,7 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim(), findSession(id, page).recorder.trace);
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows"]) {
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }
   handle("backend:chat", async ([chatId, id, model, messages], page) => {
@@ -204,8 +204,12 @@ function createWindow(backend) {
     event.preventDefault();
     openLink(url);
   });
+  // Links in tables open in a new window, which becomes the default browser. They can be any web page,
+  // such as the listing of a property, because they only open when they are clicked.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    openLink(url);
+    if (/^https?:\/\/[^\s]+$/.test(url)) {
+      shell.openExternal(url).catch((error) => console.error(error.message));
+    }
     return { action: "deny" };
   });
   win.loadFile(page).catch((error) => console.error(error.message));

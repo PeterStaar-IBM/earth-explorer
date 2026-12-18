@@ -123,6 +123,7 @@ Type `/tools` to see what a model can do:
 | `measure_distance` | Calculates the distance between places, in a straight line |
 | `draw_circle` | Draws a circle with a radius around a place |
 | `create_table` | Makes a new table from values that you give |
+| `edit_table` | Adds, changes and deletes rows and columns of a table |
 | `query_tables` | Filters, calculates and combines tables, and can save the result |
 | `make_chart` | Draws a histogram, bar, line or scatter chart of a table |
 | `list_assets` | Finds tables, also from other sessions |
@@ -143,7 +144,10 @@ Changes are saved in `services.yaml`, which Git ignores.
 Each search with `find_features` or `search_wikidata` is saved as a dataset in `assets/`. Type `/assets` to see them, and the sessions that use them.
 
 - **Open table** shows the rows, also from the chat. Click a column to sort by it.
-- **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table with the columns site, date and notes". A table with the columns `latitude` and `longitude` can be shown on the globe.
+- **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table of properties with name, date, address, coordinate, price, type: apartment|house|ground and url". A table with the columns `latitude` and `longitude`, or a `coordinate` column, can be shown on the globe.
+- **Make your own tables with New table,** then add columns and rows. Columns can hold text, numbers, whole numbers, yes or no, dates, dates with a time, links, coordinates such as `46.54, 10.13`, or a choice of fixed options such as `rent, buy`. Values that don't fit are refused when you save, with the row and the column.
+- **Edit** changes the cells, adds and deletes rows, and renames, adds, deletes or changes columns. **Save** makes a new version; **Cancel** throws the changes away. In the app you can edit tables of up to 5,000 rows; in the chat ("raise the price of Casa Rossa to 450,000", "delete the rentals") up to 50,000.
+- **Search results don't change.** **Edit a copy** makes a table of them that you can change. Older versions can be copied the same way.
 - **How it was made** shows the SQL of a calculated table, and the tables it came from.
 - **Ask for charts in the chat,** such as "make a histogram of their distances" or "a bar chart of how many are in each town". The chart appears in the chat, with how many rows have no value. Point at a bar to see its numbers. **Open larger** shows it above its table.
 - **Click a bar or column of a chart to see its rows on the globe.** Click it again to see all rows. This works for histograms and bar charts of tables with a position.
@@ -310,6 +314,7 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `backend/tools.py` | The tools for chat models |
 | `backend/assets.py` | Saves and reads datasets |
 | `backend/tables.py` | Reads and writes tables, and runs SQL on them in isolation |
+| `backend/editing.py` | The kinds of column, the values that fit them, and edits |
 | `backend/charts.py` | Calculates the numbers behind a chart |
 | `backend/place_cache.py` | Remembers places and their borders |
 | `backend/trace.py` | Reports requests to services, for the session log |

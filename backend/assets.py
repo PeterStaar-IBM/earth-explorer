@@ -20,6 +20,7 @@ from uuid import uuid4
 
 import duckdb
 
+from backend.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
 from backend.settings import ROOT, AppError
 from backend.tables import describe_table, read_items, read_rows
 
@@ -48,6 +49,16 @@ def age_text(created: str) -> str:
             count = minutes // size
             return f"{count} {unit}{'' if count == 1 else 's'} ago"
     return "just now"
+
+
+def described(columns: list[dict[str, Any]], schema: list[dict[str, Any]]) -> None:
+    """Adds the kind of each column, and the role that follows from it."""
+    chosen = {column["name"]: column for column in schema}
+    for column in columns:
+        column.update({key: value for key, value in chosen.get(column["name"], {}).items() if key in ("kind", "options")})
+        column["kind"] = kind_of(column)
+        if column["kind"] in ("coordinate", "url"):
+            column["role"] = column["kind"]
 
 
 def reference(asset: dict[str, Any], version: dict[str, Any]) -> str:
@@ -97,10 +108,12 @@ class AssetStore:
     def add(
         self, title: str, origin: dict[str, Any], license_text: str, write: Callable[[Path], Any], *,
         areas: list[dict[str, Any]], details: dict[str, Any], replaces: str | None = None,
+        schema: list[dict[str, Any]] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Saves a table as a new asset, or as a new version of one.
 
         That is the asset to replace, or else the one with the results of the same search.
+        The schema has the kinds of column that the Parquet file can't tell, such as a choice and its options.
         """
         with self.lock, self.new_folder() as temporary:
             asset = self.read(replaces) if replaces else self.find(origin["key"]) if "key" in origin else None
@@ -110,6 +123,7 @@ class AssetStore:
             folder.mkdir()
             write(folder / "data.parquet")
             rows, columns = describe_table(folder / "data.parquet")
+            described(columns, schema or [])
             (folder / "areas.json.gz").write_bytes(gzip.compress(json.dumps(areas).encode()))
             version = {
                 "number": number, "created": created, "rows": rows,
@@ -207,6 +221,65 @@ class AssetStore:
                     folder.rename(target)
             except OSError as error:
                 raise AppError("This dataset could not be moved to the trash.") from error
+
+    # Tables that people make and change
+
+    def add_table(
+        self, title: str, columns: list[dict[str, Any]], rows: list[list[Any]], recipe: dict[str, Any],
+        license_text: str = "", replaces: str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Saves a table that was made or changed in the app or the chat. The rows must fit the columns."""
+        try:
+            return self.add(
+                title, {"type": recipe["type"]}, license_text, writer(columns, rows), areas=[], replaces=replaces,
+                details={"what": title, "source": None, "by_area": [], "extra": {}, "recipe": recipe}, schema=schema(columns),
+            )
+        except OSError as error:
+            raise AppError("The table could not be saved.") from error
+
+    def create_table(self, title: Any, columns: Any) -> dict[str, Any]:
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 200:
+            raise AppError("Give the table a name of at most 200 characters.")
+        asset, version = self.add_table(title.strip(), checked_columns(columns), [], {"type": "app"})
+        return {"reference": reference(asset, version)}
+
+    def editable(self, wanted: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The latest version of a table that can be changed."""
+        found = self.resolve(wanted) if isinstance(wanted, str) else None
+        if not found:
+            raise AppError("This table no longer exists.")
+        asset, version = found
+        if asset["origin"]["type"] == "search":
+            raise AppError("The results of a search can't be changed. Make an editable copy instead.")
+        if version["number"] != asset["versions"][-1]["number"]:
+            raise AppError(f"Only the latest version can be changed. That is version {asset['versions'][-1]['number']}.")
+        return asset, version
+
+    def save_edit(self, wanted: Any, columns: Any, rows: Any) -> dict[str, Any]:
+        """Saves a table that was changed in the app, as its next version."""
+        with self.lock:
+            asset, version = self.editable(wanted)
+            checked = checked_columns(columns)
+            new_asset, new_version = self.add_table(
+                asset["title"], checked, checked_rows(checked, rows), {"type": "edited", "from_version": version["number"]},
+                asset["license"], replaces=asset["id"],
+            )
+        return {"reference": reference(new_asset, new_version)}
+
+    def copy(self, wanted: Any) -> dict[str, Any]:
+        """A new table with the same columns and rows, which can be changed, such as of search results."""
+        found = self.resolve(wanted) if isinstance(wanted, str) else None
+        if not found:
+            raise AppError("This table no longer exists.")
+        asset, version = found
+        columns = current_columns(version)
+        try:
+            rows = checked_rows(columns, all_rows(self.table_path(asset, version), version))
+        except duckdb.Error as error:
+            raise AppError(f"The dataset “{asset['title']}” could not be read.") from error
+        recipe = {"type": "copy", "inputs": [{"id": asset["id"], "version": version["number"], "title": asset["title"]}]}
+        new_asset, new_version = self.add_table(f"{asset['title']} (copy)", columns, rows, recipe, asset["license"])
+        return {"reference": reference(new_asset, new_version)}
 
     def overview(self) -> dict[str, Any]:
         assets = [

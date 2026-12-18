@@ -18,10 +18,12 @@ import httpx
 
 from backend import services
 from backend.assets import AssetStore, age_of, age_text, reference
-from backend.charts import AGGREGATES, KINDS, make_chart, selected_rows
+from backend.charts import AGGREGATES, make_chart, selected_rows
+from backend.charts import KINDS as CHART_KINDS
+from backend.editing import KINDS, checked_columns, checked_rows, edited
 from backend.geocoding import Geocoder, result_for
 from backend.settings import AppError
-from backend.tables import TYPES, TableError, distance_km, run_query, with_tag_columns, write_table
+from backend.tables import TableError, distance_km, run_query, with_tag_columns, write_table
 from backend.trace import fetch, report
 
 MAX_FEATURES = 100_000
@@ -188,6 +190,8 @@ class Toolbox:
         elif name == "measure_distance":
             places = [self.places.get(item, {}).get("display_name", item) for item in text_list(values.get("to"))]
             details = f"{near} to {', '.join(place.partition(',')[0] for place in places)}"
+        elif name == "edit_table":
+            details = self.dataset_title(str(values.get("asset") or ""))
         elif name == "create_table":
             details = str(values.get("title") or "")
         elif name == "make_chart":
@@ -906,38 +910,42 @@ async def draw_circle(box: Toolbox, arguments: dict[str, Any], notify: Notify) -
 
 async def create_table(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
     title = text_argument(arguments, "title")
-    columns = arguments.get("columns")
-    if not isinstance(columns, list) or not 1 <= len(columns) <= MAX_NEW_COLUMNS:
-        raise ToolError(f"columns must be a list of 1 to {MAX_NEW_COLUMNS} columns.")
-    types: dict[str, str] = {}
-    for column in columns:
-        column = {"name": column} if isinstance(column, str) else column
-        name = column.get("name") if isinstance(column, dict) else None
-        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
-            raise ToolError("Each column needs a name of at most 100 characters.")
-        if name.strip().casefold() in {known.casefold() for known in types}:
-            raise ToolError(f"There are two columns called {name}.")
-        kind = column.get("type") or "text"
-        if kind not in TYPES:
-            raise ToolError(f"{kind} is not a type. Use one of: {', '.join(TYPES)}.")
-        types[name.strip()] = TYPES[kind]
     given = arguments.get("rows") or []
     if not isinstance(given, list) or len(given) > MAX_NEW_ROWS:
         raise ToolError(f"rows must be a list of at most {MAX_NEW_ROWS:,} rows.")
-    rows = []
-    for number, row in enumerate(given, 1):
-        if isinstance(row, dict) and set(row) <= set(types):
-            rows.append({name: row.get(name) for name in types})
-        elif isinstance(row, list) and len(row) == len(types):
-            rows.append(dict(zip(types, row)))
-        else:
-            raise ToolError(f"Row {number} must have one value for each of the {len(types)} columns. Use null if it is not known.")
-    write = partial(write_table, rows=rows, types=types)
-    try:
-        asset, version = await box.save_table(title, {"type": "chat"}, [], write, arguments.get("replaces"))
-    except OSError as error:
-        raise ToolError("The table could not be saved.") from error
+    columns = checked_columns(arguments.get("columns"))
+    rows = checked_rows(columns, given)
+    replaces = None
+    if arguments.get("replaces"):
+        asset, _ = box.assets.editable(str(arguments["replaces"]))
+        replaces, title = asset["id"], asset["title"]
+    asset, version = await asyncio.to_thread(box.assets.add_table, title, columns, rows, {"type": "chat"}, "", replaces)
+    report_dataset("created" if version["number"] == 1 else "updated", asset, version)
     return describe_table_for_model(asset, version), f"“{asset['title']}” saved, {count_rows(version['rows'])}"
+
+
+EDITS = ("add_rows", "update", "delete_where", "add_columns", "remove_columns", "rename_columns", "change_columns")
+
+
+async def edit_table(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    found = box.assets.resolve(arguments.get("asset")) if isinstance(arguments.get("asset"), str) else None
+    if found and found[0]["origin"]["type"] == "search":
+        raise ToolError("The results of a search can't be changed. Copy them first with query_tables, "
+                        "SELECT * FROM t1 and save_as, then edit the copy.")
+    asset, version = box.assets.editable(arguments.get("asset"))
+    changes = {name: arguments[name] for name in EDITS if arguments.get(name)}
+    if not changes:
+        raise ToolError(f"Say what to change, with one or more of: {', '.join(EDITS)}.")
+    try:
+        columns, rows, counts = await asyncio.to_thread(edited, box.assets.table_path(asset, version), version, changes)
+    except TableError as error:
+        raise ToolError(f"{error} Nothing was changed.") from error
+    recipe = {"type": "edited", "from_version": version["number"]}
+    asset, version = await asyncio.to_thread(
+        box.assets.add_table, asset["title"], columns, rows, recipe, asset["license"], asset["id"])
+    report_dataset("updated", asset, version)
+    done = ", ".join(f"{count_rows(number)} {action}" for action, number in counts.items() if number) or "columns changed"
+    return {**describe_table_for_model(asset, version), **counts}, f"“{asset['title']}” saved: {done}"
 
 
 def count_rows(count: int) -> str:
@@ -1011,7 +1019,7 @@ async def chart(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outc
             f"{drawn['y']['aggregate']} of {y} by {x}" if y else f"Rows by {x}")
     drawn.update(
         title=title, asset=reference(asset, version), asset_title=asset["title"], license=asset["license"],
-        mappable={"latitude", "longitude"} <= roles and drawn["type"] in ("histogram", "bar"),
+        mappable=({"latitude", "longitude"} <= roles or "coordinate" in roles) and drawn["type"] in ("histogram", "bar"),
     )
     notify({"chart": drawn})
     note = "The chart is shown to the user. Describe what it shows, with these numbers only."
@@ -1047,6 +1055,16 @@ POINT = "A name such as 'Lyon, France', the id of a place, or coordinates such a
 REPLACES = {
     "type": "string",
     "description": "The asset_id of a table that was made in a chat, to save a new version of it, such as with more rows",
+}
+COLUMNS = {
+    "type": "array", "description": "The columns, each with a name and a type. A choice also needs options",
+    "items": {
+        "type": "object", "required": ["name", "type"],
+        "properties": {
+            "name": {"type": "string"}, "type": {"type": "string", "enum": list(KINDS)},
+            "options": {"type": "array", "items": {"type": "string"}, "description": "For a choice, such as ['rent', 'buy']"},
+        },
+    },
 }
 REFRESH = {"type": "boolean", "description": "True to search again, only if the user asks for the latest data"}
 TOOLS = {tool.name: tool for tool in (
@@ -1141,29 +1159,47 @@ TOOLS = {tool.name: tool for tool in (
     Tool(
         "create_table", "Create table", "Makes a new table with the columns and rows that you ask for.",
         "Create and save a new table from values that the user gave, or that tools returned. It can also be empty. "
+        "A choice column only accepts its options. A coordinate column holds a position, such as '46.54, 10.13': "
+        "never guess one, look the address up with search_places. Tables with a coordinate can be shown on the globe. "
         "To make a table from saved results, use query_tables with save_as instead: it copies all values exactly.",
         {
             "title": {"type": "string", "description": "A short name for the table"},
-            "columns": {
-                "type": "array", "description": "Name the position columns latitude and longitude, to show the rows on the globe",
-                "items": {
-                    "type": "object", "required": ["name", "type"],
-                    "properties": {"name": {"type": "string"}, "type": {"type": "string", "enum": list(TYPES)}},
-                },
-            },
+            "columns": COLUMNS,
             "rows": {
-                "type": "array", "items": {"type": "array", "items": {}},
-                "description": "Each row is a list with one value per column, in the same order. Use null for unknown values",
+                "type": "array", "items": {},
+                "description": "Each row is a list with one value per column, in the same order, or an object with "
+                "column names. Use null for unknown values",
             },
             "replaces": REPLACES,
         },
         ("title", "columns"), (), create_table,
     ),
     Tool(
+        "edit_table", "Edit table", "Adds, changes and deletes rows and columns of a table made in a chat or the app.",
+        "Change a table that was made with create_table, query_tables or in the app, and save it as a new version. "
+        "Rows are chosen with a SQL condition on the table as it was before this edit, such as name = 'Casa Rossa'. "
+        "Use list_assets or query_tables first to see the columns and values.",
+        {
+            "asset": {"type": "string", "description": "The asset_id of the table"},
+            "add_rows": {"type": "array", "items": {"type": "object"}, "description": "New rows, as objects with column names"},
+            "update": {
+                "type": "array", "description": "Changes, such as [{\"where\": \"name = 'Casa Rossa'\", \"set\": {\"price\": 450000}}]",
+                "items": {"type": "object", "properties": {"where": {"type": "string"}, "set": {"type": "object"}}},
+            },
+            "delete_where": {"type": "string", "description": "A SQL condition for the rows to delete"},
+            "add_columns": COLUMNS,
+            "remove_columns": {"type": "array", "items": {"type": "string"}},
+            "rename_columns": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Old names to new names"},
+            "change_columns": {**COLUMNS, "description": "New types or options for existing columns. The values must fit"},
+        },
+        ("asset",), (), edit_table,
+    ),
+    Tool(
         "query_tables", "Query tables", "Filters, calculates and combines saved tables, and can save the result.",
         "Read, filter, count, sort or combine saved tables with one SELECT statement in DuckDB SQL. The tables are "
         "called t1, t2 and so on, in the order of assets. Quote column names with special characters, such as "
-        '"addr:city". distance_km(lat1, lon1, lat2, lon2) gives the distance in km. Returns the first '
+        '"addr:city". distance_km(lat1, lon1, lat2, lon2) gives the distance in km. A coordinate column has '
+        "coordinate.latitude and coordinate.longitude. Returns the first "
         f"{MAX_PREVIEW_ROWS} rows. With save_as, the result becomes a new table. Keep latitude, longitude, name and "
         "url in it, so that show_markers can show it.",
         {
@@ -1186,7 +1222,7 @@ TOOLS = {tool.name: tool for tool in (
         "For rows of a search with a position, the user can click a bar to see those rows on the globe.",
         {
             "asset": {"type": "string", "description": "The asset_id of the table"},
-            "type": {"type": "string", "enum": list(KINDS)},
+            "type": {"type": "string", "enum": list(CHART_KINDS)},
             "x": {"type": "string", "description": "A column name"},
             "y": {"type": "string", "description": "A column with numbers, for aggregate, line or scatter"},
             "aggregate": {"type": "string", "enum": list(AGGREGATES), "description": "What to calculate of y for a bar or line. Default: count of rows"},
