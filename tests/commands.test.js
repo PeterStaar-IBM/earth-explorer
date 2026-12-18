@@ -18,6 +18,9 @@ test("slash commands are never searched as places", () => {
     assert.equal(parseInput(input).name, "bye");
   }
   assert.deepEqual(parseInput("/model"), { name: "model", argument: "" });
+  for (const [input, name] of [["/models", "model"], ["/services", "services"], ["/tools", "tools"], ["/new", "new"], ["/switch", "switch"]]) {
+    assert.deepEqual(parseInput(input), { name, argument: "" });
+  }
   assert.deepEqual(parseInput("/model Ollama/qwen"), { name: "model", argument: "Ollama/qwen" });
   for (const input of ["/", "/nope", "/nope Paris"]) {
     assert.match(parseInput(input).error, /Unknown command/);

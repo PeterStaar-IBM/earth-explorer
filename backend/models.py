@@ -7,20 +7,22 @@ import asyncio
 import json
 import os
 import re
-import tempfile
+from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from io import StringIO
 from pathlib import Path
+from time import monotonic
 from typing import Any
+from uuid import uuid4
 
 import httpx
-from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap
-from ruamel.yaml.error import YAMLError
 
-MODELS_FILE = Path(__file__).resolve().parents[1] / "models.yaml"
+from backend.settings import ROOT, AppError, parse_url, read_yaml, write_yaml
+from backend.tools import Toolbox
+from backend.trace import listening, trace_entry
+
+MODELS_FILE = ROOT / "models.yaml"
 LOCAL_SERVERS = (
     ("Ollama", "EARTH_EXPLORER_OLLAMA_URL", "http://127.0.0.1:11434/v1"),
     ("LM Studio", "EARTH_EXPLORER_LM_STUDIO_URL", "http://127.0.0.1:1234/v1"),
@@ -38,33 +40,37 @@ MODES = {"tools": "Tools", "vision": "Vision", "audio": "Audio", "thinking": "Th
 LIST_TIMEOUT_SECONDS = 5.0
 # The longest wait for the next part of a reply. Local servers may first load a large model.
 CHAT_TIMEOUT_SECONDS = 180.0
-MAX_MESSAGES = 40
-MAX_CHARACTERS = 50_000
-MAX_PLACE_LENGTH = 200
+MAX_MESSAGES = 400
+MAX_CHARACTERS = 400_000
+# How long Ollama keeps an unused model in memory. Its own default is 5 minutes.
+KEEP_LOADED_MINUTES = 30
+# Ollama remembers the start that two different questions share, which is the prompt and the tools.
+WARM_UP_MESSAGES = ("Hi", "Are you ready?")
+# How often a model may use tools before it has to answer.
+MAX_STEPS = 10
 
 SYSTEM_PROMPT = (
     "You are the guide in Earth Explorer, a desktop app with a 3D globe. "
-    "Reply briefly, in plain text without Markdown. "
-    "When the user wants to see or go to a place, or when one place answers the question, "
-    "call fly_to with its name. Use a name that OpenStreetMap search understands, and add the "
-    "country if the name is ambiguous. The globe shows one place at a time."
+    "Reply briefly, in plain text without Markdown.\n"
+    "Use the tools to look things up and to show them on the globe:\n"
+    "- Check what each tool returns. If it is not what the user meant, for example a hotel instead "
+    "of a region, try again with a more precise name, or choose another result by its id.\n"
+    "- When the user asks for many things of one kind, look them up first, then show the results as "
+    "markers. The markers come with the outline of the area, so you don't need to show it separately.\n"
+    "- Regions such as basins, deltas or mountain ranges often have no border to search in. Then search "
+    "the districts they cover, all in one call, and tell the user which districts you used.\n"
+    "- For everything within a distance of a place, use find_features with near and radius_km.\n"
+    "- Search results are saved as tables. Use query_tables to read them, to filter or calculate, and to make "
+    "a new table from them. Only put values in a table that the user gave or that a tool returned.\n"
+    "- Never give coordinates or lists from memory. Only describe what the tools returned.\n"
+    "- Name the source and the number found. These sources are incomplete, so never say that a "
+    "result is a complete list.\n"
+    "- If a tool fails or finds nothing, say so, and say what you could try instead."
 )
-FLY_TO = {
-    "type": "function",
-    "function": {
-        "name": "fly_to",
-        "description": "Move the globe to a place and highlight it.",
-        "parameters": {
-            "type": "object",
-            "properties": {"place": {"type": "string", "description": "For example: Lyon, France"}},
-            "required": ["place"],
-        },
-    },
-}
 
 
-class ModelError(Exception):
-    """A problem to show to the user."""
+class ModelError(AppError):
+    """A problem with a model or its server."""
 
 
 class KeyRejected(ModelError):
@@ -122,11 +128,8 @@ def parse_server(entry: Any, where: str) -> Server:
     name = entry["name"].strip()
     if "/" in name:
         raise ModelError(f"{where} has a name with a slash. Use a name without one.")
-    try:
-        url = httpx.URL(entry["url"].strip().rstrip("/"))
-    except httpx.InvalidURL:
-        url = httpx.URL("")
-    if url.scheme not in ("http", "https") or not url.host or url.userinfo:
+    url = parse_url(entry["url"])
+    if not url:
         raise ModelError(f"{where} needs a URL such as http://localhost:11434/v1.")
 
     key = (entry.get("api_key") or "").strip() or None
@@ -136,27 +139,13 @@ def parse_server(entry: Any, where: str) -> Server:
     if key and not (key.isascii() and key.isprintable()):
         raise ModelError(f"{where} has an API key with unsupported characters.")
     model = entry.get("model")
-    return Server(name, str(url), model.strip() if model else None, key, variable[1] if variable else None)
+    return Server(name, url, model.strip() if model else None, key, variable[1] if variable else None)
 
 
 def read_document() -> tuple[str, dict[str, Any]]:
-    """Returns the file's text and its parsed content, which remembers comments."""
-    path = models_file()
-    try:
-        text = path.read_text(encoding="utf-8")
-        document = YAML().load(text)
-    except FileNotFoundError:
-        return "", {}
-    except (OSError, UnicodeDecodeError) as error:
-        raise ModelError(f"Could not read {path.name}.") from error
-    except YAMLError as error:
-        mark = getattr(error, "problem_mark", None)
-        line = f" near line {mark.line + 1}" if mark else ""
-        raise ModelError(f"{path.name} is not valid YAML{line}.") from error
-    if document is None:
-        return text, {}
-    if not isinstance(document, dict) or not isinstance(document.get("models") or [], list):
-        raise ModelError(f"{path.name} needs a list called models.")
+    text, document = read_yaml(models_file())
+    if not isinstance(document.get("models") or [], list):
+        raise ModelError(f"{models_file().name} needs a list called models.")
     return text, document
 
 
@@ -186,34 +175,6 @@ def parse_document(document: dict[str, Any]) -> tuple[list[Server], str | None]:
     return servers, default
 
 
-def write_document(text: str, document: dict[str, Any]) -> None:
-    yaml = YAML()
-    yaml.indent(mapping=2, sequence=4, offset=2)
-    yaml.width = 4096
-    output = StringIO()
-    yaml.dump(document, output)
-    content = output.getvalue()
-    if text.strip() and not isinstance(document, CommentedMap):
-        # The file only had comments, which the parsed document doesn't include.
-        content = f"{text.rstrip()}\n\n{content}"
-
-    # Replace the file in one step. Temporary files are private, which suits API keys.
-    path = models_file().resolve()
-    temporary = None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=path.parent, prefix=".models-", delete=False
-        ) as file:
-            temporary = file.name
-            file.write(content)
-        os.replace(temporary, path)
-    except OSError as error:
-        if temporary:
-            Path(temporary).unlink(missing_ok=True)
-        raise ModelError(f"Could not save {path.name}.") from error
-
-
 def saved_levels(document: dict[str, Any]) -> dict[str, str]:
     levels = document.get("thinking") or {}
     if not isinstance(levels, dict) or any(
@@ -221,6 +182,13 @@ def saved_levels(document: dict[str, Any]) -> dict[str, str]:
     ):
         raise ModelError(f"thinking needs a level for each model: {', '.join(EFFORTS)}.")
     return levels
+
+
+def keep_loaded_minutes(document: dict[str, Any]) -> int:
+    minutes = document.get("keep_loaded_minutes", KEEP_LOADED_MINUTES)
+    if type(minutes) is not int or not 1 <= minutes <= 1440:
+        raise ModelError("keep_loaded_minutes must be a whole number from 1 to 1440.")
+    return minutes
 
 
 def belongs_to(name: Any, server: str) -> bool:
@@ -273,7 +241,7 @@ def save_server(original: str | None, values: Any) -> None:
     servers, default = parse_document(document)
     if default and not resolve(servers, default):
         set_default(document, None)
-    write_document(text, document)
+    write_yaml(models_file(), text, document)
 
 
 def remove_server(name: Any) -> None:
@@ -288,7 +256,7 @@ def remove_server(name: Any) -> None:
     servers, default = parse_document(document)
     if default and not resolve(servers, default):
         set_default(document, None)
-    write_document(text, document)
+    write_yaml(models_file(), text, document)
 
 
 def use_model(name: str | None) -> None:
@@ -299,7 +267,7 @@ def use_model(name: str | None) -> None:
         raise ModelError(f"{name} is no longer available.")
     if name != default:
         set_default(document, name)
-        write_document(text, document)
+        write_yaml(models_file(), text, document)
 
 
 def set_thinking(name: Any, level: Any) -> None:
@@ -319,7 +287,7 @@ def set_thinking(name: Any, level: Any) -> None:
         if not document.get("thinking"):
             document["thinking"] = {}
         document["thinking"][name] = level
-    write_document(text, document)
+    write_yaml(models_file(), text, document)
 
 
 def error_message(response: httpx.Response, server: Server) -> str:
@@ -446,43 +414,56 @@ def resolve(servers: list[Server], name: str) -> tuple[Server, str] | None:
     return None
 
 
-def check_messages(messages: Any) -> list[dict[str, str]]:
-    valid = isinstance(messages, list) and 1 <= len(messages) <= MAX_MESSAGES and all(
-        isinstance(message, dict)
-        and message.get("role") in ("user", "assistant")
-        and isinstance(message.get("content"), str)
-        for message in messages
-    )
-    if not valid or sum(len(message["content"]) for message in messages) > MAX_CHARACTERS:
+def check_messages(messages: Any) -> list[dict[str, Any]]:
+    """Accepts the user's messages, and the model's messages and tool results from earlier replies."""
+    if not isinstance(messages, list) or not 1 <= len(messages) <= MAX_MESSAGES:
         raise ModelError("The conversation is too long or not valid.")
-    return [{"role": message["role"], "content": message["content"]} for message in messages]
+    checked = []
+    for message in messages:
+        if (
+            not isinstance(message, dict)
+            or message.get("role") not in ("user", "assistant", "tool")
+            or not isinstance(message.get("content"), str)
+        ):
+            raise ModelError("The conversation is not valid.")
+        checked.append({key: message[key] for key in ("role", "content", "tool_calls", "tool_call_id") if key in message})
+    if len(json.dumps(checked)) > MAX_CHARACTERS:
+        raise ModelError("The conversation is too long.")
+    return checked
 
 
-def requested_place(calls: list[dict[str, str]]) -> str | None:
-    for call in calls:
-        try:
-            place = json.loads(call["arguments"])["place"]
-        except (KeyError, TypeError, ValueError):
-            continue
-        if call["name"] == "fly_to" and isinstance(place, str) and 1 <= len(place.strip()) <= MAX_PLACE_LENGTH:
-            return place.strip()
-    return None
-
-
-def visible_text(text: str) -> str:
-    """Leaves out reasoning that some servers put at the start of the reply."""
+def split_thinking(text: str) -> tuple[str, str]:
+    """Separates the thinking that some servers put in <think> tags at the start of the reply."""
     text = text.lstrip()
     if text.startswith("<think>"):
-        _, _, text = text.partition("</think>")
-        return text.lstrip()
-    return "" if "<think>".startswith(text) else text
+        thinking, _, reply = text.removeprefix("<think>").partition("</think>")
+        # While streaming, the end may be the first part of the closing tag.
+        if "</think>" not in text:
+            for length in range(min(len(thinking), len("</think>") - 1), 0, -1):
+                if "</think>".startswith(thinking[-length:]):
+                    thinking = thinking[:-length]
+                    break
+        return thinking.lstrip(), reply.lstrip()
+    return "", "" if "<think>".startswith(text) else text
 
 
-async def read_chunks(response: httpx.Response) -> AsyncIterator[dict[str, Any]]:
-    """Yields the message parts from a streamed reply, or from a server that doesn't stream."""
+async def read_chunks(response: httpx.Response, about: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+    """Yields the message parts from a streamed reply, or from a server that doesn't stream.
+
+    Adds why the model stopped, and how many tokens it used, to about.
+    """
+
+    def note(payload: dict[str, Any]) -> None:
+        if payload.get("usage"):
+            about["usage"] = payload["usage"]
+        if payload.get("choices") and payload["choices"][0].get("finish_reason"):
+            about["finishReason"] = payload["choices"][0]["finish_reason"]
+
     if "text/event-stream" not in response.headers.get("content-type", ""):
         await response.aread()
-        yield response.json()["choices"][0]["message"]
+        payload = response.json()
+        note(payload)
+        yield payload["choices"][0]["message"]
         return
     async for line in response.aiter_lines():
         if not line.startswith("data:"):
@@ -495,6 +476,7 @@ async def read_chunks(response: httpx.Response) -> AsyncIterator[dict[str, Any]]
             error = chunk["error"]
             detail = error.get("message") if isinstance(error, dict) else error
             raise ModelError(f"The server stopped with an error: {str(detail)[:300]}")
+        note(chunk)
         if chunk.get("choices"):
             yield chunk["choices"][0].get("delta") or {}
 
@@ -547,6 +529,7 @@ async def read_abilities(client: httpx.AsyncClient, server: Server, model_ids: l
                 thinking = thinking_options(reasoning.get("allowed_options"), reasoning.get("default"))
             abilities[item["key"]] = {"chat": item.get("type") != "embedding", "modes": modes, "thinking": thinking}
     elif isinstance(ollama, dict) and "version" in ollama:
+        ollama_servers.add(server.url)
         details = await asyncio.gather(*(
             fetch_json(client, server, "POST", "/api/show", json={"model": model}) for model in model_ids
         ))
@@ -565,6 +548,39 @@ async def read_abilities(client: httpx.AsyncClient, server: Server, model_ids: l
 
 # What the servers last said about their models, by (url, model).
 known_abilities: dict[tuple[str, str], dict[str, Any]] = {}
+# The URLs of servers that are known to be Ollama.
+ollama_servers: set[str] = set()
+# How many questions were asked, so that a warm-up can stop when it is no longer useful.
+questions_asked = 0
+# How many replies each server is working on, by URL. Local servers often write one at a time.
+replies_in_progress: Counter[str] = Counter()
+
+
+def runs_in_ollama(server: Server, model: str) -> bool:
+    """Whether the model runs in Ollama itself, and not in its cloud."""
+    return server.url in ollama_servers and not model.endswith("cloud")
+
+
+async def is_loaded(client: httpx.AsyncClient, server: Server, model: str) -> bool:
+    """Whether Ollama has the model in memory."""
+    payload = await fetch_json(client, server, "GET", "/api/ps")
+    models = payload.get("models") if isinstance(payload, dict) else None
+    names = [item.get("name") for item in models or [] if isinstance(item, dict)]
+    return model in names or f"{model}:latest" in names
+
+
+async def load_model(client: httpx.AsyncClient, server: Server, model: str, minutes: int) -> dict[str, Any]:
+    """Loads the model, and keeps it in memory for this long after each use. Returns a trace entry."""
+    started = monotonic()
+    with connection_errors():
+        response = await client.post(
+            f"{server.url.removesuffix('/v1')}/api/generate", headers=server.headers,
+            json={"model": model, "keep_alive": f"{minutes}m"},
+            follow_redirects=False, timeout=request_timeout(CHAT_TIMEOUT_SECONDS),
+        )
+    if not response.is_success:
+        raise response_error(response, server)
+    return trace_entry("model_load", model=model, seconds=round(monotonic() - started, 1), keepLoadedMinutes=minutes)
 
 
 @dataclass
@@ -572,94 +588,214 @@ class Turn:
     """What the model has sent so far in one request."""
 
     reply: str = ""
-    thinking: bool = False
+    tagged_thinking: str = ""
     calls: dict[int, dict[str, str]] = field(default_factory=dict)
 
     @property
-    def place(self) -> str | None:
-        return requested_place([self.calls[index] for index in sorted(self.calls)])
+    def message(self) -> dict[str, Any]:
+        message: dict[str, Any] = {"role": "assistant", "content": self.reply.strip()}
+        if self.calls:
+            message["tool_calls"] = [
+                {"id": call["id"], "type": "function",
+                 "function": {"name": call["name"], "arguments": call["arguments"] or "{}"}}
+                for _, call in sorted(self.calls.items())
+            ]
+        return message
+
+
+def request_body(
+    model: str, level: str | None, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
+    if tools:
+        body["tools"] = tools
+    if level and EFFORTS[level]:
+        body["reasoning_effort"] = EFFORTS[level]
+    return body
 
 
 async def stream_turn(
     client: httpx.AsyncClient, server: Server, model: str, level: str | None,
-    messages: list[dict[str, Any]], turn: Turn,
+    messages: list[dict[str, Any]], tools: list[dict[str, Any]], may_call: bool, turn: Turn, step: int,
 ) -> AsyncIterator[dict[str, Any]]:
     """Sends the messages, adds the reply to turn, and yields an event for each visible change."""
-    body: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
-    abilities = known_abilities.get((server.url, model))
-    if not abilities or "tools" in abilities["modes"]:
-        body["tools"] = [FLY_TO]
-    if level and EFFORTS[level]:
-        body["reasoning_effort"] = EFFORTS[level]
+    body = request_body(model, level, messages, tools)
+    if tools and not may_call:
+        body["tool_choice"] = "none"
+    url = f"{server.url}/chat/completions"
+    yield {"trace": trace_entry(
+        "model_request", step=step, model=model, url=url, thinkingLevel=level, messages=len(messages), body=body
+    )}
+    started = monotonic()
+    about: dict[str, Any] = {}
     raw = ""
     with connection_errors():
         async with client.stream(
-            "POST", f"{server.url}/chat/completions", headers=server.headers, json=body,
+            "POST", url, headers=server.headers, json=body,
             follow_redirects=False, timeout=request_timeout(CHAT_TIMEOUT_SECONDS),
         ) as response:
             if not response.is_success:
                 await response.aread()
                 raise response_error(response, server)
             try:
-                async for part in read_chunks(response):
-                    if not turn.thinking and (part.get("reasoning") or part.get("reasoning_content")):
-                        turn.thinking = True
-                        yield {"thinking": True}
+                async for part in read_chunks(response, about):
+                    thinking = part.get("reasoning") or part.get("reasoning_content")
+                    if thinking and isinstance(thinking, str):
+                        yield {"thinking": thinking}
                     for position, call in enumerate(part.get("tool_calls") or []):
                         function = call.get("function") or {}
-                        saved = turn.calls.setdefault(call.get("index", position), {"name": "", "arguments": ""})
+                        if not turn.calls:
+                            yield {"status": f"{model} is preparing a tool call…"}
+                        saved = turn.calls.setdefault(
+                            call.get("index", position), {"id": "", "name": "", "arguments": ""}
+                        )
+                        # Some servers leave out the id, which links a call to its result.
+                        saved["id"] = call.get("id") or saved["id"] or f"call_{uuid4().hex[:12]}"
                         saved["name"] = function.get("name") or saved["name"]
                         arguments = function.get("arguments") or ""
                         saved["arguments"] += arguments if isinstance(arguments, str) else json.dumps(arguments)
                     raw += part.get("content") or ""
-                    text = visible_text(raw)
+                    thinking, text = split_thinking(raw)
+                    if len(thinking) > len(turn.tagged_thinking):
+                        yield {"thinking": thinking[len(turn.tagged_thinking):]}
+                        turn.tagged_thinking = thinking
                     if len(text) > len(turn.reply):
                         yield {"text": text[len(turn.reply):]}
                         turn.reply = text
             except (KeyError, IndexError, TypeError, AttributeError, ValueError, RecursionError) as error:
                 raise ModelError("The model sent an unexpected reply.") from error
+    yield {"trace": trace_entry(
+        "model_response", step=step, seconds=round(monotonic() - started, 1), toolCalls=len(turn.calls), **about
+    )}
 
 
-async def chat(client: httpx.AsyncClient, name: str, messages: Any) -> AsyncIterator[dict[str, Any]]:
-    """Yields {"thinking": True}, {"place": ...} and {"text": ...} events, then {"reply": ...}."""
-    conversation = check_messages(messages)
+async def run_tool(toolbox: Toolbox, call: dict[str, Any], result: dict[str, str]) -> AsyncIterator[dict[str, Any]]:
+    """Runs one tool call, passes on its events while it runs, and stores the answer for the model."""
+    identifier, function = call["id"], call["function"]
+    events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+    title, details = toolbox.describe(function["name"], function["arguments"])
+    yield {"tool": {
+        "id": identifier, "name": function["name"], "title": title, "details": details,
+        "arguments": function["arguments"],
+    }}
+
+    async def work() -> tuple[str, str, bool]:
+        try:
+            with listening(lambda entry: events.put_nowait({"trace": entry})):
+                return await toolbox.run(function["name"], function["arguments"], events.put_nowait)
+        finally:
+            events.put_nowait(None)
+
+    task = asyncio.create_task(work())
+    try:
+        while (event := await events.get()) is not None:
+            yield event
+        content, summary, succeeded = await task
+    finally:
+        task.cancel()
+    result.update(role="tool", tool_call_id=identifier, content=content)
+    yield {"tool_result": {"id": identifier, "summary": summary, "ok": succeeded, "content": content}}
+
+
+def find_model(name: str, toolbox: Toolbox) -> tuple[Server, str, str | None, list[dict[str, Any]], int]:
+    """Returns the server, model, thinking level, tools and the minutes to keep the model loaded."""
     document = read_document()[1]
     found = resolve(parse_document(document)[0], name)
-    level = saved_levels(document).get(name)
     if not found:
         raise ModelError(f"{name} is no longer available. Type /model to choose another.")
     server, model = found
-    history: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}, *conversation]
+    abilities = known_abilities.get((server.url, model))
+    tools = toolbox.definitions() if not abilities or "tools" in abilities["modes"] else []
+    return server, model, saved_levels(document).get(name), tools, keep_loaded_minutes(document)
 
-    turn = Turn()
-    async for event in stream_turn(client, server, model, level, history, turn):
-        yield event
-    place = turn.place
-    if place:
-        yield {"place": place}
-    if place and not turn.reply.strip():
-        # Models stop after calling a tool. Report the result, so that they also answer.
-        call = {
-            "id": "fly_to_1", "type": "function",
-            "function": {"name": "fly_to", "arguments": json.dumps({"place": place})},
-        }
-        history += [
-            {"role": "assistant", "content": "", "tool_calls": [call]},
-            {"role": "tool", "tool_call_id": "fly_to_1",
-             "content": f"The globe is moving to {place}. Now answer the user, without calling fly_to again."},
+
+async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> AsyncIterator[dict[str, Any]]:
+    """Makes the first answer faster: loads the model, and lets it read the system prompt and the tools.
+
+    Only for Ollama. Other servers manage their memory themselves, and may charge for each request.
+    """
+    server, model, level, tools, minutes = find_model(name, toolbox)
+    yield {"trace": trace_entry("system", prompt=SYSTEM_PROMPT, tools=tools)}
+    if runs_in_ollama(server, model):
+        asked = questions_asked
+        yield {"trace": await load_model(client, server, model, minutes)}
+        for message in WARM_UP_MESSAGES:
+            if questions_asked != asked:
+                break  # The question warms up the model too, and should not have to wait.
+            messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": message}]
+            body = {**request_body(model, level, messages, tools), "stream": False, "max_tokens": 1}
+            started = monotonic()
+            with connection_errors():
+                response = await client.post(
+                    f"{server.url}/chat/completions", headers=server.headers, json=body,
+                    follow_redirects=False, timeout=request_timeout(CHAT_TIMEOUT_SECONDS),
+                )
+            if not response.is_success:
+                raise response_error(response, server)
+            yield {"trace": trace_entry(
+                "warm_up", model=model, message=message, seconds=round(monotonic() - started, 1)
+            )}
+    yield {"ready": True}
+
+
+async def chat(
+    client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any
+) -> AsyncIterator[dict[str, Any]]:
+    """Yields events while the model thinks, writes and uses tools. Trace events are for the session log.
+
+    The last event has the new messages, which belong in the next request.
+    """
+    global questions_asked
+    conversation = check_messages(messages)
+    server, model, level, tools, minutes = find_model(name, toolbox)
+    questions_asked += 1
+    if not tools:
+        # The session may have used tools before, with another model.
+        conversation = [
+            {"role": message["role"], "content": message["content"]} for message in conversation
+            if message["role"] != "tool" and (message["content"] or not message.get("tool_calls"))
         ]
-        turn = Turn(thinking=turn.thinking)
-        async for event in stream_turn(client, server, model, level, history, turn):
-            yield event
-    if not turn.reply.strip() and not place:
-        raise ModelError("The model sent an empty reply.")
-    yield {"reply": turn.reply.strip()}
+    history: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}, *conversation]
+    start = len(history)
+
+    if runs_in_ollama(server, model) and not await is_loaded(client, server, model):
+        yield {"status": f"Loading {name} into memory…"}
+        yield {"trace": await load_model(client, server, model, minutes)}
+        yield {"status": f"Waiting for {name}…"}
+
+    for step in range(1, MAX_STEPS + 1):
+        turn = Turn()
+        if replies_in_progress[server.url]:
+            yield {"status": f"{name} is also answering in another session. Waiting for its turn…"}
+        replies_in_progress[server.url] += 1
+        try:
+            async for event in stream_turn(client, server, model, level, history, tools, step < MAX_STEPS, turn, step):
+                yield event
+        finally:
+            replies_in_progress[server.url] -= 1
+        if step == MAX_STEPS:
+            turn.calls.clear()
+        history.append(turn.message)
+        if not turn.calls:
+            break
+        for call in turn.message["tool_calls"]:
+            result: dict[str, str] = {}
+            async for event in run_tool(toolbox, call, result):
+                yield event
+            history.append(result)
+
+    if not history[-1]["content"]:
+        if len(history) == start + 1:
+            raise ModelError("The model sent an empty reply.")
+        history[-1]["content"] = "Done."
+        yield {"text": "Done."}
+    yield {"messages": history[start:]}
 
 
-async def chat_lines(client: httpx.AsyncClient, name: str, messages: Any) -> AsyncIterator[str]:
-    """The chat as JSON lines. Errors are a line too, because the reply may have started."""
+async def json_lines(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:
+    """The events as JSON lines. Errors are a line too, because the reply may have started."""
     try:
-        async for event in chat(client, name, messages):
+        async for event in events:
             yield json.dumps(event) + "\n"
-    except ModelError as error:
+    except AppError as error:
         yield json.dumps({"error": str(error)}) + "\n"

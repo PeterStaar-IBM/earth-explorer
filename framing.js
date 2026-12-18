@@ -99,6 +99,29 @@ function mainPositions(geometry, point) {
   return framed.flatMap(({ ring }) => ring);
 }
 
+// Returns every [longitude, latitude] position of a shape.
+function allPositions({ geometries, coordinates }) {
+  if (geometries) {
+    return geometries.flatMap(allPositions);
+  }
+  return typeof coordinates[0] === "number" ? [coordinates] : coordinates.flatMap((part) => allPositions({ coordinates: part }));
+}
+
+// The [longitude, latitude] positions of a circle on the ground. The first one is the northernmost.
+function circlePositions({ lat, lon, radius_km: radius }, count = 180) {
+  const toRadians = Math.PI / 180;
+  const angle = radius / 6371.0088;
+  const start = lat * toRadians;
+  return Array.from({ length: count + 1 }, (_, index) => {
+    const bearing = (index / count) * 2 * Math.PI;
+    const end = Math.asin(Math.sin(start) * Math.cos(angle) + Math.cos(start) * Math.sin(angle) * Math.cos(bearing));
+    const turn = Math.atan2(
+      Math.sin(bearing) * Math.sin(angle) * Math.cos(start), Math.cos(angle) - Math.sin(start) * Math.sin(end)
+    );
+    return [((lon + turn / toRadians + 540) % 360) - 180, end / toRadians];
+  });
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { mainPositions, pointRange };
+  module.exports = { allPositions, circlePositions, mainPositions, pointRange };
 }

@@ -1,0 +1,295 @@
+// One session: its chat, what the model remembers, and what is on its map.
+// Sessions that aren't on screen keep working, and are up to date when they are shown again.
+function createConversation({ id, title = null, started = false, call, debug, onChange, onMap, onTable }) {
+  const element = document.createElement("section");
+  element.className = "chat-log";
+  element.setAttribute("aria-label", "Messages");
+  element.setAttribute("aria-live", "polite");
+  element.hidden = true;
+
+  // One list of messages for each question.
+  let turns = [];
+  let latestAnswer = 0;
+  let latestSearch = 0;
+  let visible = false;
+  let scrolled = { atEnd: true, top: 0 };
+
+  const conversation = {
+    id, title, element, started,
+    updated: Date.now(),
+    // What the user is waiting for, and since when.
+    status: "",
+    statusSince: 0,
+    answering: false,
+    // Something new arrived while another session was on screen.
+    unread: false,
+    map: EMPTY_MAP,
+    // Where the globe was when this session was last on screen. Null after the map changed.
+    camera: null,
+    draft: "",
+    addBubble, addMessage, ask, stop, beginSearch, setStatus, changeMap, record, restore,
+    show() {
+      element.hidden = false;
+      visible = true;
+      conversation.unread = false;
+      element.scrollTop = scrolled.atEnd ? element.scrollHeight : scrolled.top;
+    },
+    hide() {
+      scrolled = { atEnd: isAtEnd(), top: element.scrollTop };
+      visible = false;
+      element.hidden = true;
+    },
+  };
+
+  function isAtEnd() {
+    return element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+  }
+
+  // Adds an entry to this session's log file. Problems only show up in the diagnostics.
+  // Commands that only open a panel don't start a file by themselves.
+  function record(entry, data) {
+    conversation.updated = Date.now();
+    const saved = conversation.started ? call("logEntry", id, entry, data) : call("holdEntry", id, entry);
+    saved.catch((error) => debug(`Could not save to the session log: ${error.message}`, "error"));
+  }
+
+  function setStatus(text) {
+    if (text !== conversation.status) {
+      conversation.status = text;
+      conversation.statusSince = performance.now();
+    }
+    onChange(conversation);
+  }
+
+  // Follows new content, unless the user scrolled up to read.
+  function updateChat(change) {
+    const following = visible && isAtEnd();
+    change();
+    if (following) {
+      element.scrollTop = element.scrollHeight;
+    }
+  }
+
+  function addBubble(text, role) {
+    const bubble = document.createElement("div");
+    bubble.className = `msg ${role}`;
+    bubble.textContent = text;
+    element.append(bubble);
+    return bubble;
+  }
+
+  function addMessage(text, role = "bot") {
+    addBubble(text, role);
+    element.scrollTop = element.scrollHeight;
+    record({ type: role === "user" ? "user" : "app", text });
+  }
+
+  // A block with the model's thinking. It stays open until the user closes it.
+  function addThinking() {
+    const begin = performance.now();
+    const block = document.createElement("details");
+    block.className = "msg thinking-block";
+    block.open = true;
+    const heading = document.createElement("summary");
+    heading.textContent = "Thinking…";
+    const content = document.createElement("div");
+    content.className = "thinking-text";
+    block.append(heading, content);
+    element.append(block);
+    return {
+      add(text) {
+        content.append(text);
+        content.scrollTop = content.scrollHeight;
+      },
+      finish(summary) {
+        const seconds = Math.max(1, Math.round((performance.now() - begin) / 1000));
+        heading.textContent = summary ?? `Thought for ${seconds} ${seconds === 1 ? "second" : "seconds"}`;
+      },
+    };
+  }
+
+  // A line that shows which tool the model uses, and what came out.
+  function addStep({ title: name, details }) {
+    const step = document.createElement("div");
+    step.className = "msg tool-step";
+    const heading = document.createElement("strong");
+    heading.textContent = name;
+    const outcome = document.createElement("div");
+    outcome.className = "tool-outcome";
+    outcome.textContent = "Working…";
+    step.append(heading, details ? ` ${details}` : "", outcome);
+    element.append(step);
+    return {
+      update(text) {
+        outcome.textContent = text;
+      },
+      // The output of some tools is a table.
+      finish(text, ok, output) {
+        outcome.textContent = text;
+        step.classList.toggle("failed", !ok);
+        if (typeof output?.asset_id === "string") {
+          const open = document.createElement("button");
+          open.type = "button";
+          open.textContent = "Open table";
+          open.addEventListener("click", () => onTable(output.asset_id));
+          step.append(open);
+        }
+      },
+    };
+  }
+
+  // Returns a function that tells whether this search is still wanted.
+  function beginSearch() {
+    const search = ++latestSearch;
+    return () => search === latestSearch;
+  }
+
+  // Stops what the previous message started, including a reply that is being written.
+  function stop() {
+    latestSearch += 1;
+    latestAnswer += 1;
+    if (conversation.answering) {
+      conversation.answering = false;
+      call("stopChat", id).catch((error) => debug(error.message, "error"));
+    }
+    setStatus("");
+  }
+
+  function changeMap(event) {
+    conversation.map = changedMap(conversation.map, event);
+    conversation.camera = null;
+    onMap(conversation, event);
+  }
+
+  async function ask(text, model, loading) {
+    stop();
+    const current = latestAnswer;
+    const question = { role: "user", content: text };
+    const steps = new Map();
+    let bubble = null;
+    let thinking = null;
+    // What the tool is doing, such as "Looking up area 2 of 5".
+    let work = "";
+
+    function showWork(text) {
+      setStatus(text);
+      updateChat(() => [...steps.values()].at(-1)?.update(text));
+    }
+
+    function finishThinking() {
+      updateChat(() => thinking?.finish());
+      thinking = null;
+    }
+
+    function finishStep(stepId, summary, ok, output) {
+      const step = steps.get(stepId);
+      steps.delete(stepId);
+      updateChat(() => step.finish(summary, ok, output));
+    }
+
+    function handle(event) {
+      if (event.thinking) {
+        if (!thinking) {
+          setStatus(`${model} is thinking…`);
+        }
+        updateChat(() => {
+          thinking ??= addThinking();
+          thinking.add(event.thinking);
+        });
+        return;
+      }
+      finishThinking();
+      if (event.text) {
+        if (!bubble) {
+          setStatus(`${model} is writing…`);
+        }
+        updateChat(() => {
+          bubble ??= addBubble("", "bot");
+          bubble.textContent += event.text;
+        });
+      } else if (event.tool) {
+        // Text after a tool belongs below it.
+        bubble = null;
+        work = event.tool.title;
+        setStatus(`${work}…`);
+        updateChat(() => steps.set(event.tool.id, addStep(event.tool)));
+      } else if (event.status) {
+        work = event.status.replace(/…$/, "");
+        showWork(event.status);
+      } else if (event.service) {
+        const { name, waiting } = event.service;
+        showWork(waiting ? `${work} · waiting for ${name}…` : `${work} · reading the response from ${name}…`);
+      } else if (event.tool_result) {
+        const { id: stepId, summary, ok, content } = event.tool_result;
+        finishStep(stepId, summary, ok, JSON.parse(content));
+        setStatus(`Waiting for ${model}…`);
+      } else {
+        // The main process saves this in the session log.
+        changeMap(event);
+      }
+    }
+
+    conversation.answering = true;
+    setStatus(loading ? `Loading ${model} into memory…` : `Waiting for ${model}…`);
+    try {
+      const { messages } = await call("chat", id, model, [...turns.flat(), question], (event) => {
+        if (current === latestAnswer) {
+          handle(event);
+        }
+      });
+      if (current === latestAnswer) {
+        turns = [...turns, [question, ...messages]].slice(-MAX_TURNS);
+      }
+    } catch (error) {
+      if (current === latestAnswer) {
+        addMessage(`${model} could not finish. ${error.message}`);
+      }
+    } finally {
+      finishThinking();
+      for (const stepId of [...steps.keys()]) {
+        finishStep(stepId, "Stopped", false);
+      }
+      if (current === latestAnswer) {
+        conversation.answering = false;
+        conversation.unread = !visible;
+        conversation.updated = Date.now();
+        setStatus("");
+      }
+    }
+  }
+
+  // Shows a saved session again, without asking the model or searching.
+  function restore(entries) {
+    turns = restoreTurns(entries);
+    const steps = new Map();
+    // An answer is saved in parts if something was typed meanwhile.
+    let bubble = null;
+    for (const entry of entries) {
+      if (entry.type === "model_request" || entry.type === "tool_call") {
+        bubble = null;
+      }
+      if (entry.type === "user" || entry.type === "app") {
+        addBubble(entry.text, entry.type === "user" ? "user" : "bot");
+      } else if (entry.type === "thinking" || (entry.type === "model" && entry.thinking)) {
+        const thinking = addThinking();
+        thinking.add(entry.text && entry.type === "thinking" ? entry.text : entry.thinking);
+        thinking.finish("Thinking");
+      } else if (entry.type === "tool_call") {
+        steps.set(entry.id, addStep(entry));
+      } else if (entry.type === "tool_result") {
+        steps.get(entry.id)?.finish(entry.summary, entry.ok, entry.output);
+      } else if (entry.type === "tool") {
+        // This and "model" are from before every step was saved.
+        addStep({ title: entry.title ?? entry.name, details: entry.details }).finish(entry.result, entry.ok);
+      }
+      if (entry.type === "answer") {
+        bubble ??= addBubble("", "bot");
+        bubble.textContent += entry.text;
+      } else if (entry.type === "model" && entry.text) {
+        addBubble(entry.text, "bot");
+      }
+    }
+  }
+
+  return conversation;
+}

@@ -23,3 +23,6 @@ models:
 # thinking:
 #   Gateway: low
 #   Workstation/llama3.2: "off"
+
+# How long Ollama keeps an unused model in memory, from 1 to 1440 minutes. The default is 30.
+# keep_loaded_minutes: 10

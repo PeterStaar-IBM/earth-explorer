@@ -95,29 +95,23 @@ function startBackend(cwd) {
     });
   }
 
-  async function request(path, body) {
+  // The trace has the requests to services, for the session log.
+  async function request(path, body, onTrace) {
     const response = await send(path, body, AbortSignal.timeout(QUERY_TIMEOUT_MS));
     const payload = await response.json();
+    if (onTrace) {
+      payload.trace?.forEach(onTrace);
+    }
     if (!response.ok) {
       throw new Error(typeof payload.detail === "string" ? payload.detail : "The request failed.");
     }
     return payload.result;
   }
 
-  let currentChat = null;
-
-  function stopChat() {
-    currentChat?.abort(new Error("The reply was stopped."));
-    currentChat = null;
-  }
-
-  // Passes each event on as it arrives, and returns the last one with the full reply.
+  // Passes each event on as it arrives, and returns the last one.
   // The backend limits how long a model can stay silent, so there is no limit here.
-  async function chat(model, messages, onEvent) {
-    stopChat();
-    const controller = new AbortController();
-    currentChat = controller;
-    const response = await send("/api/chat", { model, messages }, controller.signal);
+  async function stream(path, body, stopSignal, onEvent, onTrace) {
+    const response = await send(path, body, stopSignal);
     if (!response.ok) {
       throw new Error("The request failed.");
     }
@@ -131,27 +125,53 @@ function startBackend(cwd) {
         if (event.error) {
           throw new Error(event.error);
         }
-        if ("reply" in event) {
+        if (event.messages || event.ready) {
           return event;
         }
-        onEvent?.(event);
+        if (event.trace) {
+          onTrace?.(event.trace);
+        } else {
+          onEvent?.(event);
+        }
       }
     }
     throw new Error("The reply ended early.");
   }
 
+  // The result has the new messages.
+  function chat(model, messages, onEvent, onTrace, stopSignal = signal) {
+    return stream("/api/chat", { model, messages }, stopSignal, onEvent, onTrace);
+  }
+
+  let currentPreparation = null;
+
+  // Loads a model, so that its first answer is faster. Choosing another model stops this.
+  function prepare(name, onTrace) {
+    currentPreparation?.abort(new Error("Another model was chosen."));
+    currentPreparation = new AbortController();
+    return stream("/api/models/prepare", { name }, currentPreparation.signal, null, onTrace);
+  }
+
   return {
     stop,
-    stopChat,
     chat,
+    prepare,
     async status() {
       await getHost();
     },
-    geocode: (query) => request("/api/query", { action: "geocode", q: query }),
+    geocode: (query, onTrace) => request("/api/query", { action: "geocode", q: query }, onTrace),
     models: () => request("/api/models"),
     saveServer: (original, server) => request("/api/models/save", { original, server }),
     removeServer: (name) => request("/api/models/remove", { name }),
     setThinking: (name, level) => request("/api/models/thinking", { name, level }),
+    services: () => request("/api/services"),
+    saveService: (id, { enabled, url }) => request("/api/services/save", { id, enabled, url }),
+    tools: () => request("/api/tools"),
+    saveTool: (name, enabled) => request("/api/tools/save", { name, enabled }),
+    assets: () => request("/api/assets"),
+    assetMarkers: (assets) => request("/api/assets/markers", { assets }),
+    assetRows: (page) => request("/api/assets/rows", page),
+    deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
     useModel: (name) => request("/api/models/use", { name }),
   };
 }

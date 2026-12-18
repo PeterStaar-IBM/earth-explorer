@@ -3,7 +3,6 @@ const CesiumLib = window.Cesium;
 const STARTING_MESSAGE = "Starting the geocoding service…";
 const HOME_VIEW = { longitude: 0, latitude: 15, height: 22_000_000 };
 const MAX_CAMERA_HEIGHT = 50_000_000;
-const MAX_HISTORY = 20;
 const MAX_LOG_LINES = 300;
 const debugEl = document.getElementById("diagnostics-view");
 const fatalEl = document.getElementById("fatal-error");
@@ -60,13 +59,22 @@ async function boot() {
   const globeContainer = document.getElementById("globe-container");
   const chatForm = document.getElementById("chat-form");
   const chatInput = document.getElementById("chat-input");
-  const chatLog = document.getElementById("chat-log");
+  const chats = document.getElementById("chats");
+  const sessionBar = document.getElementById("session-bar");
   const status = document.getElementById("backend-status");
+  const activity = document.getElementById("activity");
+  const elapsed = document.getElementById("elapsed");
   const suggestions = document.getElementById("suggestions");
   const modelsView = document.getElementById("models-view");
   const modelLabel = document.getElementById("active-model");
+  const servicesView = document.getElementById("services-view");
+  const toolsView = document.getElementById("tools-view");
+  const sessionsView = document.getElementById("sessions-view");
+  const assetsView = document.getElementById("assets-view");
+  const resultList = document.getElementById("results");
 
-  if (!globeContainer || !chatForm || !chatInput || !chatLog || !status || !suggestions || !modelsView || !modelLabel) {
+  if (![globeContainer, chatForm, chatInput, chats, sessionBar, status, suggestions, modelsView, modelLabel,
+    servicesView, toolsView, sessionsView, assetsView, resultList].every(Boolean)) {
     throw new Error("Required DOM elements are missing.");
   }
 
@@ -96,6 +104,8 @@ async function boot() {
     timeline: false,
     fullscreenButton: false,
     shouldAnimate: true,
+    // Use all pixels of high-resolution screens.
+    useBrowserRecommendedResolution: false,
   };
 
   const viewer = new CesiumLib.Viewer("globe-container", viewerOptions);
@@ -119,10 +129,41 @@ async function boot() {
     },
     show: false,
   });
+  const mapView = createMapView({ viewer, Cesium: CesiumLib });
+  const circleEntities = [];
+
+  // Draws the circles of the current map, each with its center and radius.
+  function drawCircles(circles) {
+    circleEntities.splice(0).forEach((entity) => viewer.entities.remove(entity));
+    const color = CesiumLib.Color.fromCssColorString("#7b2cbf");
+    for (const circle of circles) {
+      const { lat, lon, label } = circle;
+      const ring = circlePositions(circle).map(([x, y]) => CesiumLib.Cartesian3.fromDegrees(x, y));
+      const text = {
+        text: label, font: "26px sans-serif", scale: 0.5, fillColor: CesiumLib.Color.WHITE,
+        outlineColor: color, outlineWidth: 8, style: CesiumLib.LabelStyle.FILL_AND_OUTLINE,
+        pixelOffset: new CesiumLib.Cartesian2(0, -12), disableDepthTestDistance: 2_000_000,
+      };
+      circleEntities.push(
+        viewer.entities.add({
+          polygon: { hierarchy: ring.slice(0, -1), material: color.withAlpha(0.08) },
+          polyline: { positions: ring, width: 3, material: color, clampToGround: true },
+        }),
+        viewer.entities.add({ position: ring[0], label: text }),
+        viewer.entities.add({
+          position: CesiumLib.Cartesian3.fromDegrees(lon, lat),
+          point: { pixelSize: 7, color, outlineColor: CesiumLib.Color.WHITE, outlineWidth: 2, disableDepthTestDistance: 2_000_000 },
+        }),
+      );
+    }
+  }
+
+  const results = createResults({ element: resultList, viewer, Cesium: CesiumLib, fly: mapView.fly });
   let activeShapeDataSource = null;
-  let latestSearch = 0;
-  let latestAnswer = 0;
-  let answering = false;
+  // Changes whenever the globe is asked to show something else.
+  let latestView = 0;
+  // Until when the globe flies to something new.
+  let flyingUntil = 0;
 
   function clearActiveShape() {
     if (activeShapeDataSource) {
@@ -167,161 +208,393 @@ async function boot() {
     return ds;
   }
 
-  function addMessage(text, role = "bot") {
-    const bubble = document.createElement("div");
-    bubble.className = `msg ${role}`;
-    bubble.textContent = text;
-    chatLog.appendChild(bubble);
-    chatLog.scrollTop = chatLog.scrollHeight;
-    return bubble;
-  }
-
   debug("Scene initialized; drag to rotate and scroll to zoom to streets.");
 
-  function cancelSearch() {
-    latestSearch += 1;
-    viewer.camera.cancelFlight();
-    status.textContent = "";
-  }
-
-  // Stops what the previous message started, including a reply that is being written.
-  function cancelAll() {
-    cancelSearch();
-    latestAnswer += 1;
-    if (answering) {
-      answering = false;
-      call("stopChat").catch((error) => debug(error.message, "error"));
-    }
+  function stopFlight() {
+    mapView.stop();
+    return ++latestView;
   }
 
   function zoom(direction) {
     layout.showView("globe");
-    cancelSearch();
+    stopFlight();
     const { height } = viewer.camera.positionCartographic;
     if (direction === "in") {
       viewer.camera.zoomIn(height / 2);
     } else if (height < MAX_CAMERA_HEIGHT) {
       viewer.camera.zoomOut(height);
     }
+    mapView.update();
   }
 
-  // Resolves to false when the flight is cancelled, like viewer.flyTo.
-  function flyToPositions(positions, options) {
-    const points = positions.map(([lon, lat]) => CesiumLib.Cartesian3.fromDegrees(lon, lat));
-    return new Promise((resolve) => {
-      viewer.camera.flyToBoundingSphere(CesiumLib.BoundingSphere.fromPoints(points), {
-        ...options,
-        complete: () => resolve(true),
-        cancel: () => resolve(false),
-      });
+  function sphereAround(positions) {
+    return CesiumLib.BoundingSphere.fromPoints(positions.map(([lon, lat]) => CesiumLib.Cartesian3.fromDegrees(lon, lat)));
+  }
+
+  // Highlights a place and flies there, unless the camera should stay where it is.
+  async function showPlace(result, view, fly = true) {
+    const lat = Number(result.lat);
+    const lon = Number(result.lon);
+    const shape = await loadShape(result).catch((error) => {
+      debug(`Could not load geometry: ${error.message}`, "error");
+      return null;
     });
+    if (view !== latestView) {
+      return;
+    }
+    if (shape) {
+      shape.show = false;
+      await viewer.dataSources.add(shape);
+      if (view !== latestView) {
+        viewer.dataSources.remove(shape, true);
+        return;
+      }
+    }
+
+    clearActiveShape();
+    const placePoint = CesiumLib.Cartesian3.fromDegrees(lon, lat, 0);
+    marker.position = placePoint;
+    // Among results, a dot in the middle of an area would look like one of them.
+    marker.show = !(shape && results.any);
+
+    if (shape) {
+      activeShapeDataSource = shape;
+      shape.show = true;
+    }
+    if (!fly) {
+      return;
+    }
+    if (shape) {
+      const positions = mainPositions(result.geometry, [lon, lat]) ?? allPositions(result.geometry);
+      const moved = await mapView.fly(sphereAround(positions), { pitch: -50 });
+      if (view !== latestView) {
+        return;
+      }
+      if (!moved) {
+        clearActiveShape();
+      }
+    }
+    if (!activeShapeDataSource) {
+      mapView.fly(new CesiumLib.BoundingSphere(placePoint, 1), { pitch: -45, range: pointRange(result.feature_type) });
+    }
+    debug(
+      `Fly-to target lat=${lat.toFixed(4)} lon=${lon.toFixed(4)} mode=${activeShapeDataSource ? "shape" : "point"}`
+    );
   }
 
   async function goTo(location) {
+    const session = active;
     layout.showView("globe");
-    cancelSearch();
-    const search = latestSearch;
-    status.textContent = `Looking for ${location}…`;
+    stopFlight();
+    const isWanted = session.beginSearch();
+    session.setStatus(`Looking for ${location}…`);
 
     try {
       debug(`Geocoding: ${location}`);
-      const result = await call("geocode", location);
-      if (search !== latestSearch) {
+      const result = await call("geocode", session.id, location);
+      if (!isWanted()) {
         return;
       }
-
       if (!result) {
-        addMessage(`I could not find '${location}'. Try a more specific name.`);
-        return;
+        session.addMessage(`I could not find '${location}'. Try a more specific name.`);
+      } else {
+        session.addMessage(`Showing ${result.display_name}`);
+        session.record({
+          type: "place", name: result.display_name, lat: Number(result.lat), lon: Number(result.lon),
+        }, result);
+        session.changeMap({ place: result });
       }
-
-      const lat = Number(result.lat);
-      const lon = Number(result.lon);
-      const shape = await loadShape(result).catch((error) => {
-        debug(`Could not load geometry: ${error.message}`, "error");
-        return null;
-      });
-      if (search !== latestSearch) {
-        return;
-      }
-      if (shape) {
-        shape.show = false;
-        await viewer.dataSources.add(shape);
-        if (search !== latestSearch) {
-          viewer.dataSources.remove(shape, true);
-          return;
-        }
-      }
-
-      clearActiveShape();
-      const placePoint = CesiumLib.Cartesian3.fromDegrees(lon, lat, 0);
-      marker.position = placePoint;
-      marker.show = true;
-
-      if (shape) {
-        activeShapeDataSource = shape;
-        shape.show = true;
-        const flight = {
-          duration: 2.0,
-          offset: new CesiumLib.HeadingPitchRange(0, CesiumLib.Math.toRadians(-50), 0),
-        };
-        const positions = mainPositions(result.geometry, [lon, lat]);
-        const moved = positions
-          ? await flyToPositions(positions, flight)
-          : await viewer.flyTo(shape, flight);
-        if (search !== latestSearch) {
-          return;
-        }
-        if (!moved) {
-          clearActiveShape();
-        }
-      }
-      if (!activeShapeDataSource) {
-        viewer.camera.flyToBoundingSphere(new CesiumLib.BoundingSphere(placePoint, 1200), {
-          duration: 2.0,
-          offset: new CesiumLib.HeadingPitchRange(0, CesiumLib.Math.toRadians(-45), pointRange(result.feature_type)),
-        });
-      }
-
-      addMessage(`Showing ${result.display_name}`);
-      debug(
-        `Fly-to target lat=${lat.toFixed(4)} lon=${lon.toFixed(4)} mode=${activeShapeDataSource ? "shape" : "point"}`
-      );
     } catch (error) {
-      if (search === latestSearch) {
-        addMessage(`Lookup failed. ${error.message}`);
+      if (isWanted()) {
+        session.addMessage(`Lookup failed. ${error.message}`);
         debug(`Geocode failed: ${error.message}`, "error");
       }
     } finally {
-      if (search === latestSearch) {
-        status.textContent = "";
+      if (isWanted()) {
+        session.setStatus("");
       }
     }
   }
 
-  let activeModel = null;
-  let history = [];
-
-  function setActiveModel(name) {
-    if (name !== activeModel) {
-      history = [];
+  async function showResults({ sets, keep, place }, circles, view) {
+    const positions = [...results.show(sets, keep), ...circles.flatMap((circle) => circlePositions(circle))];
+    if (place) {
+      await showPlace(place, view);
+      return;
     }
-    activeModel = name;
-    const thinking = panel.choices().find((item) => item.name === name)?.thinking;
-    const level = thinking?.level ?? thinking?.default;
-    modelLabel.textContent = name ? `Using ${name}${level ? ` · thinking: ${level}` : ""}` : "";
-    modelLabel.hidden = !name;
+    clearActiveShape();
+    marker.show = false;
+    await mapView.fly(sphereAround(positions));
   }
 
+  function clearMap() {
+    drawCircles([]);
+    clearActiveShape();
+    marker.show = false;
+    results.clear();
+  }
+
+  function reportMapError(error) {
+    debug(`Could not change the map: ${error.message}`, "error");
+  }
+
+  // Does what a tool asks for on the globe. Other sessions show their map when they are opened.
+  function changeMap(session, event) {
+    if (session !== active) {
+      return;
+    }
+    layout.showView("globe");
+    const view = stopFlight();
+    flyingUntil = performance.now() + 3000;
+    const { circles } = session.map;
+    drawCircles(circles);
+    if (event.circle) {
+      mapView.fly(sphereAround(circles.flatMap((circle) => circlePositions(circle))));
+    } else if (event.place) {
+      showPlace(event.place, view).catch(reportMapError);
+    } else if (event.markers) {
+      showResults(event.markers, circles, view).catch(reportMapError);
+    } else {
+      clearMap();
+    }
+  }
+
+  // Shows the map of the session as it was left, or flies to what is new on it.
+  function drawMap({ map, camera }) {
+    const view = stopFlight();
+    clearMap();
+    if (camera) {
+      viewer.camera.setView(camera);
+    } else {
+      flyingUntil = performance.now() + 3000;
+    }
+    const { sets, place, circles } = map;
+    drawCircles(circles);
+    if (sets.length && !place && !camera) {
+      showResults({ sets }, circles, view).catch(reportMapError);
+      return;
+    }
+    if (circles.length && !sets.length && !place && !camera) {
+      mapView.fly(sphereAround(circles.flatMap((circle) => circlePositions(circle))));
+    }
+    if (sets.length) {
+      results.show(sets, false);
+    }
+    if (place) {
+      showPlace(place, view, !camera).catch(reportMapError);
+    }
+  }
+
+  // The sessions that are open, by ID. One of them is on screen.
+  const open = new Map();
+  let active = null;
+  let latestOpening = 0;
+
+  function addSession(options) {
+    const session = createConversation({ ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable });
+    open.set(session.id, session);
+    chats.append(session.element);
+    return session;
+  }
+
+  function updateSession(session) {
+    if (session === active) {
+      status.textContent = session.status;
+      drawActivity();
+    }
+    if (active) {
+      sessionMenu.update();
+    }
+  }
+
+  // Shows how long the current step takes. Short waits need no number.
+  function drawActivity() {
+    activity.classList.toggle("busy", Boolean(active?.status));
+    const seconds = active?.status ? Math.floor((performance.now() - active.statusSince) / 1000) : 0;
+    elapsed.textContent = seconds < 2 ? "" : seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  }
+  setInterval(drawActivity, 1000);
+
+  function showSession(session) {
+    latestOpening += 1;
+    layout.showView("globe");
+    if (session === active) {
+      chatInput.focus();
+      return;
+    }
+    if (active) {
+      const { position, direction, up } = viewer.camera;
+      // While the globe is still flying to something new, remember that instead.
+      active.camera = performance.now() < flyingUntil ? null
+        : { destination: position.clone(), orientation: { direction: direction.clone(), up: up.clone() } };
+      active.draft = chatInput.value;
+      active.hide();
+      if (!active.started) {
+        // Nothing was asked in it, so it isn't worth keeping.
+        open.delete(active.id);
+        active.element.remove();
+      }
+    }
+    active = session;
+    session.show();
+    chatInput.value = session.draft;
+    hideSuggestions();
+    updateSession(session);
+    drawMap(session);
+    chatInput.focus();
+  }
+
+  async function newSession() {
+    const opening = ++latestOpening;
+    if (active && !active.started) {
+      showSession(active);
+      return;
+    }
+    const id = await call("newSession");
+    if (opening === latestOpening) {
+      showSession(addSession({ id }));
+    }
+  }
+
+  // Continues a session from this run, or one that was saved earlier.
+  async function openSession({ id, file, title }) {
+    if (open.has(id)) {
+      showSession(open.get(id));
+      return;
+    }
+    const opening = ++latestOpening;
+    const { entries } = await call("openSession", file);
+    if (opening !== latestOpening) {
+      return;
+    }
+    const session = addSession({ id, title, started: true });
+    session.restore(entries);
+    showSession(session);
+    session.setStatus("Loading the map…");
+    const isWanted = session.beginSearch();
+    try {
+      const { map, complete } = await restoreMap(entries, (entry) =>
+        entry.assets ? call("assetMarkers", entry.assets) : call("sessionData", file, entry.data));
+      if (!isWanted()) {
+        return;
+      }
+      if (!complete) {
+        session.addBubble("Some results can't be shown on the map, because their dataset was deleted or never saved.", "note");
+      }
+      session.map = map;
+      session.camera = null;
+      if (session === active) {
+        drawMap(session);
+      }
+    } finally {
+      if (isWanted()) {
+        session.setStatus("");
+      }
+    }
+  }
+
+  function showError(error) {
+    active.addMessage(error.message);
+  }
+
+  const sessionMenu = createSessionMenu({
+    element: sessionBar,
+    call,
+    getActive: () => active,
+    getOpen: () => [...open.values()],
+    onOpen: (item) => openSession(item).catch(showError),
+    onNew: () => newSession().catch(showError),
+    onAll: () => actions.sessions(),
+  });
+
+  function addMessage(text, role) {
+    active.addMessage(text, role);
+  }
+
+  let activeModel = null;
+
+  // The chosen level, or else the server's default. Null if it isn't known.
+  function thinkingLevel(name) {
+    const thinking = panel.choices().find((item) => item.name === name)?.thinking;
+    return thinking?.level ?? thinking?.default ?? null;
+  }
+
+  function setActiveModel(name) {
+    activeModel = name;
+    drawModelLabel();
+  }
+
+  let preparing = null;
+
+  function drawModelLabel() {
+    const level = thinkingLevel(activeModel);
+    modelLabel.textContent = activeModel
+      ? `Using ${activeModel}${level ? ` · thinking: ${level}` : ""}${preparing === activeModel ? " · getting ready…" : ""}` : "";
+    modelLabel.hidden = !activeModel;
+  }
+
+  // Loads the model in the background, so that the first answer is faster. Questions can already be asked.
+  async function prepareModel(name) {
+    preparing = name;
+    drawModelLabel();
+    const started = performance.now();
+    try {
+      await call("prepare", active.id, name);
+      debug(`${name} was ready after ${((performance.now() - started) / 1000).toFixed(1)} s`);
+    } catch (error) {
+      debug(`Could not prepare ${name}: ${error.message}`, "error");
+    } finally {
+      if (preparing === name) {
+        preparing = null;
+        drawModelLabel();
+      }
+    }
+  }
+
+  const servicePanel = createServicePanel({ element: servicesView, call });
+  const toolPanel = createToolPanel({ element: toolsView, call });
+  const sessionPanel = createSessionPanel({
+    element: sessionsView,
+    call,
+    isOpen: (id) => open.get(id) === active ? "current" : open.has(id) ? "open" : null,
+    onOpen: (session) => openSession(session).catch(showError),
+  });
+  function openTable(reference) {
+    layout.showView("assets");
+    assetPanel.open(reference).catch(showError);
+  }
+
+  // Puts a saved dataset on the map of the current session, which is then linked to it.
+  async function showDataset({ id, title }, { number, rows: size, reference }) {
+    const session = active;
+    const markers = await call("assetMarkers", [reference]);
+    if (session !== active) {
+      return;
+    }
+    session.record({ type: "asset", action: "shown", id, version: number, title, rows: size });
+    session.record({
+      type: "markers", keep: false, assets: markers.assets,
+      sets: markers.sets.map(({ title: name, source, found }) => ({ title: name, source, found })),
+    });
+    session.changeMap({ markers });
+  }
+
+  const assetPanel = createAssetPanel({
+    element: assetsView,
+    call,
+    onShow: showDataset,
+    onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
+  });
   const panel = createModelPanel({
     element: modelsView,
     call,
-    onUse: (name) => useModel(name).catch((error) => addMessage(error.message)),
+    onUse: (name) => useModel(name).catch(showError),
     onChange: ({ active }) => setActiveModel(active),
   });
 
+  // All sessions use the same model. Answers in other sessions finish with the model they started with.
   async function useModel(name) {
-    cancelAll();
+    active.stop();
     await call("useModel", name);
     setActiveModel(name);
     panel.setActive(name);
@@ -331,7 +604,8 @@ async function boot() {
     }
     const { known, modes } = panel.choices().find((item) => item.name === name) ?? {};
     addMessage(`Now chatting with ${name}.${known && !modes.includes("Tools")
-      ? " It doesn't support tools, so it can't move the globe." : ""}`);
+      ? " It doesn't support tools, so it can't search or use the globe." : ""}`);
+    prepareModel(name);
   }
 
   async function changeModels(wanted) {
@@ -375,74 +649,16 @@ async function boot() {
       const server = servers.find(({ models }) => models.some(({ name }) => name === active));
       if (active && !server?.ready) {
         addMessage(`${active} is not available right now. ${server?.status ?? "Its server may not be running."}`);
+      } else if (active) {
+        prepareModel(active);
       }
     } catch (error) {
       addMessage(`Could not load the models. ${error.message}`);
     }
   }
 
-  async function ask(text) {
-    cancelAll();
-    const current = latestAnswer;
-    const model = activeModel;
-    const question = { role: "user", content: text };
-    let bubble = null;
-    status.textContent = `Waiting for ${model}…`;
-
-    function write(content) {
-      // Follow the reply, unless the user scrolled up to read.
-      const following = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 40;
-      bubble ??= addMessage("");
-      bubble.textContent = content;
-      if (following) {
-        chatLog.scrollTop = chatLog.scrollHeight;
-      }
-    }
-
-    answering = true;
-    let written = "";
-    let place = null;
-    let flight = null;
-    try {
-      const { reply } = await call("chat", model, [...history, question], (event) => {
-        if (current !== latestAnswer) {
-          return;
-        }
-        if (event.place) {
-          place = event.place;
-          flight = goTo(place).then(() => {
-            if (current === latestAnswer && answering) {
-              status.textContent = `${model} is writing…`;
-            }
-          });
-        } else if (event.thinking) {
-          status.textContent = `${model} is thinking…`;
-        } else if (event.text) {
-          status.textContent = `${model} is writing…`;
-          written += event.text;
-          write(written);
-        }
-      });
-      if (current !== latestAnswer) {
-        return;
-      }
-      const answer = { role: "assistant", content: reply || `Showing ${place} on the globe.` };
-      history = [...history, question, answer].slice(-MAX_HISTORY);
-      if (reply) {
-        write(reply);
-      }
-      answering = false;
-      await flight;
-    } catch (error) {
-      if (current === latestAnswer) {
-        addMessage(`${model} could not finish. ${error.message}`);
-      }
-    } finally {
-      if (current === latestAnswer) {
-        answering = false;
-        status.textContent = "";
-      }
-    }
+  function ask(text) {
+    return active.ask(text, activeModel, preparing === activeModel);
   }
 
   const actions = {
@@ -450,19 +666,52 @@ async function boot() {
     zoom,
     home() {
       layout.showView("globe");
-      cancelSearch();
+      stopFlight();
       viewer.camera.flyTo({ destination: homePosition, duration: 2.0 });
     },
     clear() {
+      active.changeMap({ clear: true });
+      active.record({ type: "clear" });
+    },
+    results() {
       layout.showView("globe");
-      cancelSearch();
-      clearActiveShape();
-      marker.show = false;
+      if (!results.toggle()) {
+        addMessage("There are no results yet. With a chat model, try “show the airports in Switzerland”.");
+      }
     },
     globe() {
       layout.showView("globe");
     },
     model: changeModels,
+    async services() {
+      layout.showView("services");
+      await servicePanel.load();
+    },
+    async tools() {
+      layout.showView("tools");
+      await toolPanel.load();
+    },
+    async assets() {
+      layout.showView("assets");
+      await assetPanel.load();
+    },
+    new: () => newSession(),
+    async switch(wanted) {
+      if (!wanted) {
+        await sessionMenu.open();
+        return;
+      }
+      const found = await sessionMenu.find(wanted);
+      if (found) {
+        await openSession(found);
+      } else {
+        active.addMessage(`No other session matches '${wanted}'. Type /sessions to see them all.`);
+      }
+    },
+    async sessions() {
+      layout.showView("sessions");
+      await sessionPanel.load();
+    },
     diagnostics() {
       layout.showView("diagnostics");
     },
@@ -470,6 +719,7 @@ async function boot() {
       addMessage(helpText());
     },
     async bye() {
+      active.stop();
       addMessage("Goodbye!");
       const { error } = await window.earthExplorer.quit();
       if (error) {
@@ -556,11 +806,19 @@ async function boot() {
       return;
     }
 
-    addMessage(raw, "user");
+    if (!active.started && command.name === "go") {
+      // The first question or place gives the session its name, and its file.
+      active.started = true;
+      active.title = (command.plain ?? command.argument).replace(/\s+/g, " ").slice(0, 140);
+    }
+    // Switching is not part of the conversation.
+    if (!["new", "switch"].includes(command.name)) {
+      addMessage(raw, "user");
+    }
     chatInput.value = "";
     hideSuggestions();
     if (["go", "zoom", "home", "clear"].includes(command.name)) {
-      cancelAll();
+      active.stop();
     }
     if (command.error) {
       addMessage(command.error);
@@ -569,7 +827,7 @@ async function boot() {
     if (command.plain && activeModel) {
       await ask(command.plain);
     } else {
-      await actions[command.name](command.argument);
+      await Promise.resolve(actions[command.name](command.argument)).catch(showError);
     }
   });
 
@@ -585,8 +843,17 @@ async function boot() {
     status.textContent = "Launch Earth Explorer with npm start to use place search.";
     return;
   }
+  await newSession();
   // Commands work without the backend; place searches wait until it is ready.
   chatInput.disabled = false;
+  status.textContent = STARTING_MESSAGE;
+  document.addEventListener("keydown", (event) => {
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (key === "n" || key === "k")) {
+      event.preventDefault();
+      (key === "n" ? newSession() : sessionMenu.open()).catch(showError);
+    }
+  });
   try {
     const { error } = await window.earthExplorer.backendStatus();
     if (error) {

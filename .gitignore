@@ -365,3 +365,10 @@ pyrightconfig.json
 
 # Local model settings, which may contain API keys
 /models.yaml
+/services.yaml
+
+# Saved conversations
+/sessions/
+
+# Saved datasets
+/assets/

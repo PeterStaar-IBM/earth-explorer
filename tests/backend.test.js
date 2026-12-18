@@ -1,6 +1,8 @@
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
+const { mkdtempSync, rmSync } = require("node:fs");
 const { createServer } = require("node:http");
+const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { startBackend } = require("../backend-process");
@@ -40,11 +42,15 @@ test("the desktop backend becomes ready and handles geocoding", { timeout: 30_00
   const providerUrl = `http://127.0.0.1:${providers.address().port}`;
   process.env.EARTH_EXPLORER_NOMINATIM_URL = `${providerUrl}/nominatim`;
   process.env.EARTH_EXPLORER_OPEN_METEO_URL = `${providerUrl}/open-meteo`;
+  process.env.EARTH_EXPLORER_SERVICES_FILE = path.join(__dirname, "no-services.yaml");
+  const assets = mkdtempSync(path.join(tmpdir(), "earth-explorer-"));
+  process.env.EARTH_EXPLORER_ASSETS_DIR = assets;
   const backend = startBackend(path.resolve(__dirname, ".."));
   t.after(() => {
     backend.stop();
     providers.closeAllConnections();
     providers.close();
+    rmSync(assets, { recursive: true });
   });
 
   await backend.status();
@@ -59,7 +65,13 @@ test("the desktop backend becomes ready and handles geocoding", { timeout: 30_00
   assert.equal(nominatimRequests.length, 2);
   assert.ok(nominatimRequests[1].at - nominatimRequests[0].at >= 950);
 
-  const fallback = await backend.geocode("Fallback");
+  const trace = [];
+  const fallback = await backend.geocode("Fallback", (entry) => trace.push(entry));
+  assert.deepEqual(trace.map(({ type, service, status }) => [type, service, status]), [
+    ["api_request", "Nominatim", undefined], ["api_response", "Nominatim", 200],
+    ["api_request", "Open-Meteo", undefined], ["api_response", "Open-Meteo", 200],
+  ]);
+  assert.equal(trace[1].body, "invalid JSON");
   assert.equal(fallback.kind, "point");
   assert.equal(fallback.display_name, "Fallback");
   const desert = await backend.geocode("the Desert");

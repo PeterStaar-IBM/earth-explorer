@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { mainPositions, pointRange } = require("../framing");
+const { circlePositions, mainPositions, pointRange } = require("../framing");
 
 const box = (west, south, east, north) =>
   [[[west, south], [east, south], [east, north], [west, north], [west, south]]];
@@ -36,4 +36,18 @@ test("large places without a shape are shown from farther away", () => {
   assert.ok(pointRange("desert") > pointRange("city"));
   assert.equal(pointRange("restaurant"), pointRange(null));
   assert.equal(pointRange("constructor"), pointRange(undefined));
+});
+
+test("a circle has the same distance everywhere, also across the date line", () => {
+  for (const center of [{ lat: 46.5, lon: 10.1 }, { lat: -17, lon: 179.9 }]) {
+    const positions = circlePositions({ ...center, radius_km: 50 }, 36);
+    assert.equal(positions.length, 37);
+    for (const [lon, lat] of positions) {
+      const toRadians = Math.PI / 180;
+      const cosine = Math.sin(lat * toRadians) * Math.sin(center.lat * toRadians)
+        + Math.cos(lat * toRadians) * Math.cos(center.lat * toRadians) * Math.cos((lon - center.lon) * toRadians);
+      assert.ok(Math.abs(Math.acos(cosine) * 6371.0088 - 50) < 0.01);
+      assert.ok(Math.abs(lon) <= 180);
+    }
+  }
 });

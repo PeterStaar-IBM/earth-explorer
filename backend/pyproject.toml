@@ -8,6 +8,7 @@ dependencies = [
   "uvicorn==0.56.0",
   "httpx==0.29.0",
   "ruamel-yaml==0.19.1",
+  "duckdb==2.0.1",
 ]
 
 [dependency-groups]

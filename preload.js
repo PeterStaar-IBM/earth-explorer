@@ -4,14 +4,25 @@ let chats = 0;
 
 contextBridge.exposeInMainWorld("earthExplorer", {
   backendStatus: () => ipcRenderer.invoke("backend:status"),
-  geocode: (query) => ipcRenderer.invoke("backend:geocode", query),
+  geocode: (session, query) => ipcRenderer.invoke("backend:geocode", session, query),
   models: () => ipcRenderer.invoke("backend:models"),
   saveServer: (original, server) => ipcRenderer.invoke("backend:saveServer", original, server),
   removeServer: (name) => ipcRenderer.invoke("backend:removeServer", name),
   setThinking: (name, level) => ipcRenderer.invoke("backend:setThinking", name, level),
   useModel: (name) => ipcRenderer.invoke("backend:useModel", name),
-  // Calls onEvent while the reply is being written. The result has the full reply.
-  chat: async (model, messages, onEvent) => {
+  prepare: (session, name) => ipcRenderer.invoke("backend:prepare", session, name),
+  services: () => ipcRenderer.invoke("backend:services"),
+  saveService: (id, changes) => ipcRenderer.invoke("backend:saveService", id, changes),
+  tools: () => ipcRenderer.invoke("backend:tools"),
+  saveTool: (name, enabled) => ipcRenderer.invoke("backend:saveTool", name, enabled),
+  assets: () => ipcRenderer.invoke("assets:list"),
+  deleteAsset: (id, version) => ipcRenderer.invoke("assets:delete", id, version),
+  // What the map needs to show datasets.
+  assetMarkers: (assets) => ipcRenderer.invoke("backend:assetMarkers", assets),
+  // One page of a table.
+  assetRows: (page) => ipcRenderer.invoke("backend:assetRows", page),
+  // Calls onEvent while the model works. The result has the new messages.
+  chat: async (session, model, messages, onEvent) => {
     const id = (chats += 1);
     const listener = (_event, eventId, data) => {
       if (eventId === id) {
@@ -20,11 +31,21 @@ contextBridge.exposeInMainWorld("earthExplorer", {
     };
     ipcRenderer.on("chat-event", listener);
     try {
-      return await ipcRenderer.invoke("backend:chat", id, model, messages);
+      return await ipcRenderer.invoke("backend:chat", id, session, model, messages);
     } finally {
       ipcRenderer.removeListener("chat-event", listener);
     }
   },
-  stopChat: () => ipcRenderer.invoke("backend:stopChat"),
+  stopChat: (session) => ipcRenderer.invoke("backend:stopChat", session),
+  // Large data, such as results on the map, goes in a separate file.
+  logEntry: (session, entry, data) => ipcRenderer.invoke("session:log", session, entry, data),
+  // For entries that are not worth a file on their own.
+  holdEntry: (session, entry) => ipcRenderer.invoke("session:hold", session, entry),
+  newSession: () => ipcRenderer.invoke("session:new"),
+  openSession: (file) => ipcRenderer.invoke("session:open", file),
+  sessions: () => ipcRenderer.invoke("session:list"),
+  session: (file) => ipcRenderer.invoke("session:read", file),
+  sessionData: (file, name) => ipcRenderer.invoke("session:data", file, name),
+  showSessionData: (file, name) => ipcRenderer.invoke("session:show", file, name),
   quit: () => ipcRenderer.invoke("app:quit"),
 });

@@ -10,6 +10,7 @@
 - **Zoom all the way in:** OpenStreetMap detail from the whole planet down to single streets
 - **No API keys needed:** maps and search use free, public services
 - **Chat with your own model:** optionally connect Ollama, LM Studio or any OpenAI-compatible API
+- **Ask for many places at once:** with a model, try `show the airports in Switzerland`
 - **Mine PDFs for places:** optional command-line tools extract location names from documents
 
 ## Quick start
@@ -34,19 +35,28 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/go <place>` | Fly to a place |
 | `/zoom in`, `/zoom out` | Zoom in or out |
 | `/home` | Return to the full globe |
-| `/clear` | Remove the marker and shape |
+| `/clear` | Remove everything from the map |
+| `/results` | Show or hide the list of results |
 | `/globe` | Show the globe |
 | `/model` | Show and manage the [chat models](#chat-models) |
 | `/model <name or number>`, `/model off` | Use a model, or stop using one |
+| `/services` | Show the online services, and turn them on or off |
+| `/tools` | Show what a model can do, and turn tools on or off |
+| `/new` | Start a new [session](#sessions) |
+| `/switch [part of its name]` | Switch to another session, or show the menu |
+| `/sessions` | Show all saved sessions and their logs |
+| `/assets` | Show the saved [datasets](#assets) |
 | `/diagnostics` | Show the log |
 | `/help` | List the commands |
 | `/bye` | Close the app and its backend (also `/quit`, `/exit`) |
+
+**Zooming in:** when the visible area is less than about 5 km high, the globe becomes a flat map with north at the top. It then zooms in the same steps as openstreetmap.org, so the map is just as sharp. Zoom out to get the globe back.
 
 Suggestions appear as you type: use the arrow keys to choose and Tab to complete. Drag the divider to resize the chat, or double-click it to reset.
 
 ## Chat models
 
-Connect a model to ask questions such as *"What is the highest mountain in Switzerland? Show it to me."* The model answers, and can move the globe.
+Connect a model to ask questions such as *"What is the highest mountain in Switzerland? Show it to me."* The model answers, and can use [tools](#services-and-tools) to search and to change the map.
 
 Type `/model` to open the Models panel:
 
@@ -56,9 +66,12 @@ Type `/model` to open the Models panel:
 
 Good to know:
 
-- Choose a model with **Tools**, or it can't move the globe.
+- Choose a model with **Tools**, or it can't search or use the globe.
+- **A faster first answer with Ollama:** when the app starts or you choose a model, it loads the model and lets it read the system prompt. You can already ask questions while the chat says "getting ready". The model stays in memory for 30 minutes after its last use. To free memory sooner, add for example `keep_loaded_minutes: 10` to `models.yaml`.
 - Ollama and LM Studio report what their models can do. For other servers, the panel says that this isn't known.
 - While a model is in use, plain text goes to the model. `/go <place>` still searches directly.
+- The line above the input shows what the app is waiting for and how long: loading the model, the model's reply, or a service such as Overpass.
+- You can follow the model's thinking as it happens. It stays open afterwards; click its title to fold it away.
 - A new message stops the reply that is being written.
 - Your conversation is sent to the server you choose.
 
@@ -84,19 +97,124 @@ Type `/model` again after changing the file.
 
 </details>
 
+## Services and tools
+
+A **service** is an online source that the app uses. A **tool** is something a chat model can do, often with a service. You can turn each of them on or off, and a model only gets the tools that are on.
+
+Type `/services` to see whether each service works, or to use another URL:
+
+| Service | Used for |
+| --- | --- |
+| OpenStreetMap tiles | The map. Always on |
+| Nominatim | Finding places, borders and rivers by name |
+| Open-Meteo | Finding places when Nominatim can't |
+| Overpass | Finding everything of one kind in an area |
+| Wikidata | Finding notable things of one kind, and regions that Nominatim doesn't know |
+
+Type `/tools` to see what a model can do:
+
+| Tool | What it does |
+| --- | --- |
+| `search_places` | Compares the places that match a name |
+| `show_place` | Moves the globe to a place |
+| `find_features` | Finds things on the map, such as airports or oil wells, in areas or within a distance of a place |
+| `search_wikidata` | Finds things with an article, such as oil fields or volcanoes |
+| `show_markers` | Shows results on the globe, with a list beside it |
+| `measure_distance` | Calculates the distance between places, in a straight line |
+| `draw_circle` | Draws a circle with a radius around a place |
+| `create_table` | Makes a new table from values that you give |
+| `query_tables` | Filters, calculates and combines tables, and can save the result |
+| `list_assets` | Finds tables, also from other sessions |
+| `clear_map` | Removes everything from the map |
+
+Good to know:
+
+- A model can take up to 10 steps for one question. The chat shows each tool it uses and what came out.
+- Click a result to fly to it, or **Source** to open its page in your browser.
+- More than 300 results are grouped into hexagons: the darker, the more results. Zoom in or click a hexagon to see single dots.
+- **Results are often incomplete.** Volunteers edit OpenStreetMap and Wikidata, and a search loads at most 100,000 results from OpenStreetMap or 2,000 from Wikidata.
+- The public Overpass server is often busy. The app waits and tries again up to three times.
+
+Changes are saved in `services.yaml`, which Git ignores.
+
+## Assets
+
+Each search with `find_features` or `search_wikidata` is saved as a dataset in `assets/`. Type `/assets` to see them, and the sessions that use them.
+
+- **Open table** shows the rows, also from the chat. Click a column to sort by it.
+- **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table with the columns site, date and notes". A table with the columns `latitude` and `longitude` can be shown on the globe.
+- **How it was made** shows the SQL of a calculated table, and the tables it came from.
+
+- **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
+- **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
+- **Delete moves a version to `assets/trash/`.** The app never empties this folder. To restore a dataset that you deleted completely, move its folder back to `assets/`.
+- **Any session can use a dataset:** click **Show on the globe**.
+- **If a new search fails,** the model gets the older results, and is told so.
+
+Each dataset is a folder with an `asset.json` and a `data.parquet` for each version. Python, R and DuckDB can read Parquet files. Each result has its position, area and link. OpenStreetMap results also have all their tags, with a column for each common one.
+
+Git ignores this folder. OpenStreetMap data has a [license](https://www.openstreetmap.org/copyright) that also applies when you share a dataset.
+
+## Sessions
+
+Each session has its own chat, memory and map. The name above the chat is the first question.
+
+- **Start one** with **+**, `/new` or ⌘N (Ctrl+N).
+- **Switch** by clicking the name, with `/switch`, or with ⌘K (Ctrl+K). The map returns to where you left it. What you were typing stays too.
+- **Sessions keep working in the background.** The header shows how many are answering or have a new answer.
+- **Saved sessions continue where they stopped,** also after a restart. The model remembers the last 10 questions. Results that it found before the restart are still on the map, and it can use them again.
+- All sessions use the same model. Local servers such as Ollama often write one answer at a time, so another session may have to wait for its turn. Searches do run at the same time.
+
+### Session logs
+
+Each session is saved as its own file in `sessions/`, for example `sessions/2026-12-17_06-11-31.jsonl`. Type `/sessions` to see them all, latest first, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches.
+
+Each line in a file is a JSON entry with the time and a type:
+
+| Type | Contents |
+| --- | --- |
+| `session` | The session's UUID. Always the first entry |
+| `user` | What you typed |
+| `system` | The system prompt and the tools that the model gets. Saved when a model is chosen or the app starts, and again only when they change |
+| `model_load`, `warm_up` | Ollama loaded the model, and the model read the prompt before the first question |
+| `model_request` | A request to the model. The complete request is in `data` |
+| `thinking`, `answer` | What the model thought and wrote, as separate entries in the order they arrived |
+| `model_response` | The end of the model's reply: the reason, the duration and, if the server says so, the tokens used |
+| `tool_call` | A tool that the model used, with its parameters |
+| `api_request`, `api_response` | A request to a service such as Overpass, and the response exactly as it arrived, also for failed attempts |
+| `api_cached` | A place that was already looked up, so no request was needed |
+| `tool_result` | The result that the model got from the tool |
+| `finished` | The end of the answer: complete, stopped or failed, with the duration |
+| `place` | A place shown on the globe, with its coordinates |
+| `asset` | A [dataset](#assets) that was created, updated, reused or shown, with its ID and version |
+| `circle` | A circle drawn on the globe |
+| `markers` | Results shown on the globe, with their source and number, and the datasets they are in |
+| `clear` | The map was cleared |
+| `app` | Other messages from the app |
+
+A question can take several steps, so `model_request` to `tool_result` can repeat. `model` and `tool` entries are from older sessions, which have less detail.
+
+Large data is saved next to the file, in a folder such as `sessions/2026-12-17_06-11-31.data/`: complete model requests, API responses over 10,000 bytes and highlighted places. The `data` field of an entry has the file name. The map of a saved session needs this folder, and the datasets in `assets/`. A search with many results can take several megabytes.
+
+API keys are not saved. Tiles for the map and the status checks in `/services` are not logged.
+
+The files stay on your computer, and Git ignores them. They aren't deleted automatically. A session without a question or a place doesn't get a file.
+
 ## How it works
 
 ```mermaid
 flowchart LR
     UI["Globe and chat<br/>(CesiumJS)"] -->|IPC| Main["Electron main process"]
-    Main -->|"localhost + token"| API["Geocoding service<br/>(FastAPI)"]
+    Main -->|"localhost + token"| API["Backend<br/>(FastAPI)"]
     API --> Nominatim
     API -.->|fallback| OpenMeteo["Open-Meteo"]
+    API --> Overpass
+    API --> Wikidata
     API -.->|optional| LLM["Your chat models"]
     UI --> Tiles["OpenStreetMap tiles"]
 ```
 
-Electron starts the Python service on a random local port, protected by a token that changes on every launch. The service limits Nominatim to one request per second and caches its results in memory for 15 minutes.
+Electron starts the Python service on a random local port, protected by a token that changes on every launch. The service limits Nominatim to one request per second and remembers places for 30 days in `assets/places.sqlite`.
 
 ## Find places in PDFs
 
@@ -135,8 +253,12 @@ Set these environment variables before starting the app:
 | --- | --- |
 | `EARTH_EXPLORER_NOMINATIM_URL` | Use another Nominatim search endpoint |
 | `EARTH_EXPLORER_OPEN_METEO_URL` | Use another Open-Meteo geocoding endpoint |
-| `EARTH_EXPLORER_USER_AGENT` | Identify your app to the geocoding providers |
+| `EARTH_EXPLORER_OVERPASS_URL`, `EARTH_EXPLORER_WIKIDATA_URL` | Use another Overpass or Wikidata endpoint |
+| `EARTH_EXPLORER_USER_AGENT` | Identify your app to the online services |
+| `EARTH_EXPLORER_SESSIONS_DIR` | Save session logs in another folder |
+| `EARTH_EXPLORER_ASSETS_DIR` | Save datasets in another folder |
 | `EARTH_EXPLORER_MODELS_FILE` | Use another file instead of `models.yaml` |
+| `EARTH_EXPLORER_SERVICES_FILE` | Use another file instead of `services.yaml` |
 | `EARTH_EXPLORER_OLLAMA_URL`, `EARTH_EXPLORER_LM_STUDIO_URL` | Look for Ollama or LM Studio at another URL. Leave empty to turn detection off |
 
 ## Development
@@ -173,9 +295,28 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `commands.js` | The list of chat commands and the input parser |
 | `layout.js` | The views and the chat divider |
 | `model-panel.js` | The Models view |
-| `backend/main.py` | Local API and geocoding |
+| `service-panel.js` | The Services and Tools views |
+| `asset-panel.js`, `table-view.js` | The Assets view and its tables |
+| `results.js` | The results on the globe and the list beside it |
+| `hexagons.js` | Groups many results into hexagons |
+| `backend/main.py` | Local API |
+| `backend/geocoding.py` | Finds places by name |
 | `backend/models.py` | Chat models and `models.yaml` |
+| `backend/services.py` | Online services and `services.yaml` |
+| `backend/tools.py` | The tools for chat models |
+| `backend/assets.py` | Saves and reads datasets |
+| `backend/tables.py` | Reads and writes tables, and runs SQL on them in isolation |
+| `backend/place_cache.py` | Remembers places and their borders |
+| `backend/trace.py` | Reports requests to services, for the session log |
+| `backend/settings.py` | Reads and saves the settings files |
 | `backend/scripts/` | PDF and location extraction tools |
+| `session-log.js` | Saves and reads the session logs |
+| `session-recorder.js` | Writes each step of an answer to the session log |
+| `conversation.js` | One session: its chat, answers and memory |
+| `session-menu.js` | The menu to switch between sessions |
+| `session-restore.js` | Rebuilds a session from its log |
+| `session-panel.js` | The Sessions view |
+| `map-view.js` | Changes between the globe and the flat map, and keeps the map sharp |
 | `framing.js` | Decides what the camera shows for each place |
 | `tests/` | Automated tests |
 
@@ -183,4 +324,4 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 
 ## Credits
 
-Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Globe by [CesiumJS](https://cesium.com/platform/cesiumjs/). Search by [Nominatim](https://nominatim.org/) and [Open-Meteo](https://open-meteo.com/). The public services have usage policies ([tiles](https://operations.osmfoundation.org/policies/tiles/), [Nominatim](https://operations.osmfoundation.org/policies/nominatim/)), so use your own endpoints for heavy traffic.
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Globe by [CesiumJS](https://cesium.com/platform/cesiumjs/). Search by [Nominatim](https://nominatim.org/), [Open-Meteo](https://open-meteo.com/), [Overpass](https://overpass-api.de/) and [Wikidata](https://www.wikidata.org/). The public services have usage policies ([tiles](https://operations.osmfoundation.org/policies/tiles/), [Nominatim](https://operations.osmfoundation.org/policies/nominatim/)), so use your own endpoints for heavy traffic.
