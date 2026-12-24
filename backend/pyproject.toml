@@ -22,6 +22,14 @@ documents = [
   "transformers<5",
 ]
 
+# Temporary: docling from docling-project/docling#6042 (flat document structure)
+# and docling-core from docling-project/docling-core#1184, which #6042 needs.
+# Remove these sources and pin the released versions when both are released.
+[tool.uv.sources]
+docling-slim = { git = "https://github.com/docling-project/docling", branch = "fix/flat-document-structure" }
+docling = { git = "https://github.com/docling-project/docling", branch = "fix/flat-document-structure", subdirectory = "packages/docling" }
+docling-core = { git = "https://github.com/docling-project/docling-core", branch = "fix/flatten-keep-heading-notes" }
+
 [tool.uv]
 package = false
 required-version = ">=0.13.13"

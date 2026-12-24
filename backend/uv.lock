@@ -256,19 +256,15 @@ wheels = [
 [[package]]
 name = "docling"
 version = "2.159.1"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/docling-project/docling?subdirectory=packages%2Fdocling&branch=fix%2Fflat-document-structure#72f19f1af85fe440e3862eeaaeb8929be8a345f1" }
 dependencies = [
     { name = "docling-slim", extra = ["standard"] },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/13/90/1e16e94d6172e60704468df9f67368dae75997d44045235d1ad76577240e/docling-2.159.1.tar.gz", hash = "sha256:8131b29b6cad594bc8fa2ef631c5facae57bcfc383830e52736cc27f05c374d5", size = 9315, upload-time = "2026-12-16T13:13:54.714Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/01/95/af574f6251121220578f8da7cb1a0dfb85a67e63e2b4d17aba85bffe5c70/docling-2.159.1-py3-none-any.whl", hash = "sha256:5eab558dfc76785cf489cba7f579a0399bd0466f96fc91cca7b1a410af4e17a3", size = 5367, upload-time = "2026-12-16T13:13:53.485Z" },
 ]
 
 [[package]]
 name = "docling-core"
 version = "2.110.0"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/docling-project/docling-core?branch=fix%2Fflatten-keep-heading-notes#4ac7c864c4473994e8a25a1dccc9b6bb44b18ada" }
 dependencies = [
     { name = "defusedxml" },
     { name = "doclang" },
@@ -284,10 +280,6 @@ dependencies = [
     { name = "tabulate" },
     { name = "typer" },
     { name = "typing-extensions" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/d8/27/59959b664299680ed8d8e1f7291a815cd23b899a2b3eb0fb9710e8af552b/docling_core-2.110.0.tar.gz", hash = "sha256:3b3f0862d40e1621c50e2294fcdc439f7cd1360798745ba2582a6b5176973f8d", size = 560836, upload-time = "2026-12-07T17:07:37.792Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/94/77/23a7aef16a395c8811e07d5130bdbe4c87ad46939ae217850d8bdd3f31b3/docling_core-2.110.0-py3-none-any.whl", hash = "sha256:2f16100582f6abc4d8407acb8101471223288c6f3a2730f507ef529d2e4136b8", size = 371855, upload-time = "2026-12-07T17:07:36.19Z" },
 ]
 
 [package.optional-dependencies]
@@ -361,7 +353,7 @@ wheels = [
 [[package]]
 name = "docling-slim"
 version = "2.159.1"
-source = { registry = "https://pypi.org/simple" }
+source = { git = "https://github.com/docling-project/docling?branch=fix%2Fflat-document-structure#72f19f1af85fe440e3862eeaaeb8929be8a345f1" }
 dependencies = [
     { name = "certifi" },
     { name = "docling-core" },
@@ -372,10 +364,6 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "requests" },
     { name = "tqdm" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/05/11/5e8550f15030ce9e7a2fde94fcc2335a8e17407b4e5bb4e56cd49fd7ee40/docling_slim-2.159.1.tar.gz", hash = "sha256:d8b260e8b3043c6d8b10583f03f5585a4e403b3e6134dc6edbe40b1c9c949d3f", size = 1224216, upload-time = "2026-12-16T13:12:11.347Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/bd/56/49bacaba2eba4b7518f0c732e6e1455bd3cb662c30ba746b5bb9c162cf33/docling_slim-2.159.1-py3-none-any.whl", hash = "sha256:e4fa1333241cca42360792ea2416ae6737cd6ef5d36433bd8dcb22660099b3d4", size = 1453159, upload-time = "2026-12-16T13:12:09.546Z" },
 ]
 
 [package.optional-dependencies]
@@ -467,7 +455,7 @@ documents = [
 
 [package.metadata]
 requires-dist = [
-    { name = "docling-slim", extras = ["convert-core", "format-html"], specifier = "==2.159.1" },
+    { name = "docling-slim", extras = ["convert-core", "format-html"], git = "https://github.com/docling-project/docling?branch=fix%2Fflat-document-structure" },
     { name = "duckdb", specifier = "==2.0.1" },
     { name = "fastapi", specifier = "==0.165.2" },
     { name = "httpx", specifier = "==0.29.0" },
@@ -478,8 +466,8 @@ requires-dist = [
 [package.metadata.requires-dev]
 documents = [
     { name = "accelerate" },
-    { name = "docling", specifier = "==2.159.1" },
-    { name = "docling-core" },
+    { name = "docling", git = "https://github.com/docling-project/docling?subdirectory=packages%2Fdocling&branch=fix%2Fflat-document-structure" },
+    { name = "docling-core", git = "https://github.com/docling-project/docling-core?branch=fix%2Fflatten-keep-heading-notes" },
     { name = "gliner2", specifier = "==1.2.4" },
     { name = "torch" },
     { name = "transformers", specifier = "<5" },
