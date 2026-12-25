@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import samples
-from earth_explorer import formats, workers
+from earth_explorer import formats, pdf_models, workers
 from earth_explorer.converter import ConversionError, convert_file, original_in
 from earth_explorer.formats import GROUPS, TEXT, detect, formats_named
 from earth_explorer.settings import AppError
@@ -135,8 +135,12 @@ class ConvertTest(Folder):
         with self.assertRaisesRegex(ConversionError, "Docling could not read this file"):
             convert_file(self.folder / "broken.docx", "docx", self.folder / "z.dclx")
         self.assertFalse((self.folder / "z.dclx").exists())
-        with self.assertRaisesRegex(ConversionError, "can't read pdf files yet"):
+        # Without Docling's models, a PDF is refused before Docling reads it.
+        with mock.patch.object(pdf_models, "missing", return_value="PDFs and images need Docling's models."), \
+                self.assertRaisesRegex(ConversionError, "need Docling's models"):
             convert_file(self.folder / "broken.docx", "pdf", self.folder / "z.dclx")
+        with self.assertRaisesRegex(ConversionError, "can't read audio files yet"):
+            convert_file(self.folder / "broken.docx", "audio", self.folder / "z.dclx")
 
 
 class WorkerTest(Folder):

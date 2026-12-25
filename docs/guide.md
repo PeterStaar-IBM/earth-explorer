@@ -76,7 +76,7 @@ Web pages that you or a model read are saved as documents. Type `/library` to se
 - **Open** shows the document in the [DocLang viewer](https://github.com/doclang-project/viewer). A document with page images, such as a converted PDF, opens beside its pages; one without, such as a web page, opens for reading. The viewer remembers it when you change its panes.
 - Above the viewer are the tables of the document. **Save as table** makes one of them a table, which you can query, chart, edit and show on the globe.
 - **The same page is read again after a day,** as a new version. Ask the model to read it again sooner.
-- Only public web pages are read: not pages on your computer or local network, and not PDFs yet.
+- Only public addresses are read: not pages on your computer or local network. A model reads PDFs too, when Docling's models are installed (below), of at most 100 pages and 50 MB. Larger PDFs and other files are for `/library add`.
 
 Each document is a folder in `.local/assets/` with a `document.dclx` for each version: a DocLang archive with the converted document and the original page.
 
@@ -85,7 +85,8 @@ Each document is a folder in `.local/assets/` with a `document.dclx` for each ve
 Type `/library add ~/papers`, click **Add files…** in the Library, or drop files and folders on it.
 
 - **An overview comes first:** how many files will be converted, in which formats, how many are new documents or new versions, and what is skipped and why. Nothing is converted before you click **Start**. **Show the files** opens the job, where a check box for each format chooses what is converted.
-- Docling in the app reads DOCX, PPTX, XLSX, OpenDocument, HTML, Markdown, AsciiDoc, CSV, LaTeX, e-mail, EPUB, JATS, USPTO, MediaWiki, WebVTT and iCalendar files, and keeps DCLX files as they are. PDFs and images need Docling's models or Docling Serve, which come in a later version.
+- Docling in the app reads DOCX, PPTX, XLSX, OpenDocument, HTML, Markdown, AsciiDoc, CSV, LaTeX, e-mail, EPUB, JATS, USPTO, MediaWiki, WebVTT and iCalendar files, and keeps DCLX files as they are.
+- **PDFs and images** need Docling's models. Run `npm run setup -- --pdf` once: it installs PyTorch and Docling's layout and table models (about 1.5 GB). After that, PDFs convert on this computer without a network: with the text in reading order, tables, a picture of each page, and OCR for scanned pages. The overview shows the pages and the time it expects, at about 0.5 seconds for each page. Docling Serve comes in a later version.
 - A folder is read with its subfolders. Hidden files and folders, `node_modules`, files that another program is writing, links to folders and files over 500 MB are skipped. A scan stops at 50,000 files.
 - **The same file is never converted twice.** A file that didn't change is skipped. A file that changed becomes a new version. A copy of a file that is in the library, in another place, becomes a second source of the same document; when one copy changes later, it becomes a document of its own.
 - Each file is converted in a separate process, with a time limit, so a damaged file fails alone. The original file is kept inside the DCLX; the file on your disk is never changed.

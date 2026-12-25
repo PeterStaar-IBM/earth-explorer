@@ -66,6 +66,10 @@ class LibraryAddTest(unittest.TestCase):
                       key=lambda asset: asset["origin"]["path"])
 
     def test_a_folder_of_mixed_files(self):
+        # Without Docling's models (npm run setup -- --pdf), a PDF has no converter.
+        missing = mock.patch.object(library_add.pdf_models, "missing", return_value="PDFs need Docling's models.")
+        missing.start()
+        self.addCleanup(missing.stop)
         for name in ("docx", "md", "html", "csv"):
             samples.make(self.papers, name)
         (self.papers / "2019").mkdir()
@@ -94,8 +98,7 @@ class LibraryAddTest(unittest.TestCase):
         self.assertIn("2 being written", lines[-1])
         self.assertIn("1 not a regular file", lines[-1])
         items = self.items(job_no)
-        self.assertEqual(items["scan.pdf"]["reason"],
-                         "PDFs and images need Docling's models (npm run setup -- --pdf) or Docling Serve.")
+        self.assertEqual(items["scan.pdf"]["reason"], "PDFs need Docling's models.")
         self.assertNotIn(".git/HEAD.md", items)
         self.assertEqual(self.documents(), [])
 

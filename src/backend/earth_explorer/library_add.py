@@ -22,7 +22,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
-from earth_explorer import formats, paths, services
+from earth_explorer import formats, paths, pdf_models, services
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore, checked_name
 from earth_explorer.documents import DocumentError, download
@@ -157,8 +157,7 @@ def digest(path: Path) -> str:
 
 
 def route_for(format_name: str, via: str | None) -> tuple[str | None, str | None]:
-    """The converter of a format (plan §4.2): a route, or why there is none. Steps 6 and 7 add the PDF models and
-    Docling Serve."""
+    """The converter of a format (plan §4.2): a route, or why there is none. Step 7 adds Docling Serve."""
     group = formats.GROUP_OF.get(format_name)
     if via == "service":
         return None, "Docling Serve is not set up in this version."
@@ -167,10 +166,29 @@ def route_for(format_name: str, via: str | None) -> tuple[str | None, str | None
     if group in (formats.TEXT, formats.DOCLANG):
         return "app", None
     if group == formats.PAGES:
-        return None, "PDFs and images need Docling's models (npm run setup -- --pdf) or Docling Serve."
+        why = pdf_models.missing()
+        return (None, why) if why else ("app_models", None)
     if group == formats.LEGACY:
         return None, "Old Office files need LibreOffice or Docling Serve."
     return None, "Only Docling Serve reads this format."
+
+
+def page_count(path: Path, format_name: str | None) -> int | None:
+    """The pages of a PDF or an image, for the time estimate of the overview."""
+    if format_name == "pdf":
+        return pdf_models.pdf_pages(path)
+    return 1 if format_name == "image" else None
+
+
+def time_text(pages: int) -> str:
+    """About how long Docling's models take for these pages (measured in step 6, plan §4.3)."""
+    seconds = pdf_models.SECONDS_TO_LOAD + pages * pdf_models.SECONDS_PER_PAGE
+    return "less than a minute" if seconds < 60 else f"about {plural(round(seconds / 60), 'minute')}"
+
+
+def pages_line(rows: list[sqlite3.Row]) -> list[str]:
+    pages = sum(row["pages"] or 0 for row in rows if row["route"] == "app_models")
+    return [f"{plural(pages, 'page')} for Docling's models: {time_text(pages)}."] if pages else []
 
 
 def size_text(size: int) -> str:
@@ -202,6 +220,7 @@ class Found:
     address: str | None = None
     final_url: str | None = None
     content_type: str | None = None
+    pages: int | None = None
 
     def skip(self, code: str, reason: str) -> "Found":
         self.state, self.code, self.reason = "skipped", code, reason
@@ -311,12 +330,12 @@ class LibraryAdd:
                 add_item(db, job_no, ordinal, item.state, item.reason, item.code)
                 db.execute(
                     "INSERT INTO library_add_items (job_no, ordinal, root, locator, relative_path, bytes, modified, "
-                    "sha256, format, route, expected_asset, expected, download, final_url, content_type) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "sha256, format, route, expected_asset, expected, download, final_url, content_type, pages) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (job_no, ordinal, item.root, item.address or str(item.locator), item.relative, item.bytes,
                      item.modified, item.sha256, item.format, item.route, item.expected_asset, item.expected,
                      str(item.locator) if item.address and item.locator != Path() else None, item.final_url,
-                     item.content_type))
+                     item.content_type, item.pages))
             change_job(db, job_no, message=None)
 
         jobs.catalogue.write(write)
@@ -444,6 +463,7 @@ class LibraryAdd:
         if not item.route:
             item.skip("no_converter", reason)
             return
+        item.pages = page_count(item.locator, detected.format)
         try:
             item.sha256 = digest(item.locator)
         except OSError:
@@ -479,7 +499,7 @@ class LibraryAdd:
     def overview(self, db: sqlite3.Connection, job_no: int) -> dict[str, Any]:
         options = self.options(db, job_no)
         rows = db.execute("""
-            SELECT i.format, i.route, i.expected, i.selected, j.state, j.error_code, i.relative_path, i.bytes
+            SELECT i.format, i.route, i.expected, i.selected, j.state, j.error_code, i.relative_path, i.bytes, i.pages
             FROM library_add_items i JOIN job_items j ON j.job_no = i.job_no AND j.ordinal = i.ordinal
             WHERE i.job_no = ?""", (job_no,)).fetchall()
         roots = [row[0] for row in db.execute(
@@ -503,6 +523,7 @@ class LibraryAdd:
                 continue
             names = ", ".join(f"{count:,} {formats.describe(name)['name']}" for name, count in counts.most_common())
             lines.append(f"· {names}: {ROUTES[route]}")
+        lines += pages_line(to_do)
         changes = [plural(expected[name], *words_for) for name, words_for in (
             ("new", ("new document", "new documents")), ("version", ("new version", "new versions")),
             ("split", ("changed copy: becomes a new document", "changed copies: become new documents")),
@@ -757,7 +778,7 @@ class LibraryReconvert:
             asset = self.assets.read(row["asset_id"])
             version = next((item for item in (asset or {}).get("versions", []) if item["number"] == row["number"]), None)
             if not version:
-                results.append((row["ordinal"], "skipped", "in_trash", "It went to the trash.", None, None, None))
+                results.append((row["ordinal"], "skipped", "in_trash", "It went to the trash.", None, None, None, None))
                 continue
             folder = self.assets.staging / f"{EXTRACTED}{job_no}_{row['ordinal']}"
             folder.mkdir(parents=True, exist_ok=True)
@@ -766,7 +787,7 @@ class LibraryReconvert:
                 detected = formats.detect(original)
                 sha256, _ = file_digest(original)
             except (ConversionError, OSError) as error:
-                results.append((row["ordinal"], "skipped", "unreadable", str(error)[:300], None, None, None))
+                results.append((row["ordinal"], "skipped", "unreadable", str(error)[:300], None, None, None, None))
                 continue
             with jobs.catalogue.reading() as db:
                 acquired = db.execute("SELECT original_sha256 FROM acquisitions WHERE asset_id = ? AND number = ?",
@@ -775,37 +796,40 @@ class LibraryReconvert:
             if sha256 != known:
                 # Added as a DCLX: the DCLX is the original, and the file inside it is not.
                 results.append((row["ordinal"], "skipped", "no_converter",
-                                "It was added as a DCLX: there is nothing to convert again.", None, None, str(original)))
+                                "It was added as a DCLX: there is nothing to convert again.", None, None, str(original),
+                                None))
                 continue
             if not detected.format:
                 results.append((row["ordinal"], "skipped", "unsupported", f"Not supported: {detected.reason}.",
-                                None, None, str(original)))
+                                None, None, str(original), None))
                 continue
             route, reason = route_for(detected.format, via)
             state, code = ("planned", None) if route else ("skipped", "no_converter")
-            results.append((row["ordinal"], state, code, reason, detected.format, route, str(original)))
+            results.append((row["ordinal"], state, code, reason, detected.format, route, str(original),
+                            page_count(original, detected.format) if route else None))
 
         def write(db: sqlite3.Connection) -> None:
             if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] != "scanning":
                 return
-            for ordinal, state, code, reason, format_name, route, extracted in results:
+            for ordinal, state, code, reason, format_name, route, extracted, pages in results:
                 db.execute("UPDATE job_items SET state = ?, error_code = ?, reason = ? WHERE job_no = ? AND ordinal = ?",
                            (state, code, reason, job_no, ordinal))
-                db.execute("UPDATE library_reconvert_items SET format = ?, route = ?, extracted = ? "
-                           "WHERE job_no = ? AND ordinal = ?", (format_name, route, extracted, job_no, ordinal))
+                db.execute("UPDATE library_reconvert_items SET format = ?, route = ?, extracted = ?, pages = ? "
+                           "WHERE job_no = ? AND ordinal = ?", (format_name, route, extracted, pages, job_no, ordinal))
             change_job(db, job_no, message=None)
 
         jobs.catalogue.write(write)
 
     def overview(self, db: sqlite3.Connection, job_no: int) -> dict[str, Any]:
         rows = db.execute("""
-            SELECT r.format, r.route, r.result_number, j.state, j.error_code FROM library_reconvert_items r
+            SELECT r.format, r.route, r.result_number, r.pages, j.state, j.error_code FROM library_reconvert_items r
             JOIN job_items j ON j.job_no = r.job_no AND j.ordinal = r.ordinal WHERE r.job_no = ?""", (job_no,)).fetchall()
         # During the scan, an item has no route yet.
         planned = [row for row in rows if row["state"] != "skipped" and row["route"]]
         by_route = Counter(row["route"] for row in planned)
         lines = [f"{plural(len(planned), 'document')} to convert again, each into a new version:"] if planned else []
         lines += [f"· {plural(count, 'document')} {ROUTES[route]}" for route, count in by_route.items()]
+        lines += pages_line(planned)
         skipped = Counter(row["error_code"] for row in rows if row["state"] == "skipped")
         if skipped:
             lines.append("Skipped: " + ", ".join(f"{count} {SKIPPED.get(code, code)}" for code, count in skipped.items()) + ".")

@@ -19,7 +19,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from earth_explorer.formats import GROUP_OF, TEXT
+from earth_explorer.formats import GROUP_OF, PAGES, TEXT
 
 # The parts of a DCLX that are not the original document.
 ARCHIVE_PARTS = ("[Content_Types].xml", "document.xml", "source-metadata.xml")
@@ -41,12 +41,29 @@ def package_version(name: str) -> str | None:
         return None
 
 
+# Page images for the viewer, at 1.5 times 72 dots per inch.
+PAGE_IMAGE_SCALE = 1.5
+
+
 @cache
 def converter_for(name: str) -> Any:
     from docling.datamodel.base_models import InputFormat
     from docling.document_converter import DocumentConverter
 
-    return DocumentConverter(allowed_formats=[InputFormat(name)])
+    if GROUP_OF.get(name) != PAGES:
+        return DocumentConverter(allowed_formats=[InputFormat(name)])
+    # PDFs and images: the layout and table models from the folder that setup filled, without a network.
+    from docling.datamodel.pipeline_options import PdfPipelineOptions
+    from docling.document_converter import ImageFormatOption, PdfFormatOption
+
+    from earth_explorer.pdf_models import models_dir
+
+    options = PdfPipelineOptions(
+        artifacts_path=models_dir(), generate_page_images=True, images_scale=PAGE_IMAGE_SCALE, do_ocr=True,
+        do_table_structure=True,
+    )
+    option = PdfFormatOption if name == "pdf" else ImageFormatOption
+    return DocumentConverter(allowed_formats=[InputFormat(name)], format_options={InputFormat(name): option(pipeline_options=options)})
 
 
 def check_archive(path: Path) -> zipfile.ZipFile:
@@ -135,8 +152,13 @@ def convert_file(source: Path, name: str, target: Path, web_page: bool = False) 
         sha256, size = file_digest(source)
         return {**counts(document), "title": title_of(document, source), "status": "success", "warnings": [],
                 "original_sha256": sha256, "original_bytes": size, **versions()}
-    if GROUP_OF.get(name) not in (TEXT, "doclang"):
+    if GROUP_OF.get(name) not in (TEXT, "doclang", PAGES):
         raise ConversionError(f"Docling in the app can't read {name} files yet.")
+    if GROUP_OF.get(name) == PAGES:
+        from earth_explorer.pdf_models import missing
+
+        if missing():
+            raise ConversionError(missing())
     from docling.datamodel.base_models import ConversionStatus
 
     page = source.read_bytes() if web_page and name == "html" else None

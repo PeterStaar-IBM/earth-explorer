@@ -70,6 +70,8 @@ async def lifespan(app: FastAPI):
         app.state.toolbox.collections = app.state.collections
         app.state.library_add = LibraryAdd(app.state.assets, collections=app.state.collections)
         app.state.library_reconvert = LibraryReconvert(app.state.library_add)
+        # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
+        app.state.toolbox.worker = app.state.library_add.worker
         app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind])
         app.state.toolbox.jobs = app.state.jobs
         # Downloads and originals of jobs that ended before this start go to the trash.

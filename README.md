@@ -24,7 +24,7 @@ npm run setup
 npm start
 ```
 
-Maps and search need an internet connection. See [docs/setup.md](docs/setup.md) for more.
+Maps and search need an internet connection. For PDFs and images in the library, run `npm run setup -- --pdf` once (about 1.5 GB). See [docs/setup.md](docs/setup.md) for more.
 
 **Your data** is in `.local/` in this folder: settings, tables, documents, sessions, and what you deleted. Git ignores it, and only you can read it. See [docs/data.md](docs/data.md).
 
@@ -35,7 +35,7 @@ If you used Earth Explorer before 25 December 2026, close it and run `src/script
 - **Fly:** type a place name, `show me Paris`, or `/go Mount Everest`. Type `/` for all [commands](docs/commands.md).
 - **Ask a chat model:** type `/model` to choose one, then ask *"What is the highest mountain in Switzerland? Show it to me."* The model uses [tools](docs/tools.md) to search and to change the map. See [chat models](docs/guide.md#chat-models).
 - **Keep tables:** searches are saved as tables. Type `/assets` to open, edit, chart and query them, or show them on the globe. See [tables](docs/guide.md#tables).
-- **Read web pages:** type `/library` to add a page; Docling converts it, and its tables can become tables of your own. See [library](docs/guide.md#library).
+- **Build a library:** type `/library add` with files, folders or addresses; Docling converts them, and their tables can become tables of your own. Put documents in `/collections`. See [library](docs/guide.md#library).
 - **Work in sessions:** each session has its own chat and map, and continues after a restart. Type `/sessions` to see what happened, step by step. See [sessions](docs/guide.md#sessions).
 - **Choose your services:** type `/services` to see them, and to use your own addresses or a web search key. See [services](docs/services.md).
 

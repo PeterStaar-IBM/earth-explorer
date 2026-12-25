@@ -291,7 +291,8 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
       actions.append(open, remove);
       row.append(
         create("span", "", `Version ${version.number}`),
-        create("span", "model-detail", `${dateTime(version.created)} · ${count(version.tables ?? 0, "table")} · ${formatSize(version.bytes)}`),
+        create("span", "model-detail", [dateTime(version.created), version.pages ? count(version.pages, "page") : null,
+          count(version.tables ?? 0, "table"), formatSize(version.bytes)].filter(Boolean).join(" · ")),
         actions,
       );
       return row;

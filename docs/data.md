@@ -19,7 +19,7 @@ All data of Earth Explorer is in one folder, the **data home**: `.local/` in the
   _legacy/<date>/           data from before 25 December 2026
 ```
 
-Only `src/backend/earth_explorer/paths.py` knows these folders.
+Only `src/backend/earth_explorer/paths.py` knows these folders. One thing is outside the data home: Docling's models for PDFs (`npm run setup -- --pdf`) are in `~/.cache/docling/models`, or in `$DOCLING_CACHE_DIR/models`, where Docling itself keeps them.
 
 ## Metadata and data
 

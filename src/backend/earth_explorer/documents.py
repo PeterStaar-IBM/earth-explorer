@@ -66,8 +66,13 @@ async def check_public(url: str) -> None:
         raise DocumentError("Pages on this computer or the local network can't be read.")
 
 
-async def fetch_page(client: httpx.AsyncClient, url: str) -> tuple[str, bytes, str]:
-    """Downloads a web page. Returns the final address, the page and its type.
+# read_webpage reads PDFs too (plan §9), but not large ones: those are for /library add.
+MAX_PDF_BYTES = 50_000_000
+PDF_TYPE = "application/pdf"
+
+
+async def fetch_page(client: httpx.AsyncClient, url: str, pdf: bool = False) -> tuple[str, bytes, str]:
+    """Downloads a web page, or with pdf also a PDF. Returns the final address, the content and its type.
 
     Each redirect is checked again, so that a public page can't send the request to a local one.
     """
@@ -84,15 +89,26 @@ async def fetch_page(client: httpx.AsyncClient, url: str) -> tuple[str, bytes, s
                 if not response.is_success:
                     raise DocumentError(f"The site answered with error {response.status_code}.")
                 kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-                if kind not in PAGE_TYPES:
-                    raise DocumentError(f"This is not a web page but {kind or 'an unknown type'}. Only web pages can be read so far, not PDFs.")
+                # A PDF by its type, or by its first bytes when the site gives a general type.
+                maybe_pdf = pdf and (kind == PDF_TYPE or kind in ("", "application/octet-stream", "binary/octet-stream"))
+                if kind not in PAGE_TYPES and not maybe_pdf:
+                    raise DocumentError(
+                        f"This address is not a web page{' or a PDF' if pdf else ''} but {kind or 'an unknown type'}. "
+                        "Ask the user to add it with /library add.")
+                limit = MAX_PDF_BYTES if maybe_pdf else MAX_PAGE_BYTES
                 chunks, size = [], 0
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
-                    if size > MAX_PAGE_BYTES:
-                        raise DocumentError(f"The page is larger than {MAX_PAGE_BYTES // 1_000_000} MB.")
+                    if size > limit:
+                        raise DocumentError(
+                            f"This is larger than {limit // 1_000_000} MB. Ask the user to add it with /library add.")
                     chunks.append(chunk)
-                return str(response.url), b"".join(chunks), kind
+                content = b"".join(chunks)
+                if maybe_pdf:
+                    if not content.startswith(b"%PDF-"):
+                        raise DocumentError("This address is not a web page or a PDF. Ask the user to add it with /library add.")
+                    kind = PDF_TYPE
+                return str(response.url), content, kind
         except httpx.TimeoutException as error:
             raise DocumentError("The site took too long to answer.") from error
         except (httpx.HTTPError, httpx.InvalidURL) as error:

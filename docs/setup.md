@@ -31,6 +31,7 @@ Run it again after a `git pull` that changed `package-lock.json`, `src/backend/u
 | --- | --- |
 | Chat models | Start Ollama or LM Studio, or add any OpenAI-compatible server with `/model`. See [guide.md](guide.md#chat-models) |
 | Web search on the whole web | A Brave Search key or a SearXNG server. See [services.md](services.md#web-search) |
+| PDFs and images in the library | `npm run setup -- --pdf`: installs the dependency group `pdf` (PyTorch and Docling's models, about 1.5 GB) and downloads the models into `~/.cache/docling/models`. A later `npm run setup` keeps them. See [guide.md](guide.md#add-files-and-folders) |
 | The PDF tools | `uv run --project src/backend --locked --group documents …`: the first run installs the `documents` group (Docling, GLiNER2, PyTorch). See [guide.md](guide.md#find-places-in-pdfs) |
 
 ## Where your data is

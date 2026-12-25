@@ -19,7 +19,7 @@ Type `/tools` to see what a model can do:
 | `make_chart` | Draws a histogram, bar, line or scatter chart of a table |
 | `query_wikidata` | Runs a SPARQL query on Wikidata and saves the rows as a table, or looks up ids of items and properties |
 | `search_web` | Searches the web |
-| `read_webpage` | Reads a web page, converts it with Docling, and saves it in the library |
+| `read_webpage` | Reads a web page or a PDF, converts it with Docling, and saves it in the library. A PDF needs Docling's models, and at most 100 pages and 50 MB |
 | `read_document` | Reads more of a document, finds words in it, or saves one of its tables as a table |
 | `list_assets` | Finds tables and documents, also from other sessions, or those of a collection |
 | `list_jobs` | Shows the background jobs, and why items failed. It only reads |

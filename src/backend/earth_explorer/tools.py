@@ -18,19 +18,21 @@ from typing import Any
 
 import httpx
 
-from earth_explorer import services
+from earth_explorer import pdf_models, services
 from earth_explorer.assets import AssetStore, age_of, age_text, reference, search_key
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
 from earth_explorer.collection_store import checked_description, checked_topics
 from earth_explorer.documents import (
-    MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, DocumentError, Library, convert_page, fetch_page, passages,
+    MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, PDF_TYPE, DocumentError, Library, convert_page, download_name, fetch_page,
+    passages,
 )
 from earth_explorer.editing import KINDS, checked_columns, checked_rows, edited
 from earth_explorer.geocoding import Geocoder, result_for
 from earth_explorer.settings import AppError
 from earth_explorer.tables import TableError, distance_km, run_query, with_tag_columns, write_table
 from earth_explorer.trace import fetch, report
+from earth_explorer.workers import ConversionFailed, WorkerStopped
 
 MAX_FEATURES = 100_000
 MAX_WIKIDATA_ITEMS = 2_000
@@ -122,6 +124,8 @@ class Toolbox:
         self.jobs: Any = None
         # The collections (collection_store.py), set by the backend when it starts.
         self.collections: Any = None
+        # The worker process that converts PDFs (workers.py), shared with the jobs; set by the backend.
+        self.worker: Any = None
         self.places: OrderedDict[str, dict[str, Any]] = OrderedDict()
         # The datasets that were used last, by reference.
         self.datasets: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -1288,18 +1292,31 @@ def web_address(wanted: Any) -> str:
     return wanted.strip()
 
 
+# A PDF that a model reads (plan §9): larger ones are for /library add. The time limit is that of a job.
+MAX_PDF_PAGES = 100
+PDF_SECONDS = 600
+
+
+def too_many_pages(pages: int | None) -> str | None:
+    if pages and pages > MAX_PDF_PAGES:
+        return f"This PDF has {pages} pages, more than {MAX_PDF_PAGES}. Ask the user to add it with /library add."
+    return None
+
+
 async def save_webpage(box: Toolbox, url: str, notify: Notify) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Downloads a web page, converts it with Docling, and saves it in the library."""
+    """Downloads a web page or a PDF, converts it with Docling, and saves it in the library."""
     notify({"status": "Downloading the page…"})
     report("api_request", service="Web page", method="GET", url=url, parameters={})
     try:
-        final, page, _ = await fetch_page(box.client, url)
+        final, page, kind = await fetch_page(box.client, url, pdf=True)
     except DocumentError as error:
         report("api_response", service="Web page", error=str(error))
         raise ToolError(str(error)) from error
     report("api_response", service="Web page", status=200, bytes=len(page))
-    notify({"status": "Converting the page with Docling…"})
     origin = {"type": "web", "key": f"web:{url}", "url": url, **({"final_url": final} if final != url else {})}
+    if kind == PDF_TYPE:
+        return await save_pdf(box, origin, final, page, notify)
+    notify({"status": "Converting the page with Docling…"})
     try:
         return await asyncio.to_thread(
             box.assets.add_document, origin, "", lambda target: {
@@ -1311,10 +1328,42 @@ async def save_webpage(box: Toolbox, url: str, notify: Notify) -> tuple[dict[str
         raise ToolError(str(error)) from error
 
 
+async def save_pdf(box: Toolbox, origin: dict[str, Any], final: str, content: bytes,
+                   notify: Notify) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A PDF from an address: converted in the worker with Docling's models, when they are installed."""
+    why = pdf_models.missing()
+    if why or box.worker is None:
+        raise ToolError(f"{why or 'PDFs cannot be read here.'} Or ask the user to add it with /library add.")
+    # The PDF waits in staging/ while it converts, and then goes to the trash: the DCLX keeps the original.
+    folder = box.assets.stage_document()
+    name = download_name(final, "")
+    path = folder / (name if name.lower().endswith(".pdf") else f"{name}.pdf")
+    try:
+        path.write_bytes(content)
+        pages = pdf_models.pdf_pages(path)
+        if too_many_pages(pages):
+            raise ToolError(too_many_pages(pages))
+        notify({"status": f"Converting the PDF ({pages or 'unknown number of'} pages) with Docling…"})
+        return await asyncio.to_thread(
+            box.assets.add_document, origin, "", lambda target: {
+                **box.worker.convert(path, "pdf", target, PDF_SECONDS), "url": final, "format": "pdf",
+            },
+        )
+    except (ConversionFailed, WorkerStopped) as error:
+        raise ToolError(str(error)) from error
+    except DocumentError as error:
+        raise ToolError(str(error)) from error
+    finally:
+        box.assets.discard_staged(folder, "read_")
+
+
 async def read_webpage(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
     url = web_address(arguments.get("url"))
     asset = await asyncio.to_thread(box.assets.find, f"web:{url}", "unstructured")
     saved = asset["versions"][-1] if asset else None
+    if saved and too_many_pages(saved.get("pages")):
+        # Also when /library add saved it: a model reads at most 100 pages.
+        raise ToolError(too_many_pages(saved["pages"]))
     if saved and arguments.get("refresh") is not True and age_of(saved["created"]) < FRESH_FOR:
         report_dataset("reused", asset, saved)
         content = await asyncio.to_thread(describe_document, box, asset, saved, 3_000)
@@ -1762,10 +1811,11 @@ TOOLS = {tool.name: tool for tool in (
         ("query",), (("web_search",),), search_web,
     ),
     Tool(
-        "read_webpage", "Read web page", "Reads a web page, converts it with Docling, and saves it in the library.",
-        "Read a web page that the user named or that search_web found. It is converted with Docling and saved in the "
-        "library as a document. Returns its title, outline, tables and the start of its text, and a document_id for "
-        "read_document. Pages are reused for a day. Only web pages, not PDFs.",
+        "read_webpage", "Read web page", "Reads a web page or a PDF, converts it with Docling, and saves it in the library.",
+        "Read a web page or a PDF that the user named or that search_web found. It is converted with Docling and saved "
+        "in the library as a document. Returns its title, outline, tables and the start of its text, and a document_id "
+        "for read_document. Pages are reused for a day. PDFs need Docling's models, and at most 100 pages and 50 MB; "
+        "other files are for the user to add with /library add.",
         {"url": {"type": "string", "description": "The address, starting with https://"}, "refresh": REFRESH},
         ("url",), (("web_pages",),), read_webpage,
     ),

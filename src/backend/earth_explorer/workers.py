@@ -40,10 +40,9 @@ class WorkerStopped(ConversionFailed):
 
 
 def worker_environment() -> dict[str, str]:
-    return {
-        name: value for name, value in os.environ.items()
-        if name in KEPT_VARIABLES or name.startswith(KEPT_PREFIXES)
-    }
+    kept = {name: value for name, value in os.environ.items() if name in KEPT_VARIABLES or name.startswith(KEPT_PREFIXES)}
+    # The models come from the folder that setup filled: the worker never downloads them.
+    return {**kept, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
 
 
 def memory_of(group: int) -> int:

@@ -14,6 +14,15 @@ dependencies = [
 ]
 
 [dependency-groups]
+# PDFs and images in the app (npm run setup -- --pdf): Docling's layout and table models with PyTorch, and OCR for
+# scanned pages: the Vision framework on macOS, RapidOCR elsewhere. Not installed by default.
+pdf = [
+  "docling-slim[format-pdf,models-local]==2.159.1",
+  "docling-slim[feat-ocr-mac]==2.159.1; sys_platform == 'darwin'",
+  "docling-slim[feat-ocr-rapidocr-onnx]==2.159.1; sys_platform != 'darwin'",
+  # The table model and OCR use OpenCV, which docling-ibm-models has only as an extra.
+  "docling-ibm-models[opencv-python-headless]",
+]
 documents = [
   "docling==2.159.1",
   "docling-core",

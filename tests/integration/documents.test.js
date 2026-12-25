@@ -74,9 +74,9 @@ test("Wikidata queries, web search and web pages become tables and documents", {
     } else if (url.pathname === "/moved") {
       response.writeHead(302, { Location: "/page.html" });
       response.end();
-    } else if (url.pathname === "/file.pdf") {
-      response.writeHead(200, { "Content-Type": "application/pdf" });
-      response.end("%PDF-1.4");
+    } else if (url.pathname === "/file.docx") {
+      response.writeHead(200, { "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+      response.end("PK");
     } else if (url.pathname === "/v1/chat/completions") {
       const chat = JSON.parse(body);
       chats.push(chat);
@@ -172,14 +172,14 @@ test("Wikidata queries, web search and web pages become tables and documents", {
   assert.doesNotMatch(page.start, /Main page|Footer|alert|\[3\]|edit/);
   const document = page.document_id;
 
-  const [found2, part2, table2, saved2, reused2, refused2, pdf2, local2, listed2] = await ask([
+  const [found2, part2, table2, saved2, reused2, refused2, docx2, local2, listed2] = await ask([
     ["read_document", { document, find: "jurassic" }],
     ["read_document", { document }],
     ["read_document", { document, table: 1 }],
     ["read_document", { document, table: 1, save_as: "Periods" }],
     ["read_webpage", { url: `${host}/moved` }],
     ["read_webpage", { url: "file:///etc/hosts" }],
-    ["read_webpage", { url: `${host}/file.pdf` }],
+    ["read_webpage", { url: `${host}/file.docx` }],
     ["read_webpage", { url: "http://10.0.0.1/" }],
     ["list_assets", {}],
   ]);
@@ -191,7 +191,7 @@ test("Wikidata queries, web search and web pages become tables and documents", {
   assert.equal(reused2.document_id, document);
   assert.match(reused2.read, /minute|just now/);
   assert.match(refused2.error, /http/);
-  assert.match(pdf2.error, /application\/pdf/);
+  assert.match(docx2.error, /not a web page or a PDF.*\/library add/);
   assert.match(local2.error, /local network/);
   assert.deepEqual([listed2.documents.length, listed2.documents[0].tables], [1, 1]);
   assert.ok(listed2.tables.some(({ title }) => title === "Periods"));
