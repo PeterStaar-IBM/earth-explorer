@@ -128,6 +128,19 @@ body {
   overflow-wrap: anywhere;
 }
 
+.list-pager {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 0.5rem 1rem;
+  margin-top: 0.75rem;
+}
+
+.list-pager p {
+  margin: 0;
+}
+
 #model-file,
 .page-file {
   margin: 1rem auto 0;

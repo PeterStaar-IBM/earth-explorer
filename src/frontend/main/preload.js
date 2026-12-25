@@ -15,7 +15,9 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   saveService: (id, changes) => ipcRenderer.invoke("backend:saveService", id, changes),
   tools: () => ipcRenderer.invoke("backend:tools"),
   saveTool: (name, enabled) => ipcRenderer.invoke("backend:saveTool", name, enabled),
-  assets: () => ipcRenderer.invoke("assets:list"),
+  // The lists come in pages: without a cursor the first one, else the one after it.
+  assets: (cursor) => ipcRenderer.invoke("assets:list", cursor),
+  assetByReference: (reference) => ipcRenderer.invoke("assets:byReference", reference),
   deleteAsset: (id, version) => ipcRenderer.invoke("assets:delete", id, version),
   // What the map needs to show datasets, or the rows behind a bar of a chart.
   assetMarkers: (assets, selection) => ipcRenderer.invoke("backend:assetMarkers", assets, selection),
@@ -26,7 +28,8 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   editAsset: (asset, columns, rows) => ipcRenderer.invoke("backend:editAsset", asset, columns, rows),
   copyAsset: (asset) => ipcRenderer.invoke("backend:copyAsset", asset),
   // The library: documents such as web pages, converted with Docling.
-  library: () => ipcRenderer.invoke("library:list"),
+  library: (cursor) => ipcRenderer.invoke("library:list", cursor),
+  documentByReference: (reference) => ipcRenderer.invoke("library:byReference", reference),
   addDocument: (url) => ipcRenderer.invoke("library:add", url),
   viewDocument: (reference) => ipcRenderer.invoke("backend:viewDocument", reference),
   documentTable: (reference, table, title) => ipcRenderer.invoke("backend:documentTable", reference, table, title),
@@ -53,7 +56,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   holdEntry: (session, entry) => ipcRenderer.invoke("session:hold", session, entry),
   newSession: () => ipcRenderer.invoke("session:new"),
   openSession: (file) => ipcRenderer.invoke("session:open", file),
-  sessions: () => ipcRenderer.invoke("session:list"),
+  sessions: (cursor) => ipcRenderer.invoke("session:list", cursor),
   session: (file) => ipcRenderer.invoke("session:read", file),
   sessionData: (file, name) => ipcRenderer.invoke("session:data", file, name),
   showSessionData: (file, name) => ipcRenderer.invoke("session:show", file, name),

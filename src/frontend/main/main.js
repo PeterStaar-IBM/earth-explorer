@@ -151,11 +151,13 @@ function registerHandlers(backend) {
     return log.write(entry, data);
   });
   handle("session:hold", ([id, entry], page) => findSession(id, page).log.hold(entry));
-  handle("session:list", () => backend.sessions());
+  handle("session:list", ([cursor]) => backend.sessions(cursor));
   // The backend adds the sessions that use each asset.
-  handle("assets:list", () => backend.assets());
+  handle("assets:list", ([cursor]) => backend.assets(cursor));
+  handle("assets:byReference", ([reference]) => backend.byReference(reference, "structured"));
+  handle("library:byReference", ([reference]) => backend.byReference(reference, "unstructured"));
   handle("assets:delete", ([id, version]) => backend.deleteAsset(id, version));
-  handle("library:list", () => backend.library());
+  handle("library:list", ([cursor]) => backend.library(cursor));
   handle("library:add", ([url]) => backend.addDocument(url));
   handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
   handle("session:data", ([file, name]) => backend.sessionData(file, name));

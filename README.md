@@ -168,7 +168,7 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 
 ## Assets
 
-Each search with `find_features` or `search_wikidata` is saved as a dataset in `.local/assets/`. Type `/assets` to see them, and the sessions that use them.
+Each search with `find_features` or `search_wikidata` is saved as a dataset in `.local/assets/`. The lists of datasets and documents show 50 at a time, the latest first; **Show more** shows the next 50. Type `/assets` to see them, and the sessions that use them.
 
 - **Open table** shows the rows, also from the chat. Click a column to sort by it.
 - **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table of properties with name, date, address, coordinate, price, type: apartment|house|ground and url". A table with the columns `latitude` and `longitude`, or a `coordinate` column, can be shown on the globe.
@@ -214,7 +214,7 @@ Each session has its own chat, memory and map. The name above the chat is the fi
 
 ### Session logs
 
-Each session is saved as its own file in `.local/sessions/`, for example `.local/sessions/2026-12-17_06-11-31.jsonl`. Type `/sessions` to see them all, latest first, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches. Each step is on the disk before the app goes on. The catalogue has an index of the logs, for the list and for the sessions that use a dataset; at start it reads what it doesn't have yet. If the app stopped in the middle of a step, that last line is kept in a file such as `2026-12-17_06-11-31.jsonl.damaged-1`.
+Each session is saved as its own file in `.local/sessions/`, for example `.local/sessions/2026-12-17_06-11-31.jsonl`. Type `/sessions` to see them, latest first and 50 at a time, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches. Each step is on the disk before the app goes on. The catalogue has an index of the logs, for the list and for the sessions that use a dataset; at start it reads what it doesn't have yet. If the app stopped in the middle of a step, that last line is kept in a file such as `2026-12-17_06-11-31.jsonl.damaged-1`.
 
 Each line in a file is a JSON entry with the time and a type:
 
@@ -347,6 +347,7 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `src/frontend/main/viewer-protocol.js` | Serves the DocLang viewer to the app, from `vendor/doclang-viewer/` only |
 | `src/frontend/renderer/viewer/doclang-viewer-config.js`, `src/scripts/fetch-doclang-viewer.sh` | The viewer's settings, and the script that fetches it at a fixed commit |
 | `src/frontend/renderer/chart-view.js` | Draws charts |
+| `src/frontend/renderer/list-pager.js` | "Show more" below a list, and "New items · Refresh" when it changed |
 | `src/frontend/renderer/results.js` | The results on the globe and the list beside it |
 | `src/frontend/renderer/hexagons.js` | Groups many results into hexagons |
 | `src/backend/earth_explorer/main.py` | Local API |

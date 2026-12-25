@@ -1414,20 +1414,25 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
 
 
 async def list_assets(box: Toolbox, _arguments: dict[str, Any], _notify: Notify) -> Outcome:
-    everything = await asyncio.to_thread(box.assets.all)
-    tables = [asset for asset in everything if asset.get("kind", "structured") == "structured"]
-    documents = [asset for asset in everything if asset.get("kind") == "unstructured"]
+    # Only the latest of each kind are read, however many there are.
+    tables = await asyncio.to_thread(box.assets.list_page, "structured", None, MAX_LISTED_ASSETS)
+    documents = await asyncio.to_thread(box.assets.list_page, "unstructured", None, MAX_LISTED_ASSETS)
     listed = [
         {**describe_table_for_model(asset, asset["versions"][-1]), "saved": age_text(asset["versions"][-1]["created"])}
-        for asset in tables[:MAX_LISTED_ASSETS]
+        for asset in tables["assets"]
     ]
     content: dict[str, Any] = {"tables": listed, "documents": [{
         "document_id": reference(asset, asset["versions"][-1]), "title": asset["title"], "url": asset["origin"].get("url"),
         "tables": asset["versions"][-1].get("tables"), "saved": age_text(asset["versions"][-1]["created"]),
-    } for asset in documents[:MAX_LISTED_ASSETS]]}
-    if len(tables) > len(listed):
-        content["note"] = f"These are the latest {len(listed)} of {len(tables)} tables."
-    return content, f"{count_rows(len(tables)).replace('row', 'table')} and {len(documents)} {'document' if len(documents) == 1 else 'documents'}"
+    } for asset in documents["assets"]]}
+    notes = [
+        f"These are the latest {len(found['assets'])} of {found['total']} {name}."
+        for found, name in ((tables, "tables"), (documents, "documents")) if found["total"] > len(found["assets"])
+    ]
+    if notes:
+        content["note"] = " ".join(notes)
+    total = documents["total"]
+    return content, f"{count_rows(tables['total']).replace('row', 'table')} and {total} {'document' if total == 1 else 'documents'}"
 
 
 async def clear_map(_box: Toolbox, _arguments: dict[str, Any], notify: Notify) -> Outcome:

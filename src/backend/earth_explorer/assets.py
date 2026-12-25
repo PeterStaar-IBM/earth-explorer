@@ -35,6 +35,7 @@ import duckdb
 from earth_explorer import paths
 from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
 from earth_explorer.settings import AppError
+from earth_explorer.store import pages
 from earth_explorer.store.database import Catalogue, now
 from earth_explorer.tables import describe_table, read_items, read_rows
 
@@ -53,6 +54,17 @@ WITH_INPUTS = ("derived", "copy", "extracted")
 # What a search can tell the model next to its rows, each in its own place in the catalogue.
 EXTRA_FACTS = {"kind_used", "other_kinds", "years"}
 LIVE = "state = 'live' AND current_number IS NOT NULL"
+
+
+def with_references(asset: dict[str, Any]) -> dict[str, Any]:
+    """An asset as the views get it: each version with its reference, such as 3f0c1a2b_v1."""
+    return {**asset, "versions": [{**version, "reference": reference(asset, version)} for version in asset["versions"]]}
+
+
+def list_revision(db: sqlite3.Connection) -> str:
+    """Changes when an asset is saved, moved to the trash or restored."""
+    count, last = db.execute("SELECT count(*), max(updated) FROM storage_operations WHERE state = 'committed'").fetchone()
+    return f"{count}:{last}"
 
 
 def timestamp() -> str:
@@ -833,9 +845,41 @@ class AssetStore:
                 lambda db, key, details: write_document_facts(db, key, origin, details),
             )
 
-    def overview(self, kind: str = STRUCTURED) -> dict[str, Any]:
-        assets = [
-            {**asset, "versions": [{**version, "reference": reference(asset, version)} for version in asset["versions"]]}
-            for asset in self.all(kind)
-        ]
-        return {"directory": str(self.directory), "assets": assets}
+    # Lists in pages, and one item by its reference
+
+    def list_page(self, kind: str = STRUCTURED, cursor: Any = None, limit: Any = None) -> dict[str, Any]:
+        """The assets of one kind, latest first, a page at a time. The first page also has the total count and size."""
+        size, name = pages.page_size(limit), f"assets:{kind}"
+        after = pages.decode(cursor, name)
+        condition, values = "kind = ?", [KINDS[kind]]
+        if after:
+            condition += " AND (updated, asset_id) < (?, ?)"
+            values += after["last"]
+        with self.catalogue.reading() as db:
+            revision = list_revision(db)
+            rows = db.execute(
+                f"SELECT * FROM assets WHERE {LIVE} AND {condition} ORDER BY updated DESC, asset_id DESC LIMIT ?",
+                (*values, size + 1),
+            ).fetchall()
+            found = {
+                "directory": str(self.directory),
+                "assets": [with_references(asset) for asset in assemble(db, rows[:size])],
+                **pages.page(rows, size, name, ("updated", "asset_id"), revision, after),
+            }
+            if not after:
+                total, size_on_disk = db.execute(
+                    f"SELECT count(DISTINCT a.asset_id), coalesce(sum(v.bytes), 0) FROM assets a "
+                    f"JOIN versions v ON v.asset_id = a.asset_id AND v.state = 'live' WHERE a.{LIVE} AND a.kind = ?",
+                    (KINDS[kind],),
+                ).fetchone()
+                found.update(total=total, bytes=size_on_disk)
+        return found
+
+    def by_reference(self, wanted: Any, kind: str = STRUCTURED) -> dict[str, Any]:
+        """The asset and the version that a reference such as 3f0c1a2b_v1 means, without the list."""
+        found = self.resolve(wanted, kind) if isinstance(wanted, str) else None
+        if not found:
+            what = "table" if kind == STRUCTURED else "document"
+            raise AppError(f"This {what} is no longer here. It may be in the trash.")
+        asset = with_references(found[0])
+        return {"asset": asset, "version": next(version for version in asset["versions"] if version["number"] == found[1]["number"])}

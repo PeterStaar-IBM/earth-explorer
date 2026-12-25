@@ -36,8 +36,11 @@ const { createAssetPanel } = (() => {
     const message = element.querySelector(".page-message");
     const file = element.querySelector(".page-file");
     let latest = 0;
-    let known = [];
+    // The list behind an open table may be older than it: it is loaded again when you go back to it.
+    let stale = true;
+    const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => update("assets") });
 
+    // Loads the first page of the list, or does something that answers with it.
     async function update(method, ...args) {
       if (table.unsaved) {
         message.textContent = "Save or cancel the changes to the table first.";
@@ -47,15 +50,30 @@ const { createAssetPanel } = (() => {
       closeTable();
       message.textContent = "Loading the assets…";
       try {
-        const { directory, assets } = await call(method, ...args);
+        const page = await call(method, ...args);
         if (current !== latest) {
           return;
         }
-        known = assets;
-        cards.replaceChildren(...assets.map(drawAsset));
-        const bytes = assets.flatMap(({ versions }) => versions).reduce((sum, version) => sum + version.bytes, 0);
-        message.textContent = assets.length ? "" : "No datasets yet. Searches add them, and you can ask a chat model to make a table.";
-        file.textContent = `${count(assets.length, "asset")}, ${formatSize(bytes)}. Saved in ${directory}`;
+        stale = false;
+        cards.replaceChildren(...page.assets.map(drawAsset));
+        pager.update(page, true);
+        message.textContent = page.assets.length ? "" : "No datasets yet. Searches add them, and you can ask a chat model to make a table.";
+        file.textContent = `${count(page.total, "asset")}, ${formatSize(page.bytes)}. Saved in ${page.directory}`;
+      } catch (error) {
+        if (current === latest) {
+          message.textContent = error.message;
+        }
+      }
+    }
+
+    async function more(cursor) {
+      const current = ++latest;
+      try {
+        const page = await call("assets", cursor);
+        if (current === latest) {
+          cards.append(...page.assets.map(drawAsset));
+          pager.update(page, false);
+        }
       } catch (error) {
         if (current === latest) {
           message.textContent = error.message;
@@ -114,7 +132,11 @@ const { createAssetPanel } = (() => {
         return;
       }
       closeTable();
-      cards.querySelector("button")?.focus();
+      if (stale) {
+        update("assets");
+      } else {
+        cards.querySelector("button")?.focus();
+      }
     });
 
     function drawVersion(asset, version) {
@@ -160,13 +182,26 @@ const { createAssetPanel } = (() => {
     }
 
     // Opens the table that a reference such as 3f0c1a2b_v1 means, with a chart of it if there is one.
+    // It doesn't need the list, which may not show the table on its first page.
     async function open(reference, chart = null, options = {}) {
-      await update("assets");
-      const asset = known.find(({ versions }) => versions.some((version) => version.reference === reference));
-      if (asset) {
-        await openTable(asset, asset.versions.find((version) => version.reference === reference), chart, options);
-      } else if (!message.textContent) {
-        message.textContent = "This table is no longer here. It may be in the trash.";
+      if (table.unsaved) {
+        message.textContent = "Save or cancel the changes to the table first.";
+        return;
+      }
+      const current = ++latest;
+      message.textContent = "Opening the table…";
+      try {
+        const { asset, version } = await call("assetByReference", reference);
+        if (current === latest) {
+          // A table that was just saved isn't in the list yet.
+          stale = true;
+          await openTable(asset, version, chart, options);
+        }
+      } catch (error) {
+        if (current === latest) {
+          closeTable();
+          message.textContent = error.message;
+        }
       }
     }
 

@@ -88,7 +88,7 @@ class StoreTest(unittest.TestCase):
         """The answer is the same after another run of the app, and in the list."""
         self.reopen()
         self.assertEqual(self.store.read(asset["id"]), asset)
-        listed = next(item for item in self.store.overview(asset["kind"])["assets"] if item["id"] == asset["id"])
+        listed = next(item for item in self.store.list_page(asset["kind"])["assets"] if item["id"] == asset["id"])
         self.assertEqual([version.pop("reference") for version in listed["versions"]],
                          [reference(asset, version) for version in asset["versions"]])
         self.assertEqual(listed, asset)

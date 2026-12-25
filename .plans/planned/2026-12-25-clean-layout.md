@@ -50,6 +50,17 @@
 | The backend adds the sessions of each asset to `/api/assets` and `/api/library`. `withSessions` in `main.js` is gone already in this step. | It read every log for each list. |
 | At quit, the app waits for the writes of its sessions, for at most 3 seconds, before it stops the backend. | The last entries of an answer, such as "stopped", come at quit. |
 
+## Changes while building step 5
+
+| Change | Why |
+| --- | --- |
+| The pages are `GET /api/assets`, `/api/library` and `/api/sessions` with `cursor` and `limit`; the kind is the address, not a parameter. Lookup is `GET /api/assets/by-reference/<ref>?kind=`. | The kinds already had their own addresses; a reference alone doesn't say if a table or a document is wanted. |
+| The total count and size come only with the first page. | They are the only part that grows with the number of assets (16.5 ms of the first page with 20,000 assets). |
+| Each page has the sessions of its own assets, not only an opened asset. | The cards show "Used in"; for 50 assets it is one indexed query. |
+| The revision of the assets list is the number of finished storage operations and the time of the last one; of the sessions list, the number of sessions and the last change. | No extra table or trigger is needed. |
+
+**Measured on this Mac** (median of 20): first page 1.3 ms with 1,000 assets and 16.5 ms with 20,000; any later page under 1 ms; lookup by reference 0.3 ms.
+
 ## 1. What there is now
 
 (Inventory of 25 December 2026; version 1 §1 has the details.)
@@ -273,7 +284,7 @@ docs/
 | **2. Paths and `.local/`** (done 25 Dec) | `paths.py`, `EARTH_EXPLORER_HOME`, `app.lock`, private modes, `move-legacy-data.sh`; settings to `.local/config/`; data still in files as now, but in `.local/` | Tests on a temporary home; a second backend refused |
 | **3. Catalogue** (done 25 Dec) | §4: migrations, write connection, `storage_operations`, `AssetStore` on SQL, no `asset.json`, `places` to `cache.sqlite`, fixtures of all 8 origins | Crash tests on both sides of rename and commit; two saves of the same search at the same time; all tool tests |
 | **4. Sessions** (done 25 Dec) | §5 | Replay and crash tests; an old-format session file in a test |
-| **5. Pages** | §4.4 in API, IPC, panels and `list_assets` | Link to item 51 opens; 1,000 and 20,000 fake assets: backend page < 100 ms (measured on this Mac) |
+| **5. Pages** (done 25 Dec) | §4.4 in API, IPC, panels and `list_assets` | Link to item 51 opens; 1,000 and 20,000 fake assets: backend page < 100 ms (measured on this Mac) |
 | **6. Docs** | §6 | Doc tests pass |
 | **7. Release check** | Start with an empty home; search and save tables; read a web page; trash and restore; stop the backend during a save, start again; resume a conversation; open a link outside the first page; copy `.local/` to another folder and open it with `EARTH_EXPLORER_HOME` | All pass |
 

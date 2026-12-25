@@ -98,28 +98,46 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
     const message = element.querySelector(".page-message");
     const file = element.querySelector(".page-file");
     let latest = 0;
-    let known = [];
+    // The list behind an open document may be older than it: it is loaded again when you go back to it.
+    let stale = true;
+    const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => update("library") });
 
+    // Loads the first page of the list, or does something that answers with it.
     async function update(method, ...args) {
       const current = ++latest;
       closeDocument();
       message.textContent = method === "addDocument" ? "Reading the page and converting it with Docling…" : "Loading the library…";
       try {
-        const { directory, assets, reference } = await call(method, ...args);
+        const page = await call(method, ...args);
         if (current !== latest) {
           return null;
         }
-        known = assets;
-        cards.replaceChildren(...assets.map(drawDocument));
-        const bytes = assets.flatMap(({ versions }) => versions).reduce((sum, version) => sum + version.bytes, 0);
-        message.textContent = assets.length ? "" : "No documents yet. Add a web page, or ask a chat model to read one.";
-        file.textContent = `${count(assets.length, "document")}, ${formatSize(bytes)}. Saved in ${directory}`;
-        return reference ?? null;
+        stale = false;
+        cards.replaceChildren(...page.assets.map(drawDocument));
+        pager.update(page, true);
+        message.textContent = page.assets.length ? "" : "No documents yet. Add a web page, or ask a chat model to read one.";
+        file.textContent = `${count(page.total, "document")}, ${formatSize(page.bytes)}. Saved in ${page.directory}`;
+        return page.reference ?? null;
       } catch (error) {
         if (current === latest) {
           message.textContent = error.message;
         }
         return null;
+      }
+    }
+
+    async function more(cursor) {
+      const current = ++latest;
+      try {
+        const page = await call("library", cursor);
+        if (current === latest) {
+          cards.append(...page.assets.map(drawDocument));
+          pager.update(page, false);
+        }
+      } catch (error) {
+        if (current === latest) {
+          message.textContent = error.message;
+        }
       }
     }
 
@@ -222,7 +240,11 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
 
     back.addEventListener("click", () => {
       closeDocument();
-      cards.querySelector("button")?.focus();
+      if (stale) {
+        update("library");
+      } else {
+        cards.querySelector("button")?.focus();
+      }
     });
 
     function drawVersion(asset, version) {
@@ -269,13 +291,21 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
     }
 
     // Opens the document that a reference such as 3f0c1a2b_v1 means.
+    // Opens the document that a reference means. It doesn't need the list.
     async function open(reference) {
-      await update("library");
-      const asset = known.find(({ versions }) => versions.some((version) => version.reference === reference));
-      if (asset) {
-        await openDocument(asset, asset.versions.find((version) => version.reference === reference));
-      } else if (!message.textContent) {
-        message.textContent = "This document is no longer here. It may be in the trash.";
+      const current = ++latest;
+      message.textContent = "Opening the document…";
+      try {
+        const { asset, version } = await call("documentByReference", reference);
+        if (current === latest) {
+          stale = true;
+          await openDocument(asset, version);
+        }
+      } catch (error) {
+        if (current === latest) {
+          closeDocument();
+          message.textContent = error.message;
+        }
       }
     }
 

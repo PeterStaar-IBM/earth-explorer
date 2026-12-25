@@ -50,6 +50,7 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
   const expand = details.querySelector("#expand-session");
   let latest = 0;
   const back = details.querySelector("#close-session");
+  const pager = createListPager(rows.closest("table"), { onMore: (cursor) => more(cursor), onRefresh: () => load() });
   // The session on screen, and its row.
   let opened = null;
 
@@ -164,26 +165,43 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
     onOpen({ id: id ?? file, file, title: summary });
   });
 
-  return {
-    async load() {
-      const current = ++latest;
-      close();
-      message.textContent = "Loading the sessions…";
-      try {
-        const { directory, sessions } = await call("sessions");
-        if (current !== latest) {
-          return;
-        }
-        rows.replaceChildren(...sessions.map(drawRow));
-        message.textContent = sessions.length ? "" : "No sessions yet.";
-        file.textContent = `Saved in ${directory}`;
-      } catch (error) {
-        if (current === latest) {
-          message.textContent = error.message;
-        }
+  // The first page of the sessions.
+  async function load() {
+    const current = ++latest;
+    close();
+    message.textContent = "Loading the sessions…";
+    try {
+      const page = await call("sessions");
+      if (current !== latest) {
+        return;
       }
-    },
-  };
+      rows.replaceChildren(...page.sessions.map(drawRow));
+      pager.update(page, true);
+      message.textContent = page.sessions.length ? "" : "No sessions yet.";
+      file.textContent = `${page.total.toLocaleString("en")} session${page.total === 1 ? "" : "s"}. Saved in ${page.directory}`;
+    } catch (error) {
+      if (current === latest) {
+        message.textContent = error.message;
+      }
+    }
+  }
+
+  async function more(cursor) {
+    const current = ++latest;
+    try {
+      const page = await call("sessions", cursor);
+      if (current === latest) {
+        rows.append(...page.sessions.map(drawRow));
+        pager.update(page, false);
+      }
+    } catch (error) {
+      if (current === latest) {
+        message.textContent = error.message;
+      }
+    }
+  }
+
+  return { load };
 }
 
 if (typeof module !== "undefined") {

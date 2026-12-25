@@ -20,6 +20,7 @@ from typing import Any
 
 from earth_explorer import paths
 from earth_explorer.settings import AppError
+from earth_explorer.store import pages
 from earth_explorer.store.database import Catalogue
 
 MAX_ENTRY_LENGTH = 1_000_000
@@ -356,14 +357,25 @@ class SessionStore:
                 versions.append(event["number"])
         return used
 
-    def all(self) -> dict[str, Any]:
-        """The sessions, latest first, each with the assets that it used."""
+    def list_page(self, cursor: Any = None, limit: Any = None) -> dict[str, Any]:
+        """The sessions, latest first, a page at a time, each with the assets that it used."""
+        size = pages.page_size(limit)
+        after = pages.decode(cursor, "sessions")
+        condition, values = ("(created, file) < (?, ?)", tuple(after["last"])) if after else ("1", ())
         with self.catalogue.reading() as db:
-            rows = db.execute("SELECT * FROM sessions ORDER BY created DESC, file DESC").fetchall()
-            used = self.used_assets(db, "1", ())
+            count, last = db.execute("SELECT count(*), max(updated) FROM sessions").fetchone()
+            rows = db.execute(
+                f"SELECT * FROM sessions WHERE {condition} ORDER BY created DESC, file DESC LIMIT ?", (*values, size + 1),
+            ).fetchall()
+            shown = rows[:size]
+            used = self.used_assets(
+                db, "session_id IN (SELECT value FROM json_each(?))", (json.dumps([row["session_id"] for row in shown]),),
+            )
         return {
             "directory": str(self.directory),
-            "sessions": [{**self.described(row), "assets": used.get(row["session_id"], {})} for row in rows],
+            "sessions": [{**self.described(row), "assets": used.get(row["session_id"], {})} for row in shown],
+            **pages.page(rows, size, "sessions", ("created", "file"), f"{count}:{last}", after),
+            **({} if after else {"total": count}),
         }
 
     def attach(self, overview: dict[str, Any]) -> dict[str, Any]:

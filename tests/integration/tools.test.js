@@ -324,6 +324,13 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.deepEqual(onMap.sets[0].items, [{ name: "Casa Rossa", lat: 46.54, lon: 10.13, url: "https://example.com/1" }]);
   // The app makes a table, saves the whole table at once, and copies search results.
   const made2 = await backend.createAsset("Visits", [{ name: "site", kind: "text" }]);
+  // A link opens a table without the list; the list comes in pages.
+  const linked = await backend.byReference(made2.reference, "structured");
+  assert.deepEqual([linked.asset.title, linked.version.reference, linked.asset.sessions], ["Visits", made2.reference, []]);
+  await assert.rejects(backend.byReference(made2.reference, "unstructured"), /document is no longer here/);
+  const firstPage = await backend.assets();
+  assert.deepEqual([firstPage.total, firstPage.has_more, firstPage.assets[0].title], [firstPage.assets.length, false, "Visits"]);
+  await assert.rejects(backend.assets("nonsense"), /out of date/);
   const appColumns = [{ name: "site", kind: "text" }, { name: "when", kind: "date" }];
   const saved2 = await backend.editAsset(made2.reference, appColumns, [["Rig 3", "2026-12-18"], ["Rig 4", ""]]);
   assert.deepEqual((await backend.assetRows({ asset: saved2.reference, offset: 0, limit: 10 })).rows, [["Rig 3", "2026-12-18"], ["Rig 4", null]]);

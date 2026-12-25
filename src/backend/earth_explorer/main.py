@@ -176,9 +176,24 @@ async def save_tool(request: Request, payload: dict[str, Any]) -> dict[str, Any]
     return await list_tools(request)
 
 
+def asset_page(request: Request, kind: str, cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
+    """A page of a list, with the sessions that used each asset on it."""
+    found = request.app.state.assets.list_page(kind, cursor, limit)
+    return {"result": request.app.state.sessions.attach(found)}
+
+
 @app.get("/api/assets")
-def list_assets(request: Request) -> dict[str, Any]:
-    return {"result": request.app.state.sessions.attach(request.app.state.assets.overview())}
+def list_assets(request: Request, cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
+    return asset_page(request, "structured", cursor, limit)
+
+
+@app.get("/api/assets/by-reference/{reference}")
+def asset_by_reference(request: Request, reference: str, kind: str = "structured") -> dict[str, Any]:
+    if kind not in ("structured", "unstructured"):
+        raise AppError("There is no such kind of asset.")
+    found = request.app.state.assets.by_reference(reference, kind)
+    attached = request.app.state.sessions.attach({"assets": [found["asset"]]})
+    return {"result": {**found, "asset": attached["assets"][0]}}
 
 
 @app.post("/api/assets/markers")
@@ -214,7 +229,7 @@ def copy_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
 @app.post("/api/assets/delete")
 def delete_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
-    return list_assets(request)
+    return asset_page(request, "structured")
 
 
 # The library: documents, such as web pages that were read.
@@ -227,8 +242,8 @@ def found_document(request: Request, reference: Any) -> tuple[dict[str, Any], di
 
 
 @app.get("/api/library")
-def list_library(request: Request) -> dict[str, Any]:
-    return {"result": request.app.state.sessions.attach(request.app.state.assets.overview("unstructured"))}
+def list_library(request: Request, cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
+    return asset_page(request, "unstructured", cursor, limit)
 
 
 @app.post("/api/library/add")
@@ -237,7 +252,7 @@ async def add_to_library(request: Request, payload: dict[str, Any]) -> dict[str,
         raise AppError("Reading web pages is turned off in /services.")
     box = request.app.state.toolbox
     asset, version = await tools.save_webpage(box, tools.web_address(payload.get("url")), lambda _event: None)
-    return {"result": {"reference": tools.reference(asset, version), **list_library(request)["result"]}}
+    return {"result": {"reference": tools.reference(asset, version), **asset_page(request, "unstructured")["result"]}}
 
 
 @app.post("/api/library/view")
@@ -271,7 +286,7 @@ async def document_table(request: Request, payload: dict[str, Any]) -> dict[str,
 @app.post("/api/library/delete")
 def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
-    return list_library(request)
+    return asset_page(request, "unstructured")
 
 
 @app.post("/api/chat")
@@ -311,8 +326,8 @@ def close_session(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.get("/api/sessions")
-def list_sessions(request: Request) -> dict[str, Any]:
-    return {"result": request.app.state.sessions.all()}
+def list_sessions(request: Request, cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
+    return {"result": request.app.state.sessions.list_page(cursor, limit)}
 
 
 @app.post("/api/sessions/read")

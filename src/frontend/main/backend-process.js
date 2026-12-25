@@ -192,14 +192,15 @@ function startBackend(root, home = dataHome(root)) {
     saveService: (id, { enabled, url, key }) => request("/api/services/save", { id, enabled, url, key }),
     tools: () => request("/api/tools"),
     saveTool: (name, enabled) => request("/api/tools/save", { name, enabled }),
-    assets: () => request("/api/assets"),
+    assets: (cursor) => request(`/api/assets${pageQuery(cursor)}`),
+    byReference: (reference, kind) => request(`/api/assets/by-reference/${encodeURIComponent(reference)}?kind=${kind}`),
     assetMarkers: (assets, selection) => request("/api/assets/markers", { assets, selection }),
     assetRows: (page) => request("/api/assets/rows", page),
     createAsset: (title, columns) => request("/api/assets/create", { title, columns }),
     editAsset: (asset, columns, rows) => request("/api/assets/edit", { asset, columns, rows }),
     copyAsset: (asset) => request("/api/assets/copy", { asset }),
     deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
-    library: () => request("/api/library"),
+    library: (cursor) => request(`/api/library${pageQuery(cursor)}`),
     addDocument: (url) => request("/api/library/add", { url }),
     viewDocument: (reference) => request("/api/library/view", { reference }),
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
@@ -209,11 +210,16 @@ function startBackend(root, home = dataHome(root)) {
     appendSession: (body) => request("/api/sessions/append", body),
     holdSession: (id, file, entry) => request("/api/sessions/hold", { id, file, entry }),
     closeSession: (id) => request("/api/sessions/close", { id }),
-    sessions: () => request("/api/sessions"),
+    sessions: (cursor) => request(`/api/sessions${pageQuery(cursor)}`),
     readSession: (file) => request("/api/sessions/read", { file }),
     sessionData: (file, name) => request("/api/sessions/data", { file, name }),
     showSessionData: (file, name) => request("/api/sessions/show", { file, name }),
   };
+}
+
+// The page of a list after the cursor, or its first page.
+function pageQuery(cursor) {
+  return typeof cursor === "string" && cursor ? `?${new URLSearchParams({ cursor })}` : "";
 }
 
 module.exports = { dataHome, startBackend };

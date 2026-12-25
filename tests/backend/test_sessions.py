@@ -42,7 +42,7 @@ class SessionTest(unittest.TestCase):
         self.open()
 
     def listed(self):
-        return self.store.all()["sessions"]
+        return self.store.list_page()["sessions"]
 
     def test_each_session_has_its_own_private_file(self):
         with self.assertRaisesRegex(AppError, "not valid"):
