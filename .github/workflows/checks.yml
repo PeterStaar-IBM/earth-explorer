@@ -23,4 +23,4 @@ jobs:
       - run: npm run setup
       - run: npm test
       - run: npm audit
-      - run: uv audit --project backend --locked --no-default-groups
+      - run: uv audit --project src/backend --locked --no-default-groups

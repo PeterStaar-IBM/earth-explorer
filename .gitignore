@@ -375,3 +375,8 @@ pyrightconfig.json
 
 # The DocLang viewer, fetched by scripts/fetch-doclang-viewer.sh
 /vendor/doclang-viewer*
+
+# All app data: settings with API keys, databases, assets, sessions (see docs/data.md)
+/.local/
+/.local-*/
+/_legacy/

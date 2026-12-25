@@ -266,11 +266,11 @@ These tools run separately from the app. The first run installs large machine-le
 **1. Convert a PDF to JSON** with [Docling](https://github.com/docling-project/docling):
 
 ```bash
-uv run --project backend --locked --group documents \
-  python backend/scripts/process_pdf_docling.py --input /path/to/report.pdf
+uv run --project src/backend --locked --group documents \
+  python src/backend/scripts/process_pdf_docling.py --input /path/to/report.pdf
 ```
 
-This writes `backend/output/report.docling.json`.
+This writes `src/backend/output/report.docling.json`.
 
 **2. Extract the locations to CSV** with one of three scripts:
 
@@ -281,9 +281,9 @@ This writes `backend/output/report.docling.json`.
 | `extract_locations_gpt_oss_lmstudio.py` | `openai/gpt-oss-20b` | [LM Studio](https://lmstudio.ai/) server running with the model loaded |
 
 ```bash
-uv run --project backend --locked --group documents \
-  python backend/scripts/extract_locations_gliner2.py \
-  --input-json backend/output/report.docling.json
+uv run --project src/backend --locked --group documents \
+  python src/backend/scripts/extract_locations_gliner2.py \
+  --input-json src/backend/output/report.docling.json
 ```
 
 The CSV is saved next to the input file. Run any script with `--help` for its options.
@@ -317,7 +317,8 @@ The tests start the real backend against local stand-ins for the map services an
 <summary><b>Run the backend on its own</b></summary>
 
 ```bash
-uv run --project backend --locked uvicorn backend.main:app --host 127.0.0.1 --port 8000
+cd src/backend
+uv run --locked uvicorn earth_explorer.main:app --host 127.0.0.1 --port 8000
 
 curl -X POST http://127.0.0.1:8000/api/query \
   -H 'Content-Type: application/json' \
@@ -333,43 +334,43 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 
 | Path | Contents |
 | --- | --- |
-| `main.js`, `preload.js` | Electron window, security rules and IPC |
-| `backend-process.js` | Starts, monitors and calls the Python service |
-| `index.html`, `boot.js`, `app.js`, `styles.css` | Globe and chat interface |
-| `commands.js` | The list of chat commands and the input parser |
-| `layout.js` | The views and the chat divider |
-| `model-panel.js` | The Models view |
-| `service-panel.js` | The Services and Tools views |
-| `asset-panel.js`, `table-view.js` | The Assets view and its tables |
-| `library-panel.js` | The Library view, and the DocLang viewer in it |
-| `viewer-protocol.js` | Serves the DocLang viewer to the app, from `vendor/doclang-viewer/` only |
-| `doclang-viewer-config.js`, `scripts/fetch-doclang-viewer.sh` | The viewer's settings, and the script that fetches it at a fixed commit |
-| `chart-view.js` | Draws charts |
-| `results.js` | The results on the globe and the list beside it |
-| `hexagons.js` | Groups many results into hexagons |
-| `backend/main.py` | Local API |
-| `backend/geocoding.py` | Finds places by name |
-| `backend/models.py` | Chat models and `models.yaml` |
-| `backend/services.py` | Online services and `services.yaml` |
-| `backend/tools.py` | The tools for chat models |
-| `backend/assets.py` | Saves and reads datasets and documents |
-| `backend/documents.py` | Reads web pages safely, converts them with Docling, and reads documents |
-| `backend/tables.py` | Reads and writes tables, and runs SQL on them in isolation |
-| `backend/editing.py` | The kinds of column, the values that fit them, and edits |
-| `backend/charts.py` | Calculates the numbers behind a chart |
-| `backend/place_cache.py` | Remembers places and their borders |
-| `backend/trace.py` | Reports requests to services, for the session log |
-| `backend/settings.py` | Reads and saves the settings files |
-| `backend/scripts/` | PDF and location extraction tools |
-| `session-log.js` | Saves and reads the session logs |
-| `session-recorder.js` | Writes each step of an answer to the session log |
-| `conversation.js` | One session: its chat, answers and memory |
-| `session-menu.js` | The menu to switch between sessions |
-| `session-restore.js` | Rebuilds a session from its log |
-| `session-panel.js` | The Sessions view |
-| `map-view.js` | Changes between the globe and the flat map, and keeps the map sharp |
-| `framing.js` | Decides what the camera shows for each place |
-| `tests/` | Automated tests |
+| `src/frontend/main/main.js`, `src/frontend/main/preload.js` | Electron window, security rules and IPC |
+| `src/frontend/main/backend-process.js` | Starts, monitors and calls the Python service |
+| `src/frontend/renderer/index.html`, `src/frontend/renderer/boot.js`, `src/frontend/renderer/app.js`, `src/frontend/renderer/styles.css` | Globe and chat interface |
+| `src/frontend/renderer/commands.js` | The list of chat commands and the input parser |
+| `src/frontend/renderer/layout.js` | The views and the chat divider |
+| `src/frontend/renderer/panels/model-panel.js` | The Models view |
+| `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views |
+| `src/frontend/renderer/panels/asset-panel.js`, `src/frontend/renderer/table-view.js` | The Assets view and its tables |
+| `src/frontend/renderer/panels/library-panel.js` | The Library view, and the DocLang viewer in it |
+| `src/frontend/main/viewer-protocol.js` | Serves the DocLang viewer to the app, from `vendor/doclang-viewer/` only |
+| `src/frontend/renderer/viewer/doclang-viewer-config.js`, `src/scripts/fetch-doclang-viewer.sh` | The viewer's settings, and the script that fetches it at a fixed commit |
+| `src/frontend/renderer/chart-view.js` | Draws charts |
+| `src/frontend/renderer/results.js` | The results on the globe and the list beside it |
+| `src/frontend/renderer/hexagons.js` | Groups many results into hexagons |
+| `src/backend/earth_explorer/main.py` | Local API |
+| `src/backend/earth_explorer/geocoding.py` | Finds places by name |
+| `src/backend/earth_explorer/models.py` | Chat models and `models.yaml` |
+| `src/backend/earth_explorer/services.py` | Online services and `services.yaml` |
+| `src/backend/earth_explorer/tools.py` | The tools for chat models |
+| `src/backend/earth_explorer/assets.py` | Saves and reads datasets and documents |
+| `src/backend/earth_explorer/documents.py` | Reads web pages safely, converts them with Docling, and reads documents |
+| `src/backend/earth_explorer/tables.py` | Reads and writes tables, and runs SQL on them in isolation |
+| `src/backend/earth_explorer/editing.py` | The kinds of column, the values that fit them, and edits |
+| `src/backend/earth_explorer/charts.py` | Calculates the numbers behind a chart |
+| `src/backend/earth_explorer/place_cache.py` | Remembers places and their borders |
+| `src/backend/earth_explorer/trace.py` | Reports requests to services, for the session log |
+| `src/backend/earth_explorer/settings.py` | Reads and saves the settings files |
+| `src/backend/scripts/` | PDF and location extraction tools |
+| `src/frontend/main/session-log.js` | Saves and reads the session logs |
+| `src/frontend/main/session-recorder.js` | Writes each step of an answer to the session log |
+| `src/frontend/renderer/conversation.js` | One session: its chat, answers and memory |
+| `src/frontend/renderer/session-menu.js` | The menu to switch between sessions |
+| `src/frontend/renderer/session-restore.js` | Rebuilds a session from its log |
+| `src/frontend/renderer/panels/session-panel.js` | The Sessions view |
+| `src/frontend/renderer/map-view.js` | Changes between the globe and the flat map, and keeps the map sharp |
+| `src/frontend/renderer/framing.js` | Decides what the camera shows for each place |
+| `tests/frontend/`, `tests/integration/` | Automated tests; the integration tests start the backend |
 
 </details>
 

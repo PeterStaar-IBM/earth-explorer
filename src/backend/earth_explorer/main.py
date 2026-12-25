@@ -1,0 +1,265 @@
+import asyncio
+import base64
+import os
+import re
+import socket
+from contextlib import asynccontextmanager
+from hmac import compare_digest
+from typing import Any
+
+import httpx
+import uvicorn
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from earth_explorer import models, services, tools
+from earth_explorer.assets import AssetStore
+from earth_explorer.documents import archive_for_viewer
+from earth_explorer.geocoding import Geocoder
+from earth_explorer.place_cache import PlaceCache
+from earth_explorer.settings import AppError
+from earth_explorer.tools import Toolbox
+from earth_explorer.trace import listening
+
+USER_AGENT = "EarthExplorer/1.0 (desktop-app)"
+MAX_QUERY_LENGTH = 200
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": os.getenv("EARTH_EXPLORER_USER_AGENT", USER_AGENT),
+    }
+    async with httpx.AsyncClient(headers=headers, timeout=8.0, follow_redirects=True) as client:
+        app.state.client = client
+        app.state.assets = AssetStore()
+        app.state.geocoder = Geocoder(client, PlaceCache(app.state.assets.directory / "places.sqlite"))
+        app.state.toolbox = Toolbox(client, app.state.geocoder, app.state.assets)
+        yield
+
+
+app = FastAPI(title="Earth Explorer Backend", version="1.0.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def require_desktop_token(request: Request, call_next):
+    token = os.environ.get("EARTH_EXPLORER_BACKEND_TOKEN")
+    if token and not compare_digest(
+        request.headers.get("authorization", "").encode(), f"Bearer {token}".encode()
+    ):
+        return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+    return await call_next(request)
+
+
+@app.exception_handler(AppError)
+async def show_error(request: Request, error: AppError) -> JSONResponse:
+    trace = getattr(request.state, "trace", [])
+    return JSONResponse({"detail": str(error), "trace": trace}, status_code=502)
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+def validate_query(value: Any) -> str:
+    q = value.strip() if isinstance(value, str) else ""
+    if not 1 <= len(q) <= MAX_QUERY_LENGTH:
+        raise HTTPException(400, f"Enter a place name between 1 and {MAX_QUERY_LENGTH} characters.")
+    return q
+
+
+async def lookup(request: Request, q: str) -> dict[str, Any]:
+    results = await request.app.state.geocoder.search(q)
+    return {"result": results[0] if results else None}
+
+
+@app.get("/api/geocode")
+async def geocode(request: Request, q: str = Query(..., min_length=1)) -> dict[str, Any]:
+    return await lookup(request, validate_query(q))
+
+
+@app.post("/api/query")
+async def query(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    action = str(payload.get("action", "")).strip().lower()
+    if not action:
+        raise HTTPException(400, "Missing required field: action")
+    if action != "geocode":
+        raise HTTPException(400, f"Unsupported action: {action}")
+    q = validate_query(payload.get("q") or payload.get("query") or payload.get("location"))
+    request.state.trace = []
+    with listening(request.state.trace.append):
+        found = await lookup(request, q)
+    return {"action": action, **found, "trace": request.state.trace}
+
+
+@app.get("/api/models")
+async def list_models(request: Request) -> dict[str, Any]:
+    return {"result": await models.list_models(request.app.state.client)}
+
+
+@app.post("/api/models/save")
+async def save_server(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    models.save_server(payload.get("original"), payload.get("server"))
+    return await list_models(request)
+
+
+@app.post("/api/models/remove")
+async def remove_server(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    models.remove_server(payload.get("name"))
+    return await list_models(request)
+
+
+@app.post("/api/models/use")
+async def use_model(payload: dict[str, Any]) -> dict[str, Any]:
+    name = payload.get("name")
+    models.use_model(str(name) if name else None)
+    return {"result": None}
+
+
+@app.post("/api/models/thinking")
+async def set_thinking(payload: dict[str, Any]) -> dict[str, Any]:
+    models.set_thinking(payload.get("name"), payload.get("level"))
+    return {"result": None}
+
+
+@app.get("/api/services")
+async def list_services(request: Request) -> dict[str, Any]:
+    return {"result": await services.list_services(request.app.state.client)}
+
+
+@app.post("/api/services/save")
+async def save_service(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    services.save_service(payload.get("id"), payload.get("enabled"), payload.get("url"), payload.get("key"))
+    return await list_services(request)
+
+
+@app.get("/api/tools")
+async def list_tools(request: Request) -> dict[str, Any]:
+    return {"result": request.app.state.toolbox.overview()}
+
+
+@app.post("/api/tools/save")
+async def save_tool(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    request.app.state.toolbox.set_enabled(payload.get("name"), payload.get("enabled"))
+    return await list_tools(request)
+
+
+@app.get("/api/assets")
+def list_assets(request: Request) -> dict[str, Any]:
+    return {"result": request.app.state.assets.overview()}
+
+
+@app.post("/api/assets/markers")
+async def asset_markers(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    wanted = payload.get("assets")
+    if not isinstance(wanted, list) or not wanted or not all(isinstance(item, str) for item in wanted):
+        raise HTTPException(400, "Choose a dataset to show.")
+    return {"result": await request.app.state.toolbox.markers(wanted, payload.get("selection"))}
+
+
+@app.post("/api/assets/rows")
+def asset_rows(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.page(
+        payload.get("asset"), payload.get("offset"), payload.get("limit"), payload.get("sort"), payload.get("descending")
+    )}
+
+
+@app.post("/api/assets/create")
+def create_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.create_table(payload.get("title"), payload.get("columns"))}
+
+
+@app.post("/api/assets/edit")
+def edit_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.save_edit(payload.get("asset"), payload.get("columns"), payload.get("rows"))}
+
+
+@app.post("/api/assets/copy")
+def copy_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.assets.copy(payload.get("asset"))}
+
+
+@app.post("/api/assets/delete")
+def delete_asset(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
+    return list_assets(request)
+
+
+# The library: documents, such as web pages that were read.
+
+def found_document(request: Request, reference: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    found = request.app.state.assets.resolve(reference, "unstructured")
+    if not found:
+        raise AppError("This document is no longer here. It may be in the trash.")
+    return found
+
+
+@app.get("/api/library")
+def list_library(request: Request) -> dict[str, Any]:
+    return {"result": request.app.state.assets.overview("unstructured")}
+
+
+@app.post("/api/library/add")
+async def add_to_library(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    if not services.is_enabled("web_pages"):
+        raise AppError("Reading web pages is turned off in /services.")
+    box = request.app.state.toolbox
+    asset, version = await tools.save_webpage(box, tools.web_address(payload.get("url")), lambda _event: None)
+    return {"result": {"reference": tools.reference(asset, version), **list_library(request)["result"]}}
+
+
+@app.post("/api/library/view")
+async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """The DCLX file, for the DocLang viewer, with its tables."""
+    asset, version = found_document(request, payload.get("reference"))
+    box = request.app.state.toolbox
+    path = box.assets.document_path(asset, version)
+
+    def read() -> dict[str, Any]:
+        data, pages = archive_for_viewer(path)
+        name = re.sub(r"[^\w .-]+", "_", asset["title"]).strip()[:100] or "document"
+        return {
+            "name": f"{name}.dclx", "pages": pages, "data": base64.b64encode(data).decode(),
+            "tables": box.library.tables(path),
+        }
+
+    return {"result": await asyncio.to_thread(read)}
+
+
+@app.post("/api/library/table")
+async def document_table(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    asset, version = found_document(request, payload.get("reference"))
+    number, title = payload.get("table"), payload.get("title")
+    if type(number) is not int or not isinstance(title, str) or not 1 <= len(title.strip()) <= 200:
+        raise AppError("Give the number of a table and a name of at most 200 characters.")
+    saved, saved_version, _ = await tools.save_document_table(request.app.state.toolbox, asset, version, number, title.strip())
+    return {"result": {"reference": tools.reference(saved, saved_version)}}
+
+
+@app.post("/api/library/delete")
+def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
+    return list_library(request)
+
+
+@app.post("/api/chat")
+async def chat(request: Request, payload: dict[str, Any]) -> StreamingResponse:
+    name = str(payload.get("model") or "")
+    events = models.chat(request.app.state.client, request.app.state.toolbox, name, payload.get("messages"))
+    return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
+
+
+@app.post("/api/models/prepare")
+async def prepare_model(request: Request, payload: dict[str, Any]) -> StreamingResponse:
+    events = models.prepare(request.app.state.client, request.app.state.toolbox, str(payload.get("name") or ""))
+    return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
+
+
+if __name__ == "__main__":
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        host, port = listener.getsockname()
+        print(f"Earth Explorer backend port: {port}", flush=True)
+        server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, access_log=False))
+        server.run(sockets=[listener])
