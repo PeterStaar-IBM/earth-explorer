@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { existsSync, mkdtempSync, rmSync, statSync } = require("node:fs");
+const { existsSync, mkdtempSync, readFileSync, rmSync, statSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
@@ -88,4 +88,9 @@ test("the desktop backend becomes ready and handles geocoding", { timeout: 30_00
   assert.equal((await backend.geocode("The Town")).display_name, "The Town");
   assert.deepEqual(nominatimRequests.map(({ q }) => q), ["The Town"]);
   await assert.rejects(backend.geocode(" "), /Enter a place name/);
+
+  // A backend that crashes: the app says that it stopped, not "fetch failed".
+  process.kill(Number(readFileSync(path.join(home, "app.lock"), "utf8")), "SIGKILL");
+  await assert.rejects(backend.assets(), /The Earth Explorer backend stopped\. Quit Earth Explorer and start it again\./);
+  await backend.closed;
 });

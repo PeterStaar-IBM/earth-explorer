@@ -71,6 +71,31 @@
 | The tests are `tests/backend/test_docs.py` and `tests/frontend/docs.test.js`. | Tables, routes, tools and services are read from Python; commands and channels from JavaScript. |
 | The old README text "each dataset is a folder with an `asset.json`" is corrected. | There is no `asset.json` since step 3. |
 
+
+## Release check (step 7)
+
+In the real app, on a new data home with only `models.yaml` (the local Ollama model), on 25 December 2026:
+
+| Check | Result |
+| --- | --- |
+| Start with an empty home | Pass: folders 700, catalogue 600, all lists empty |
+| Search and save tables | Pass: `find_features` saved 63 airports; `query_tables` saved 11; New table and an edit made versions 1 and 2 |
+| Read a web page | Pass: "Eocene" converted in 3.4 s, opened in the viewer, 6 tables; one saved as a table |
+| Trash and restore | Pass: a version and a whole table to the trash, both restored with the command in `data.md` |
+| Stop the backend during a save, start again | Pass: `kill -9` when the web page file was half written in `staging/`; at start the operation was `abandoned`, the file in `trash/…/unfinished_…`, nothing half saved in the lists |
+| Resume a conversation | Pass: Continue, then a follow-up question; the model used the table from before the restart |
+| Open a link outside the first page | Pass: with 59 tables, "Open table" in the continued session opened the 59th |
+| Copy `.local/` and open it with `EARTH_EXPLORER_HOME` | Pass: a copy in a folder with a space; tables, rows, documents and the session read; no file names the old folder |
+
+What the check found, and fixed:
+
+| Problem | Fix |
+| --- | --- |
+| The trash command in the docs failed from the top folder (`No module named 'earth_explorer'`) | `uv run --directory src/backend …`; a test runs the command as `data.md` writes it |
+| With a dead backend, the app didn't quit: the window closed, but the quit never finished | The second `app.quit()` runs on the next turn (`setImmediate`). Checked by hand: Electron is not in the tests |
+| When the backend died, the window said "fetch failed", and later "Run npm run setup" | "The Earth Explorer backend stopped. Quit Earth Explorer and start it again."; an integration test kills the backend |
+| `trash` printed nothing for an empty trash | "Nothing in the trash can be restored." |
+
 ## 1. What there is now
 
 (Inventory of 25 December 2026; version 1 §1 has the details.)
@@ -296,7 +321,7 @@ docs/
 | **4. Sessions** (done 25 Dec) | §5 | Replay and crash tests; an old-format session file in a test |
 | **5. Pages** (done 25 Dec) | §4.4 in API, IPC, panels and `list_assets` | Link to item 51 opens; 1,000 and 20,000 fake assets: backend page < 100 ms (measured on this Mac) |
 | **6. Docs** (done 25 Dec) | §6 | Doc tests pass |
-| **7. Release check** | Start with an empty home; search and save tables; read a web page; trash and restore; stop the backend during a save, start again; resume a conversation; open a link outside the first page; copy `.local/` to another folder and open it with `EARTH_EXPLORER_HOME` | All pass |
+| **7. Release check** (done 25 Dec) | Start with an empty home; search and save tables; read a web page; trash and restore; stop the backend during a save, start again; resume a conversation; open a link outside the first page; copy `.local/` to another folder and open it with `EARTH_EXPLORER_HOME` | All pass |
 
 The old data moves to `_legacy` in step 2. After step 7, the library plan (jobs and imports) and the ontology plan build on this.
 

@@ -240,7 +240,9 @@ app.whenReady().then(() => {
     const waited = new Promise((resolve) => setTimeout(resolve, 3000));
     Promise.race([closeSessions(), waited]).finally(() => {
       backend.stop();
-      app.quit();
+      // On the next turn: when the backend is gone, the writes fail at once, and a quit that starts while the
+      // cancelled one is still ending closes the window but never finishes.
+      setImmediate(() => app.quit());
     });
   });
   createWindow(backend);

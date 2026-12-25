@@ -71,8 +71,8 @@ It reads no other folder: files in `assets/` that the catalogue doesn't know are
 Delete never deletes: it moves the version (or the whole asset, with its last version) to `trash/<time>/`. The app never empties the trash. To put something back, close the app, then:
 
 ```bash
-uv run --project src/backend python -m earth_explorer.store trash             # list what can be restored
-uv run --project src/backend python -m earth_explorer.store restore <move_id>
+uv run --directory src/backend python -m earth_explorer.store trash             # list what can be restored
+uv run --directory src/backend python -m earth_explorer.store restore <move_id>
 ```
 
 Moving a folder back by hand does not restore it: the catalogue doesn't know it then. You can delete folders in `trash/` yourself when you no longer want them.

@@ -113,6 +113,14 @@ class DocsTest(unittest.TestCase):
         self.assertGreater(len(files.split()), 50)
         self.assertEqual([name for name in files.split() if f"`{name}`" not in text], [], "Add these to docs/code.md")
 
+    def test_the_trash_command_in_data_md_works_from_the_top_folder(self) -> None:
+        commands = re.findall(r"^(uv run .+? trash)\b", document("data.md"), re.MULTILINE)
+        self.assertEqual(len(commands), 1, "data.md must show the command that lists the trash")
+        # The test may not change the Python environment, so it doesn't sync it.
+        command = commands[0].replace("uv run ", "uv run --no-sync ", 1).split()
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_links_between_the_documents_work(self) -> None:
         broken = []
         for path in [ROOT / "README.md", *sorted(DOCS.glob("*.md"))]:

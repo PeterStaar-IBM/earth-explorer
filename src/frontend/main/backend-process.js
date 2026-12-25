@@ -41,9 +41,13 @@ function startBackend(root, home = dataHome(root)) {
       : "The geocoding service could not start."));
   });
   // "close" comes after the last line of output, so the reason is known by then.
+  // Whether the backend answered once: then it stopped later, for example after a crash, and setup is not the cause.
+  let started = false;
   child.once("close", (code, exitSignal) => {
     console.log(`[backend] exited (${code ?? exitSignal})`);
-    lifetime.abort(new Error(stoppedBecause ?? "The geocoding service stopped. Run npm run setup and restart Earth Explorer."));
+    lifetime.abort(new Error(stoppedBecause ?? (started
+      ? "The Earth Explorer backend stopped. Quit Earth Explorer and start it again."
+      : "The geocoding service stopped. Run npm run setup and restart Earth Explorer.")));
   });
   child.stderr.on("data", (chunk) => process.stderr.write(`[backend] ${chunk}`));
 
@@ -84,6 +88,7 @@ function startBackend(root, home = dataHome(root)) {
             signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)]),
           });
           if (response.ok && (await response.json()).status === "ok") {
+            started = true;
             return host;
           }
         } catch {
@@ -109,13 +114,24 @@ function startBackend(root, home = dataHome(root)) {
   // Sends a POST when there is a body, and a GET otherwise.
   async function send(path, body, stopSignal) {
     const host = await getHost();
-    return fetch(`${host}${path}`, {
-      method: body ? "POST" : "GET",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: body && JSON.stringify(body),
-      redirect: "error",
-      signal: AbortSignal.any([signal, stopSignal]),
-    });
+    try {
+      return await fetch(`${host}${path}`, {
+        method: body ? "POST" : "GET",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: body && JSON.stringify(body),
+        redirect: "error",
+        signal: AbortSignal.any([signal, stopSignal]),
+      });
+    } catch (error) {
+      // A backend that ended answers "fetch failed" before its end is known: wait for it, and say why it ended.
+      if (error instanceof TypeError) {
+        await Promise.race([closed, delay(1_000)]);
+      }
+      if (signal.aborted) {
+        throw signal.reason;
+      }
+      throw error;
+    }
   }
 
   // The trace has the requests to services, for the session log.

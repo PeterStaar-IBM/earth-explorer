@@ -1,7 +1,7 @@
 """What is in the trash, and how to put it back. Close Earth Explorer first.
 
-    uv run --project src/backend python -m earth_explorer.store trash
-    uv run --project src/backend python -m earth_explorer.store restore <move_id>
+    uv run --directory src/backend python -m earth_explorer.store trash
+    uv run --directory src/backend python -m earth_explorer.store restore <move_id>
 """
 
 import sys
@@ -25,7 +25,10 @@ def main(arguments: list[str]) -> int:
         store = AssetStore()
         try:
             if arguments[0] == "trash":
-                for move in store.in_trash():
+                moves = store.in_trash()
+                if not moves:
+                    print("Nothing in the trash can be restored.")
+                for move in moves:
                     what = "the whole " + move["kind"] if move["whole_asset"] else f"version {move['number']}"
                     moved = datetime.fromisoformat(move["moved"]).astimezone().strftime("%Y-%m-%d %H:%M:%S")
                     print(f"{move['move_id']}  {moved}  {move['title']}, {what}")

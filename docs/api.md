@@ -76,7 +76,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 ## IPC
 
-`src/frontend/main/preload.js` gives the window `window.earthExplorer`, with one function for each channel. Each call answers `{"result": …}` or `{"error": "<sentence>"}`, and the preload turns an error into an exception. `main.js` answers only the app's own page in its top frame.
+`src/frontend/main/preload.js` gives the window `window.earthExplorer`, with one function for each channel. Each call answers `{"result": …}` or `{"error": "<sentence>"}`; `call()` in `app.js` turns an error into an exception. `main.js` answers only the app's own page in its top frame.
 
 | Channel | `window.earthExplorer` | What it does |
 | --- | --- | --- |
