@@ -80,9 +80,29 @@ def lock_file() -> Path:
     return home() / "app.lock"
 
 
+# What a data home has. In a folder with anything else, such as your home folder chosen by mistake, the app changes nothing.
+HOME_ENTRIES = {"app.lock", "config", "db", "assets", "sessions", "staging", "trash", "backups", "_legacy"}
+# Files that the system puts in any folder.
+SYSTEM_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
+
+
+def check_home(root: Path) -> None:
+    """Refuses a folder that exists, and has more than a data home has."""
+    if not root.exists():
+        return
+    if not root.is_dir():
+        raise AppError(f"{root} is a file. Set EARTH_EXPLORER_HOME to a folder for Earth Explorer.")
+    other = sorted(entry.name for entry in root.iterdir() if entry.name not in HOME_ENTRIES | SYSTEM_FILES)
+    if other:
+        raise AppError(
+            f"{root} has other files, such as {', '.join(other[:3])}. Choose a new or empty folder for Earth Explorer's "
+            "data, or the one that it uses already.")
+
+
 def prepare() -> Path:
     """Makes the folders of the home, private to you. Returns the home."""
     root = home()
+    check_home(root)
     for folder in (root, config_dir(), db_dir(), assets_dir(), sessions_dir(), staging_dir(), trash_dir()):
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     # mkdir doesn't change a folder that exists, such as a home that you made yourself.

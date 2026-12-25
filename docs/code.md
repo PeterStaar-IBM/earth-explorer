@@ -59,6 +59,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/main/main.js` | Opens the window with its security rules, answers the IPC calls, keeps the open sessions, and quits |
 | `src/frontend/main/preload.js` | Gives the window `window.earthExplorer` |
 | `src/frontend/main/backend-process.js` | Starts, watches and calls the backend, and finds the data home |
+| `src/frontend/main/pending-writes.js` | The session writes still on their way, also of closed windows: the quit waits for them |
 | `src/frontend/main/session-log.js` | Sends the entries of a session to the backend, one after the other |
 | `src/frontend/main/session-recorder.js` | Turns the steps of an answer into session log entries |
 | `src/frontend/main/viewer-protocol.js` | Serves the DocLang viewer at `doclang-viewer://viewer/`, from `vendor/doclang-viewer/` only |

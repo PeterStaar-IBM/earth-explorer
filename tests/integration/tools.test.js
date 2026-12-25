@@ -217,7 +217,8 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.ok(existsSync(path.join(trashed[0], "v1", "data.parquet")));
   assert.ok(existsSync(path.join(trashed[1], "v2", "data.parquet")));
   assert.deepEqual(readdirSync(trashed[1]), ["v2"]);
-  assert.ok(!existsSync(path.join(directory, "assets", dataset.id)));
+  // Only the version folders move to the trash: the asset folder stays, empty.
+  assert.deepEqual(readdirSync(path.join(directory, "assets", dataset.id)), []);
 
   // A search within a distance of a place, with the distance of each result.
   const around = await ask([{ calls: [

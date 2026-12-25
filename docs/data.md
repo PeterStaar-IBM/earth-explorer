@@ -1,6 +1,6 @@
 # Your data
 
-All data of Earth Explorer is in one folder, the **data home**: `.local/` in the repository, or the absolute path in `EARTH_EXPLORER_HOME`. Git ignores `.local/`. The folders are private to you (700) and the files too (600).
+All data of Earth Explorer is in one folder, the **data home**: `.local/` in the repository, or the absolute path in `EARTH_EXPLORER_HOME`. Git ignores `.local/`. A folder that exists must be empty, or a data home already: in a folder with other files, such as your home folder chosen by mistake, the app changes nothing and stops with a message. The folders are private to you (700) and the files too (600).
 
 ```
 .local/
@@ -68,7 +68,7 @@ It reads no other folder: files in `assets/` that the catalogue doesn't know are
 
 ## The trash
 
-Delete never deletes: it moves the version (or the whole asset, with its last version) to `trash/<time>/`. The app never empties the trash. To put something back, close the app, then:
+Delete never deletes: it moves the folder of the version to `trash/<time>/<asset_id>/v<n>`, also the last version of an asset, whose empty folder stays in `assets/`. So versions come back in any order, and a restore never overwrites a version that is there. The app never empties the trash. To put something back, close the app, then:
 
 ```bash
 uv run --directory src/backend python -m earth_explorer.store trash             # list what can be restored

@@ -28,13 +28,20 @@ def encode(list_name: str, last: list[Any], revision: str) -> str:
     return base64.urlsafe_b64encode(text.encode()).decode().rstrip("=")
 
 
-def decode(cursor: Any, list_name: str) -> dict[str, Any] | None:
-    """The cursor of the next page, or None for the first page."""
+# The longest value of a sort key in a cursor: a time, an id or a file name is much shorter.
+MAX_KEY_LENGTH = 500
+
+
+def decode(cursor: Any, list_name: str, key: tuple[str, ...]) -> dict[str, Any] | None:
+    """The cursor of the next page, or None for the first page. Its last item has one text for each column of key."""
     if cursor in (None, ""):
         return None
     try:
         found = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        if found["list"] == list_name and isinstance(found["last"], list) and isinstance(found["revision"], str):
+        last = found["last"]
+        if (found["list"] == list_name and isinstance(found["revision"], str) and isinstance(last, list)
+                and len(last) == len(key)
+                and all(isinstance(value, str) and 0 < len(value) <= MAX_KEY_LENGTH for value in last)):
             return found
     except (TypeError, ValueError, KeyError):
         pass

@@ -101,6 +101,18 @@ class PageTest(unittest.TestCase):
         sessions = pages.encode("sessions", ["x", "y"], "0:None")
         with self.assertRaisesRegex(AppError, "out of date"):
             self.store.list_page(cursor=sessions)
+        # Cursors in the right form, with a wrong last item (Astra R5): never as far as SQL.
+        sessions_store = SessionStore(self.store.catalogue)
+        lists = (
+            ("assets:structured", lambda cursor: self.store.list_page("structured", cursor)),
+            ("assets:unstructured", lambda cursor: self.store.list_page("unstructured", cursor)),
+            ("sessions", lambda cursor: sessions_store.list_page(cursor)),
+        )
+        for name, listed in lists:
+            for last in ([], ["2026-01-01T00:00:00.000Z"], ["a", "b", "c"], [1, "b"], ["a", None], [["a"], "b"],
+                         ["", "b"], ["a" * 501, "b"]):
+                with self.subTest(name=name, last=last), self.assertRaisesRegex(AppError, "out of date"):
+                    listed(pages.encode(name, last, "0:None"))
         for limit in (0, 101, "50", True):
             with self.assertRaisesRegex(AppError, "1 to 100"):
                 self.store.list_page(limit=limit)

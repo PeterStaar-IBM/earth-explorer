@@ -4,6 +4,7 @@ Run from src/backend: uv run python -m unittest discover -s ../../tests/backend
 """
 
 import gzip
+import hashlib
 import json
 import os
 import sqlite3
@@ -305,7 +306,8 @@ class StoreTest(unittest.TestCase):
         self.store.move_to_trash(asset["id"], 2)
         self.assertIsNone(self.store.read(asset["id"]))
         self.assertIsNone(self.store.find(search_key(OVERPASS)))
-        self.assertFalse((self.home / "assets" / asset["id"]).exists())
+        # Only the version folders move: the asset folder stays, empty.
+        self.assertEqual(list((self.home / "assets" / asset["id"]).iterdir()), [])
         with self.assertRaisesRegex(AppError, "no longer exists"):
             self.store.move_to_trash(asset["id"], 2)
         moves = self.store.in_trash()
@@ -327,6 +329,171 @@ class StoreTest(unittest.TestCase):
         self.search()
         with self.assertRaisesRegex(AppError, "same origin"):
             self.store.restore(self.store.in_trash()[0]["move_id"])
+
+    # Moves that fail part of the way (Astra R1), restores in any order (R2), titles (R4)
+
+    def digests(self, asset_id):
+        with self.store.catalogue.reading() as db:
+            return [tuple(row) for row in db.execute(
+                "SELECT number, name, sha256 FROM files WHERE asset_id = ? ORDER BY number, name", (asset_id,))]
+
+    def check_files(self, asset_id):
+        """Each live version is in its folder, with the files that the catalogue knows."""
+        with self.store.catalogue.reading() as db:
+            rows = db.execute("SELECT number, folder FROM versions WHERE asset_id = ? AND state = 'live'", (asset_id,)).fetchall()
+            for number, folder in rows:
+                for name, sha256 in db.execute(
+                        "SELECT name, sha256 FROM files WHERE asset_id = ? AND number = ?", (asset_id, number)):
+                    self.assertEqual(hashlib.sha256((self.home / folder / name).read_bytes()).hexdigest(), sha256)
+
+    def two_versions(self):
+        asset, _ = self.search()
+        self.search(rows=ROWS[:1])
+        return asset["id"]
+
+    def test_a_failed_sync_after_the_rename_finishes_the_move(self):
+        identifier = self.two_versions()
+        with mock.patch.object(assets_module, "sync", side_effect=OSError("injected")):
+            self.store.move_to_trash(identifier, 2)
+        for _ in range(2):
+            self.reopen()
+            self.assertEqual([version["number"] for version in self.store.read(identifier)["versions"]], [1])
+            [move] = self.store.in_trash()
+            self.assertTrue((self.home / move["to_folder"]).is_dir())
+        with mock.patch.object(assets_module, "sync", side_effect=OSError("injected")):
+            self.store.restore(move["move_id"])
+        for _ in range(2):
+            self.reopen()
+            self.assertEqual([version["number"] for version in self.store.read(identifier)["versions"]], [1, 2])
+            self.assertEqual(self.store.in_trash(), [])
+            self.check_files(identifier)
+
+    def test_a_failed_rename_changes_nothing(self):
+        identifier = self.two_versions()
+        with mock.patch.object(Path, "rename", side_effect=OSError("injected")), \
+                self.assertRaisesRegex(AppError, "could not be moved"):
+            self.store.move_to_trash(identifier, 2)
+        for _ in range(2):
+            self.reopen()
+            self.assertEqual([version["number"] for version in self.store.read(identifier)["versions"]], [1, 2])
+            self.assertEqual(self.store.in_trash(), [])
+            self.assertEqual(self.operations()[-1], ("trash", "abandoned"))
+            self.check_files(identifier)
+
+    def test_an_error_after_a_rename_that_worked_finishes_the_move(self):
+        identifier = self.two_versions()
+        rename = Path.rename
+
+        def rename_then_fail(source, target):
+            rename(source, target)
+            raise OSError("injected after the rename")
+
+        for action in ("trash", "restore"):
+            with mock.patch.object(Path, "rename", rename_then_fail):
+                if action == "trash":
+                    self.store.move_to_trash(identifier, 2)
+                else:
+                    self.store.restore(self.store.in_trash()[0]["move_id"])
+            for _ in range(2):
+                self.reopen()
+                numbers = [version["number"] for version in self.store.read(identifier)["versions"]]
+                self.assertEqual(numbers, [1] if action == "trash" else [1, 2])
+                self.assertEqual(len(self.store.in_trash()), 1 if action == "trash" else 0)
+                self.assertEqual(self.operations()[-1], (action, "committed"))
+        self.check_files(identifier)
+
+    def test_restore_in_any_order(self):
+        for first, restart in ((2, False), (1, False), (2, True)):
+            with self.subTest(first=first, restart=restart):
+                identifier = self.store.create_table("Visits", [{"name": "site", "kind": "text"}])["reference"]
+                edited = self.store.save_edit(identifier, [{"name": "site"}], [["x"]])["reference"]
+                asset, _ = self.store.resolve(edited)
+                before = self.digests(asset["id"])
+                self.store.move_to_trash(asset["id"], 2)
+                self.store.move_to_trash(asset["id"], 1)
+                self.assertIsNone(self.store.read(asset["id"]))
+                moves = {move["number"]: move for move in self.store.in_trash() if move["asset_id"] == asset["id"]}
+                self.assertEqual((moves[1]["whole_asset"], moves[2]["whole_asset"]), (1, 0))
+                self.store.restore(moves[first]["move_id"])
+                if restart:
+                    self.reopen()
+                self.store.restore(moves[3 - first]["move_id"])
+                restored = self.store.read(asset["id"])
+                self.assertEqual([version["number"] for version in restored["versions"]], [1, 2])
+                self.assertEqual(self.digests(asset["id"]), before)
+                self.check_files(asset["id"])
+                self.check_round_trip(restored)
+
+    def test_restore_a_whole_folder_from_before_the_fix(self):
+        """Until the fix, the last version moved to the trash with its asset folder."""
+        identifier = self.two_versions()
+        self.store.move_to_trash(identifier, 2)
+        folder = self.store.trash_folder(identifier)
+        self.store.move("trash", identifier, 1, f"assets/{identifier}", str(folder.relative_to(self.home)))
+        moves = {move["number"]: move for move in self.store.in_trash()}
+        self.assertEqual(moves[1]["whole_asset"], 1)
+        self.store.restore(moves[2]["move_id"])
+        self.store.restore(moves[1]["move_id"])
+        self.assertEqual([version["number"] for version in self.store.read(identifier)["versions"]], [1, 2])
+        self.check_files(identifier)
+        # A version that is there already is never overwritten.
+        self.store.move_to_trash(identifier, 1)
+        [move] = self.store.in_trash()
+        (self.home / f"assets/{identifier}/v1").mkdir()
+        with self.assertRaisesRegex(AppError, "exists already"):
+            self.store.restore(move["move_id"])
+
+    def test_the_title_of_a_document_follows_its_current_version(self):
+        origin = {"type": "web", "key": "web:https://example.org/t", "url": "https://example.org/t"}
+
+        def convert(title):
+            def write(target):
+                target.write_bytes(title.encode())
+                return {"title": title, "texts": 1, "tables": 0, "url": origin["url"], "format": "html",
+                        "original_sha256": "ab" * 32, "original_bytes": 1}
+            return write
+
+        document, _ = self.store.add_document(origin, "", convert("one"))
+        self.store.add_document(origin, "", convert("two"))
+        title = lambda: self.store.list_page("unstructured")["assets"][0]["title"]
+        self.store.move_to_trash(document["id"], 2)
+        self.assertEqual(title(), "one")
+        self.store.restore(self.store.in_trash()[0]["move_id"])
+        self.assertEqual(title(), "two")
+        self.store.add_document(origin, "", convert("three"))
+        self.assertEqual(title(), "three")
+        # A table keeps its own title.
+        asset, _ = self.search()
+        self.search(rows=ROWS[:1])
+        self.store.move_to_trash(asset["id"], 2)
+        self.assertEqual(self.store.read(asset["id"])["title"], "Oil wells in 2 areas")
+
+    def test_a_failed_commit_does_not_block_the_next_write(self):
+        catalogue = self.store.catalogue
+        connection = catalogue.connection
+
+        class FailingCommit:
+            armed = True
+
+            def execute(self, sql, *args):
+                if sql == "COMMIT" and FailingCommit.armed:
+                    FailingCommit.armed = False
+                    raise sqlite3.OperationalError("injected")
+                return connection.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(connection, name)
+
+        catalogue.connection = FailingCommit()
+        try:
+            with self.assertRaisesRegex(sqlite3.OperationalError, "injected"):
+                self.search()
+            asset, version = self.search()
+        finally:
+            catalogue.connection = connection
+        self.assertEqual(version["number"], 1)
+        self.reopen()
+        self.assertEqual([found["id"] for found in self.store.all()], [asset["id"]])
 
     # Migrations
 

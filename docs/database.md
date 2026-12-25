@@ -114,7 +114,7 @@ Each move to the trash, for the trash command.
 | --- | --- |
 | `move_id` | A UUID. Primary key. `trash restore <move_id>` uses it |
 | `asset_id`, `number` | The version that moved |
-| `whole_asset` | `1` when the whole asset folder moved, with its last version |
+| `whole_asset` | `1` when it was the last live version, so that the asset went to the trash with it. Older moves took the whole asset folder then; a restore still handles them |
 | `moved` | When |
 | `from_folder`, `to_folder` | Where it was, and where it is in `trash/` |
 | `restored` | When it was put back, or empty |

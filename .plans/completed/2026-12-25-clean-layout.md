@@ -2,6 +2,8 @@
 
 25 December 2026 · Plan, **version 2** · **Done** (all 8 steps, 25 December 2026; see [How each step was executed](#how-each-step-was-executed)) · [Astra's review of version 1](../planned/2026-12-25-clean-layout-review-by-astra.md)
 
+[Post-implementation review by Astra](#9-post-implementation-review-by-astra) · Reviewed by Claude, results in [§9.5](#95-results-of-claudes-review)
+
 **Goal:** before `/library add`, `/jobs` and the ontology, move the app to a clean layout:
 
 1. **All source code in `src/`:** `src/frontend/` and `src/backend/`. At the top stay only `launch.sh` and what the tools need there (`package.json`, `package-lock.json`, `.node-version`, `README.md`, `docs/`, `tests/`).
@@ -352,6 +354,109 @@ The old data moves to `_legacy` in step 2. After step 7, the library plan (jobs 
 
 | Plan | Change |
 | --- | --- |
-| [Library add](../planned/2026-12-25-library-add.md) v3 | Jobs in `catalogue.sqlite`; staging in `.local/staging/`; the store lock and the lookups by key and SHA-256 are done here; `acquisitions` and `conversions` are already in migration 0001. |
+| [Library add](../planned/2026-12-25-library-add.md) v3 | Jobs in `catalogue.sqlite`; staging in `.local/staging/`; the process lock (`app.lock`, one app for each data home) and the lookups by key and SHA-256 are done here. **Not done here:** the store-lock change of its §6.3 (convert outside the lock): `add_document` still holds the store lock while Docling converts (§9, S1); `acquisitions` and `conversions` are already in migration 0001. |
 | [Ontology v2](../planned/2026-12-24-ontology-v2.md) | Its tables go into `catalogue.sqlite`, with foreign keys to `versions`. Its first fill (54 entities from today's data) starts from an empty library, or from data imported again. |
 | [Assets](../planned/2026-12-17-assets.md) | "Folders are the truth" (17 December) is replaced by "SQLite is the truth for metadata; files hold the data". |
+
+---
+
+## 9. Post-implementation review by Astra
+
+25 December 2026 · Reviewed commit `87ddffd` · **Reviewed by Claude** on 25 December 2026: results and fixes in [§9.5](#95-results-of-claudes-review)
+
+**Recommendation.** Keep the new layout and SQLite architecture. The eight implementation steps above are a historical record. Resolve the recovery and session issues below before building on the storage layer. Finish the lock and pagination work before large imports. In particular, §8 overstates completion of the store-lock change.
+
+### 9.1 What I verified
+
+- The full `npm test` run passed all 36 reported tests with local test servers available. SQLite returned `ok` for integrity and no foreign-key violations on the active catalogue. I did not repeat the interactive Electron release checks.
+- The legacy archive contained 25 asset metadata files, 17 Parquet files, 11 DCLX archives and 14 session logs. These are counts, not a byte-for-byte comparison. Starting with an empty catalogue was intentional in version 2.
+- I verified private permissions on the active home (0700), catalogue and model settings (0600), and Git exclusions for model settings and the catalogue WAL.
+- Keep the dedicated writer, snapshot reads, checked migrations, typed metadata, pending version rows before publication, sequence-based session events, direct reference lookup and documentation tests. The additional reproductions below used disposable homes. They are candidates for permanent regression tests.
+
+### 9.2 Reproduced failures
+
+#### R1 · P0 · A successful rename followed by a sync error strands the asset
+
+[AssetStore.move](../../src/backend/earth_explorer/assets.py#L655) handles a failed rename and a failed directory sync with the same exception handler. I saved a table, injected an `OSError` into `sync` after the trash rename, then reopened the store. SQL still reported the asset live. The original path was absent, the trash list was empty and the operation was marked abandoned. The bytes had moved. [Startup recovery](../../src/backend/earth_explorer/assets.py#L610) skips abandoned operations.
+
+Keep the intent recoverable after any potentially successful rename. Sync both affected parent directories. Reconcile source and destination against recorded files and hashes before changing visibility.
+
+| Source | Destination | Recovery decision |
+| --- | --- | --- |
+| Present | Absent | Verify the original, then retry or abandon safely |
+| Absent | Present | Verify the destination and finish the SQL transition once |
+| Present | Present | Preserve both and surface the conflict |
+| Absent | Absent | Report missing data and retain a diagnostic record |
+
+**Regression test.** Inject failures before rename, after rename, during each directory sync and at commit for both trash and restore. Restart twice. Verify one accessible version, consistent catalogue paths and exactly one applicable move record.
+
+#### R2 · P0 · Restoring versions depends on order
+
+Create v1 and v2, trash v2 and then v1, restore v2 and then v1. [Restore](../../src/backend/earth_explorer/assets.py#L690) refuses v1 because restoring v2 recreated the asset directory. The final deletion had moved the whole directory. The [existing test](../../tests/backend/test_store.py#L300) covers the working order.
+
+Move individual version directories consistently, including the last live version. Support existing whole-directory receipts by resolving their version subdirectory and refusing only actual version collisions. Test both orders, a restart between restores, a conflicting live origin and intact checksums. Never overwrite another version.
+
+#### R3 · P0 · Replaying a session request after restart duplicates the message
+
+I appended one user message, recreated the session store and resent the same request ID against the same file. The result was a header and two messages. [SessionStore.append](../../src/backend/earth_explorer/sessions.py#L259) remembers recent answers only in memory. The [current retry test](../../tests/backend/test_sessions.py#L93) exercises a live store.
+
+Add a numbered migration for durable receipts keyed by (session_id, request_id), with sequence number, payload digest and enough information to return the original result. Persist the request ID and digest in the log record so catch-up can recover them after a crash between log sync and SQL commit. Resolve a first-write retry by session ID even if the caller never received the filename. Reject the same ID with a different payload. Retain compatibility with older entries.
+
+**Regression test.** Retry after restart, lost acknowledgement, failed index commit and in-memory eviction. Expect one message, one indexed event where applicable and one referenced attachment. Two intentional identical messages with distinct request IDs must remain separate.
+
+#### R4 · P1 · The current title can describe a trashed version
+
+I saved document v1 titled “one” and v2 titled “two”, then trashed v2. The asset still said “two” while its current version said “one”. [refresh_asset](../../src/backend/earth_explorer/assets.py#L382) updates the number, timestamp and state but omits the title.
+
+Refresh version-derived summary fields from the latest live version in the same transaction. Preserve table titles and the highest allocated version number. Verify list, detail and model output after trash, restore and the next save.
+
+#### R5 · P2 · An invalid cursor reaches SQLite
+
+A correctly encoded cursor with an empty sort tuple raised `sqlite3.ProgrammingError`. [The decoder](../../src/backend/earth_explorer/store/pages.py#L31) accepts any list length. Validate the expected arity, scalar types, timestamp, identifier, scope and size before binding. Test empty, oversized and wrong-type tuples on all list endpoints. Return a controlled refresh message.
+
+### 9.3 Scalability and code-inspection findings
+
+These findings concern implementation paths and test coverage. The query plan below was checked directly. The UI, concurrency and shutdown risks still need targeted measurements or failure tests.
+
+| ID | Finding | Proposed change and acceptance test |
+| --- | --- | --- |
+| S1 · P1 | [Document conversion](../../src/backend/earth_explorer/assets.py#L833) and [table staging](../../src/backend/earth_explorer/assets.py#L713) still run under the shared asset lock. SQLite transactions are short, but an unrelated mutation waits for conversion. | Reserve under short coordination, stage outside the global lock, then verify expected state and publish under coordination. Serialize competing work for one origin. Block a fake converter and prove an unrelated save finishes before releasing it. Also test concurrent deletion and stale publication. |
+| S2 · P1 | [Every asset page](../../src/backend/earth_explorer/assets.py#L64) computes count and maximum timestamp across committed operations. SQLite reported `SCAN storage_operations`. [Session paging](../../src/backend/earth_explorer/sessions.py#L360) also aggregates for each page. The [20,000-asset fixture](../../tests/backend/test_pages.py#L34) creates no operation history. | Use transactional revision counters by scope for tables, documents and sessions. Read one row per page. Populate realistic operation and session histories in benchmarks. Verify a document save does not invalidate a table cursor. |
+| S3 · P1 | [Assembly](../../src/backend/earth_explorer/assets.py#L356) loads all live versions and their facts. [Session attachment](../../src/backend/earth_explorer/sessions.py#L381) returns all related sessions. Fifty assets with 100 versions and 50 columns each can involve 250,000 column records. | Return current summaries and counts. Fetch version details on demand and page histories and usage separately. Preserve reference lookup. Measure response bytes, SQL work and time to render with long histories. |
+| S4 · P1 | [list_assets](../../src/backend/earth_explorer/tools.py#L1416) always asks for the first 40 of each kind. It reports totals without exposing continuation. | Add kind, bounded limit, cursor and indexed title search. Preserve the existing default call. Demonstrate discovery of an older asset without first knowing its reference. |
+| S5 · P2 | [Library](../../src/frontend/renderer/panels/library-panel.js#L129) and [asset](../../src/frontend/renderer/panels/asset-panel.js#L69) panels append cards indefinitely. | Use Previous/Next with bounded page caching or a virtualized list. Preserve the visible anchor on return. Do not append a changed page to an older generation. Measure DOM nodes and memory after 200 page changes. |
+| S6 · P2 | [Window close](../../src/frontend/main/main.js#L40) removes sessions immediately. A subsequent quit can see an empty session map while earlier close promises are pending. | Track outstanding closes separately. Drain them during quit within the documented timeout and report failures. Exercise a slow final write followed by immediate quit. |
+| S7 · P2 | [prepare](../../src/backend/earth_explorer/paths.py#L83) changes permissions on an existing data root, including a mistakenly selected general-purpose directory. | Validate ownership and recognizable application contents before modifying an existing root. Accept existing valid homes and fresh dedicated directories. Verify a populated unrelated directory remains untouched. |
+| S8 · P2 | [Catalogue.transaction](../../src/backend/earth_explorer/store/database.py#L124) executes COMMIT outside the rollback handler. A failed commit may leave the shared connection in a transaction. | Protect commit as well as the callback. Roll back when still in a transaction and replace an unusable writer connection. Inject a commit failure and verify the next write succeeds. |
+
+### 9.4 Handoff to Claude
+
+Please check the findings against the reviewed commit and any subsequent fixes. Record the disposition of each ID, the regression test or measurement, and the fixing commit where applicable. Keep this review pending until the results are recorded.
+
+- [ ] **First, persistence.** Reproduce R1–R3 on isolated homes. Add failing tests, fix the implementation and repeat recovery twice. Include R4 and S8 in the storage pass.
+- [ ] **Before bulk imports.** Verify S1–S4. Measure first and deep pages with real operation history, long version histories, linked sessions and concurrent writes. Compare backend p95 with the proposed 100 ms target and visible-page p95 with 200 ms. Record machine and dataset sizes. The existing automated ceiling is 500 ms per measured call.
+- [ ] **Release checks.** Cover R5 and S5–S7, run the full suite and repeat the interactive close, restore, off-page navigation and large-list checks. Update §8 and the storage documentation to match verified behaviour.
+
+Some list and conversion work overlaps the library plan. Keep the original completion record and track corrective work separately.
+
+### 9.5 Results of Claude's review
+
+Checked against commit `87ddffd`, on scratch homes, with scripts that use the real store. One line for each finding. Each fix came with a regression test that failed before the fix (except `test_a_failed_rename_changes_nothing`, a guard for what already worked).
+
+| ID | Astra | Claude | Result | Decision | Regression test or measurement | Fix |
+| --- | --- | --- | --- | --- | --- | --- |
+| R1 | P0 | P1 | Reproduced: after the failed sync the asset is `live`, its folder is gone, the file is in `trash/`, and the trash list doesn't show it. No bytes are lost; it needs an I/O error after a successful rename | Fix now: after a rename, never `abandoned`; recovery finishes the move | Failures before the rename, after it, and at each sync, for trash and restore, then two restarts || Fixed: `move()` abandons only when the folder did not move; a failed sync is logged. `test_a_failed_sync_after_the_rename_finishes_the_move`, `test_an_error_after_a_rename_that_worked_finishes_the_move`, `test_a_failed_rename_changes_nothing` |
+| R2 | P0 | P1 | Reproduced: trash v2 then v1, restore v2 then v1: "assets/… exists already". No data loss | Fix now: restore a version into an asset folder that exists, refuse only a version that exists | Both orders, a restart between the restores, checksums intact || Fixed: only version folders move, also the last one; a restore of an old whole-asset move goes into the existing folder. `test_restore_in_any_order`, `test_restore_a_whole_folder_from_before_the_fix`; also checked with the trash command |
+| R3 | P0 | P3 | True in the code, but not reachable through the app: the adapter sends again only once, to the same backend process, and after a crash the app must restart | Later, with the job workers of the library plan, which send again across restarts | – | |
+| R4 | P1 | P2 | Reproduced: the document says "two"; its only version is "one" | Fix now: the title of a document follows its current version | Trash v2, restore it, save v3 || Fixed: `refresh_asset` sets the title of a document from its current version. `test_the_title_of_a_document_follows_its_current_version` |
+| R5 | P2 | P3 | Reproduced: `ProgrammingError` (HTTP 500). Only a cursor made by hand does this | Fix now: check the cursor before SQL | Empty, too long and wrong types, for all lists || Fixed: `pages.decode` accepts only one non-empty text (500 characters at most) for each sort column. `test_wrong_cursors_and_sizes` |
+| S1 | P1 | P1 | Confirmed: Docling runs inside `add_document` under the store lock; a page of 3 s blocks every other save | In the library plan, step 1 (its §6.3) | Its own test: a blocked converter doesn't stop another save | |
+| S2 | P1 | P2 | Confirmed and measured: the step 5 fixture had no operation history. With 20,000 tables and 60,000 operations, a later page takes 5.5 ms instead of under 1 ms, growing with the history | Before bulk imports: a revision counter for each list | Pages with real operation and session history | |
+| S3 | P1 | P2 | Correct in the code: a page has all live versions of each asset and their facts. Not measured | Before bulk imports, after a measurement with long histories | Response size and time with 100 versions of 50 columns | |
+| S4 | P1 | P2 | Correct: `list_assets` can't continue past 40 | In the library plan | Find an older asset without its reference | |
+| S5 | P2 | P3 | Correct: "Show more" adds cards without end | Later | DOM size after many pages | |
+| S6 | P2 | P2 | Confirmed, and it is the normal path on Linux and Windows: closing the window starts the session writes, and the quit that follows stops the backend without waiting for them | Fix now: the quit waits for the writes of closed windows too | A slow last write, then quit || Fixed: `pending-writes.js`; the quit waits for the writes of closed windows too, for at most 3 s. `tests/frontend/pending-writes.test.js`; quit checked in the app |
+| S7 | P2 | P2 | Confirmed: `EARTH_EXPLORER_HOME=$HOME` would make your home folder private and add the app's folders to it | Fix now: change only a new or empty folder, or one that is already a data home | An unrelated folder with files stays unchanged || Fixed: `paths.check_home` refuses a folder with other files, before anything changes. `tests/backend/test_paths.py`; checked in the app |
+| S8 | P2 | P1 | Reproduced: after one failed `COMMIT`, every later write fails ("cannot start a transaction within a transaction") until a restart | Fix now: roll back after a failed commit | One failed commit, then a write that works || Fixed: `COMMIT` is inside the rollback handler. `test_a_failed_commit_does_not_block_the_next_write` |
+| §8 | – | – | Correct: §8 said the store lock was done; only the process lock is | §8 corrected | – | |
+

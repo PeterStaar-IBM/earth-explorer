@@ -126,10 +126,12 @@ class Catalogue:
         db.execute("BEGIN IMMEDIATE")
         try:
             result = change(db)
+            db.execute("COMMIT")
         except BaseException:
-            db.execute("ROLLBACK")
+            # Also after a failed COMMIT: else the connection stays in the transaction, and no write works again.
+            if db.in_transaction:
+                db.execute("ROLLBACK")
             raise
-        db.execute("COMMIT")
         return result
 
     @contextmanager

@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -380,10 +381,15 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
 
 
 def refresh_asset(db: sqlite3.Connection, asset_id: str) -> None:
-    """The current version of an asset is its latest live one. An asset without one is in the trash."""
+    """The current version of an asset is its latest live one. An asset without one is in the trash.
+
+    A document has the title of its current version. A table version has no title of its own, so a table keeps its.
+    """
     db.execute("""
         UPDATE assets SET
           current_number = (SELECT max(number) FROM versions WHERE asset_id = ?1 AND state = 'live'),
+          title = coalesce(
+            (SELECT title FROM versions WHERE asset_id = ?1 AND state = 'live' ORDER BY number DESC LIMIT 1), title),
           updated = coalesce(
             (SELECT created FROM versions WHERE asset_id = ?1 AND state = 'live' ORDER BY number DESC LIMIT 1), updated),
           state = CASE WHEN EXISTS (SELECT 1 FROM versions WHERE asset_id = ?1 AND state = 'live') THEN 'live' ELSE 'trash' END
@@ -425,20 +431,26 @@ def new_asset_id(db: sqlite3.Connection) -> str:
 def commit_move(db: sqlite3.Connection, operation: dict[str, Any]) -> None:
     """The rows of a move to or from the trash, once its folder has moved."""
     asset_id, number = operation["asset_id"], operation["number"]
+    # Before the fix of Astra's R2, the last version moved with its asset folder: then a folder is the asset's.
+    whole_folder = f"assets/{asset_id}" in (operation["source_folder"], operation["target_folder"])
     if operation["action"] == "trash":
-        whole = operation["source_folder"] == f"assets/{asset_id}"
+        # whole_asset: the version was the last live one, so the asset went to the trash with it.
+        whole = whole_folder or not db.execute(
+            "SELECT 1 FROM versions WHERE asset_id = ? AND number != ? AND state = 'live'", (asset_id, number),
+        ).fetchone()
         insert(db, "trash_moves", {
             "move_id": operation["operation_id"], "asset_id": asset_id, "number": number, "whole_asset": int(whole),
             "moved": now(), "from_folder": operation["source_folder"], "to_folder": operation["target_folder"],
             "restored": None,
         })
-        folder, state = operation["target_folder"] + (f"/v{number}" if whole else ""), "trash"
+        folder, state = operation["target_folder"] + (f"/v{number}" if whole_folder else ""), "trash"
     else:
+        # A version is in the trash at most once.
         move = db.execute(
-            "SELECT * FROM trash_moves WHERE to_folder = ? AND restored IS NULL", (operation["source_folder"],),
+            "SELECT move_id FROM trash_moves WHERE asset_id = ? AND number = ? AND restored IS NULL", (asset_id, number),
         ).fetchone()
         db.execute("UPDATE trash_moves SET restored = ? WHERE move_id = ?", (now(), move["move_id"]))
-        folder, state = operation["target_folder"] + (f"/v{number}" if move["whole_asset"] else ""), "live"
+        folder, state = operation["target_folder"] + (f"/v{number}" if whole_folder else ""), "live"
     db.execute("UPDATE versions SET state = ?, folder = ? WHERE asset_id = ? AND number = ?", (state, folder, asset_id, number))
     refresh_asset(db, asset_id)
     set_state(db, operation, "committed")
@@ -566,11 +578,7 @@ class AssetStore:
         def change(db: sqlite3.Connection) -> None:
             key = (operation["asset_id"], operation["number"])
             db.execute("UPDATE versions SET state = 'live' WHERE asset_id = ? AND number = ?", key)
-            # A document has the title of its latest version.
-            db.execute(
-                "UPDATE assets SET title = coalesce((SELECT title FROM versions WHERE asset_id = ?1 AND number = ?2), title) "
-                "WHERE asset_id = ?1", key,
-            )
+            # Also the title of a document, from its new version.
             refresh_asset(db, operation["asset_id"])
             set_state(db, operation, "committed")
 
@@ -653,14 +661,23 @@ class AssetStore:
         raise AssertionError
 
     def move(self, action: str, asset_id: str, number: int, source: str, target: str) -> None:
+        """Moves a folder to or from the trash. Once the folder has moved, the move is always finished."""
         operation = self.catalogue.write(lambda db: new_operation(db, action, asset_id, number, source, target))
+        source_path, target_path = self.home / source, self.home / target
         try:
-            (self.home / target).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            (self.home / source).rename(self.home / target)
-            sync((self.home / target).parent)
+            target_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            source_path.rename(target_path)
         except OSError:
-            self.catalogue.write(lambda db: set_state(db, operation, "abandoned"))
-            raise
+            # An error can also come after the rename: what is on the disk decides.
+            if source_path.exists() or not target_path.exists():
+                self.catalogue.write(lambda db: set_state(db, operation, "abandoned"))
+                raise
+        for folder in dict.fromkeys((target_path.parent, source_path.parent)):
+            try:
+                sync(folder)
+            except OSError as error:
+                # The rename is done, and the catalogue must say so. Only a power cut could still undo it.
+                print(f"Earth Explorer: {folder} could not be synced: {error}", file=sys.stderr)
         self.catalogue.write(lambda db: commit_move(db, operation))
 
     def move_to_trash(self, identifier: Any, number: Any) -> None:
@@ -670,12 +687,10 @@ class AssetStore:
             numbers = [version["number"] for version in asset["versions"]] if asset else []
             if type(number) is not int or number not in numbers:
                 raise AppError("This dataset no longer exists.")
-            folder = self.trash_folder(identifier)
-            whole = len(numbers) == 1
-            source = f"assets/{identifier}" if whole else f"assets/{identifier}/v{number}"
-            target = folder if whole else folder / f"v{number}"
+            # Only the folder of the version moves, also of the last one, so that versions come back in any order.
+            target = self.trash_folder(identifier) / f"v{number}"
             try:
-                self.move("trash", identifier, number, source, str(target.relative_to(self.home)))
+                self.move("trash", identifier, number, f"assets/{identifier}/v{number}", str(target.relative_to(self.home)))
             except OSError as error:
                 raise AppError("This dataset could not be moved to the trash.") from error
 
@@ -701,11 +716,15 @@ class AssetStore:
                 raise AppError(f"The trash has nothing called {move_id}.")
             if other:
                 raise AppError(f"“{other['title']}” has the same origin. Move it to the trash first.")
-            if (self.home / move["from_folder"]).exists():
-                raise AppError(f"{move['from_folder']} exists already.")
-            if not (self.home / move["to_folder"]).is_dir():
-                raise AppError(f"{move['to_folder']} is no longer in the trash.")
-            self.move("restore", move["asset_id"], move["number"], move["to_folder"], move["from_folder"])
+            source, target = move["to_folder"], move["from_folder"]
+            if target == f"assets/{move['asset_id']}" and (self.home / target).exists():
+                # A whole asset folder from before the fix of R2, and other versions came back first.
+                source, target = f"{source}/v{move['number']}", f"{target}/v{move['number']}"
+            if (self.home / target).exists():
+                raise AppError(f"{target} exists already.")
+            if not (self.home / source).is_dir():
+                raise AppError(f"{source} is no longer in the trash.")
+            self.move("restore", move["asset_id"], move["number"], source, target)
             return self.read(move["asset_id"])
 
     # Tables
@@ -849,8 +868,8 @@ class AssetStore:
 
     def list_page(self, kind: str = STRUCTURED, cursor: Any = None, limit: Any = None) -> dict[str, Any]:
         """The assets of one kind, latest first, a page at a time. The first page also has the total count and size."""
-        size, name = pages.page_size(limit), f"assets:{kind}"
-        after = pages.decode(cursor, name)
+        size, name, key = pages.page_size(limit), f"assets:{kind}", ("updated", "asset_id")
+        after = pages.decode(cursor, name, key)
         condition, values = "kind = ?", [KINDS[kind]]
         if after:
             condition += " AND (updated, asset_id) < (?, ?)"
@@ -864,7 +883,7 @@ class AssetStore:
             found = {
                 "directory": str(self.directory),
                 "assets": [with_references(asset) for asset in assemble(db, rows[:size])],
-                **pages.page(rows, size, name, ("updated", "asset_id"), revision, after),
+                **pages.page(rows, size, name, key, revision, after),
             }
             if not after:
                 total, size_on_disk = db.execute(

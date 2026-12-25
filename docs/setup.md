@@ -37,7 +37,7 @@ Run it again after a `git pull` that changed `package-lock.json`, `src/backend/u
 
 All data is in `.local/` in this folder: settings, the catalogue, tables, documents, sessions and the trash. See [data.md](data.md).
 
-To keep it elsewhere, set `EARTH_EXPLORER_HOME` to an absolute path before you start the app:
+To keep it elsewhere, set `EARTH_EXPLORER_HOME` to the absolute path of a new or empty folder before you start the app. The app refuses a folder with other files in it:
 
 ```bash
 EARTH_EXPLORER_HOME="$HOME/Earth Explorer" npm start

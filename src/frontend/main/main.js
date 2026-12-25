@@ -5,6 +5,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { dataHome, startBackend } = require("./backend-process");
 const { createSessionLog } = require("./session-log");
+const { createPendingWrites } = require("./pending-writes");
 const { createSessionRecorder } = require("./session-recorder");
 const { ORIGIN: viewerOrigin, handleViewerProtocol, registerViewerScheme } = require("./viewer-protocol");
 
@@ -17,6 +18,8 @@ const pageUrl = pathToFileURL(page).href;
 const home = dataHome(root);
 // The sessions in use, by ID. Several can have an answer in progress at the same time.
 const sessions = new Map();
+// The last writes of closed sessions, also of windows that are gone: the quit waits for them.
+const pendingWrites = createPendingWrites();
 // The latest system prompt and tools, for the start of each new session's log.
 let lastSystem = null;
 const attributionLinks = new Set([
@@ -46,7 +49,7 @@ function closeSessions(page = null) {
       sessions.delete(id);
     }
   }
-  return Promise.all(writes);
+  return pendingWrites.track(Promise.all(writes));
 }
 
 // Continues the saved session in the file, or starts a new one.
@@ -229,7 +232,8 @@ app.whenReady().then(() => {
   handleViewerProtocol(protocol, (file) => readFile(file));
   const backend = startBackend(root, home);
   registerHandlers(backend);
-  // What the sessions still have to write goes to the backend before it stops, or for at most 3 seconds.
+  // What the sessions still have to write goes to the backend before it stops, or for at most 3 seconds:
+  // also the writes of a window that closed just before, which is how the app quits on Linux and Windows.
   let quitting = false;
   app.on("before-quit", (event) => {
     if (quitting) {
@@ -237,8 +241,12 @@ app.whenReady().then(() => {
     }
     quitting = true;
     event.preventDefault();
-    const waited = new Promise((resolve) => setTimeout(resolve, 3000));
-    Promise.race([closeSessions(), waited]).finally(() => {
+    closeSessions();
+    pendingWrites.settled(3000).then((all) => {
+      if (!all) {
+        console.error("Some session entries were not written before the backend stopped.");
+      }
+    }).finally(() => {
       backend.stop();
       // On the next turn: when the backend is gone, the writes fail at once, and a quit that starts while the
       // cancelled one is still ending closes the window but never finishes.

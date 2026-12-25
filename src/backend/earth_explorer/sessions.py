@@ -29,6 +29,8 @@ MAX_SUMMARY_LENGTH = 140
 MAX_TITLE_LENGTH = 2_000
 # The answers to the last requests of a session, so that a request that is sent again is written once.
 REMEMBERED_REQUESTS = 200
+# The order of the list of sessions.
+SESSION_KEY = ("created", "file")
 SESSION_FILE = re.compile(r"[\w-]+\.jsonl", re.ASCII)
 DATA_FILE = re.compile(r"\d+\.json\.gz", re.ASCII)
 GO_COMMAND = re.compile(r"/go\s", re.IGNORECASE)
@@ -360,7 +362,7 @@ class SessionStore:
     def list_page(self, cursor: Any = None, limit: Any = None) -> dict[str, Any]:
         """The sessions, latest first, a page at a time, each with the assets that it used."""
         size = pages.page_size(limit)
-        after = pages.decode(cursor, "sessions")
+        after = pages.decode(cursor, "sessions", SESSION_KEY)
         condition, values = ("(created, file) < (?, ?)", tuple(after["last"])) if after else ("1", ())
         with self.catalogue.reading() as db:
             count, last = db.execute("SELECT count(*), max(updated) FROM sessions").fetchone()
@@ -374,7 +376,7 @@ class SessionStore:
         return {
             "directory": str(self.directory),
             "sessions": [{**self.described(row), "assets": used.get(row["session_id"], {})} for row in shown],
-            **pages.page(rows, size, "sessions", ("created", "file"), f"{count}:{last}", after),
+            **pages.page(rows, size, "sessions", SESSION_KEY, f"{count}:{last}", after),
             **({} if after else {"total": count}),
         }
 
