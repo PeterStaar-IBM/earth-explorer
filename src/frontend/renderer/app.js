@@ -618,6 +618,13 @@ async function boot() {
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
     onAddFiles: (request) => addToLibrary(request).catch(showError),
   });
+  // A job or a delete changed the library: the Library view shows it, if it is open.
+  function refreshLibrary() {
+    if (!libraryView.classList.contains("hidden-view")) {
+      libraryPanel.refresh().catch(showError);
+    }
+  }
+
   // Files and folders for the library, from /library add, Add files… or a drop. The job follows in the chat.
   async function addToLibrary(request) {
     const conversation = active;
@@ -631,6 +638,7 @@ async function boot() {
         layout.showView("jobs");
         jobPanel.open(number).catch(showError);
       },
+      onEnd: refreshLibrary,
     });
   }
 
@@ -646,6 +654,7 @@ async function boot() {
         layout.showView("jobs");
         jobPanel.open(number).catch(showError);
       },
+      onEnd: refreshLibrary,
     });
   }
 
@@ -687,9 +696,7 @@ async function boot() {
       try {
         const { moved } = await call("deleteDocuments", request);
         actions.replaceChildren(`Moved ${moved === 1 ? "1 version" : `${moved} versions`} to the trash.`);
-        if (!libraryView.classList.contains("hidden-view")) {
-          await libraryPanel.load();
-        }
+        refreshLibrary();
       } catch (error) {
         remove.disabled = false;
         actions.append(` ${error.message}`);

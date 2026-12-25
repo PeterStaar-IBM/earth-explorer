@@ -413,7 +413,17 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
       return listDocuments();
     }
 
-    return { load, open };
+    // The list again, with the same filter, after a change such as a job that added documents. An open document
+    // stays open: its list is loaded again when you go back to it.
+    function refresh() {
+      if (!details.hidden) {
+        stale = true;
+        return Promise.resolve();
+      }
+      return listDocuments();
+    }
+
+    return { load, open, refresh };
   }
 
   return { createLibraryPanel, tableName, viewerAddress };

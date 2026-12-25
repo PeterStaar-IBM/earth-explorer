@@ -71,7 +71,8 @@ const { createJobCard, endText } = (() => {
     }
   }
 
-  function createJobCard({ bubble, call, number, record, onShow }) {
+  // onEnd(job): once, when the job has ended, such as to show its documents in a view that is open.
+  function createJobCard({ bubble, call, number, record, onShow, onEnd = () => {} }) {
     bubble.classList.add("job-card");
     let timer = null;
     let finished = false;
@@ -96,14 +97,13 @@ const { createJobCard, endText } = (() => {
       let cursor = null;
       do {
         const page = await call("jobItems", number, "done", cursor);
-        for (const item of page.items) {
-          if (item.asset_id && ["new", "version", "split"].includes(item.outcome)) {
-            record({
-              type: "asset", action: item.outcome === "version" ? "updated" : "created", id: item.asset_id,
-              version: item.version, title: item.title ?? item.name, document: true,
-            });
-          }
-        }
+        // Each entry is saved before the view loads again (onEnd), so that it shows the session of each document.
+        await Promise.all(page.items
+          .filter((item) => item.asset_id && ["new", "version", "split"].includes(item.outcome))
+          .map((item) => record({
+            type: "asset", action: item.outcome === "version" ? "updated" : "created", id: item.asset_id,
+            version: item.version, title: item.title ?? item.name, document: true,
+          })));
         cursor = page.has_more ? page.next_cursor : null;
       } while (cursor);
     }
@@ -116,7 +116,8 @@ const { createJobCard, endText } = (() => {
       if (!document.hasFocus() && typeof Notification === "function") {
         new Notification("Earth Explorer", { body: text });
       }
-      recordAssets().catch(() => {});
+      // After the documents are in the session, so that a view that loads them again shows where they are used.
+      recordAssets().catch(() => {}).finally(() => onEnd(job));
     }
 
     function draw(job) {
@@ -169,5 +170,5 @@ const { createJobCard, endText } = (() => {
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { endText };
+  module.exports = { createJobCard, endText };
 }

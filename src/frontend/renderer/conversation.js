@@ -48,11 +48,11 @@ function createConversation({
   }
 
   // Adds an entry to this session's log file. Problems only show up in the diagnostics.
-  // Commands that only open a panel don't start a file by themselves.
+  // Commands that only open a panel don't start a file by themselves. Returns when the entry is saved, or not.
   function record(entry, data) {
     conversation.updated = Date.now();
     const saved = conversation.started ? call("logEntry", id, entry, data) : call("holdEntry", id, entry);
-    saved.catch((error) => debug(`Could not save to the session log: ${error.message}`, "error"));
+    return saved.catch((error) => debug(`Could not save to the session log: ${error.message}`, "error"));
   }
 
   function setStatus(text) {
