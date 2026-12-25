@@ -43,7 +43,7 @@ To keep it elsewhere, set `EARTH_EXPLORER_HOME` to an absolute path before you s
 EARTH_EXPLORER_HOME="$HOME/Earth Explorer" npm start
 ```
 
-Only one Earth Explorer at a time can use the same data home. If another one uses it, `launch.sh` asks if it should close that one. The examples of the settings files are in [`config/`](config/).
+Only one Earth Explorer at a time can use the same data home. If another one uses it, `launch.sh` asks if it should close that one. The examples of the settings files are [`models.example.yaml`](config/models.example.yaml) and [`services.example.yaml`](config/services.example.yaml).
 
 ## Data from an older version
 

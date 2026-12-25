@@ -121,6 +121,11 @@ class DocsTest(unittest.TestCase):
         result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_every_document_is_in_the_menu_of_the_site(self) -> None:
+        menu = re.findall(r"^\s+- (?:[^:\n]+: )?(\S+\.md)$", (ROOT / "mkdocs.yml").read_text(encoding="utf-8"), re.MULTILINE)
+        documents = sorted(path.name for path in DOCS.glob("*.md"))
+        self.assertEqual(sorted(menu), documents, "Add the documents to nav in mkdocs.yml")
+
     def test_links_between_the_documents_work(self) -> None:
         broken = []
         for path in [ROOT / "README.md", *sorted(DOCS.glob("*.md"))]:

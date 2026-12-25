@@ -15,4 +15,4 @@
 | [code.md](code.md) | Every folder and file of `src/` |
 | [development.md](development.md) | Tests, and how to add a migration, a command or a tool |
 
-The examples of the settings files are in [`config/`](config/).
+The examples of the settings files are [`models.example.yaml`](config/models.example.yaml) and [`services.example.yaml`](config/services.example.yaml).

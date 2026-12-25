@@ -37,6 +37,16 @@ The tests use a new data home in a temporary folder; they never touch `.local/`.
 
 They check names, not meanings: the reasons and the recovery steps are written by hand.
 
+## The documentation site
+
+`docs/` is also a website, built with [MkDocs Material](https://squidfunk.github.io/mkdocs-material/) from `mkdocs.yml`. To build it and look at it on your computer:
+
+```bash
+uvx --from mkdocs-material==9.8.3 mkdocs serve
+```
+
+`.github/workflows/docs.yml` builds it on every push and pull request, and stops on a broken link or anchor. From `main`, it publishes the site to GitHub Pages: <https://peterstaar-ibm.github.io/earth-explorer/>. A new document must also go into `nav` in `mkdocs.yml`; a test checks that.
+
 ## Run the backend on its own
 
 ```bash

@@ -47,6 +47,8 @@ If you used Earth Explorer before 25 December 2026, close it and run `src/script
 | How it works | [Architecture](docs/architecture.md) · [Data](docs/data.md) · [Database](docs/database.md) · [Session logs](docs/sessions.md) · [API](docs/api.md) · [Code](docs/code.md) |
 | Changing it | [Development](docs/development.md): tests, and how to add a migration, a command or a tool |
 
+The documentation is also a website: <https://peterstaar-ibm.github.io/earth-explorer/>.
+
 Run the tests with `npm test`. They need no internet connection.
 
 ## Credits
