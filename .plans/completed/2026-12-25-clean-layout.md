@@ -1,6 +1,6 @@
 # A clean code and data layout, before new features
 
-25 December 2026 · Plan, **version 2** · Approved for implementation · [Astra's review of version 1](2026-12-25-clean-layout-review-by-astra.md)
+25 December 2026 · Plan, **version 2** · **Done** (all 8 steps, 25 December 2026; see [How each step was executed](#how-each-step-was-executed)) · [Astra's review of version 1](../planned/2026-12-25-clean-layout-review-by-astra.md)
 
 **Goal:** before `/library add`, `/jobs` and the ontology, move the app to a clean layout:
 
@@ -95,6 +95,29 @@ What the check found, and fixed:
 | With a dead backend, the app didn't quit: the window closed, but the quit never finished | The second `app.quit()` runs on the next turn (`setImmediate`). Checked by hand: Electron is not in the tests |
 | When the backend died, the window said "fetch failed", and later "Run npm run setup" | "The Earth Explorer backend stopped. Quit Earth Explorer and start it again."; an integration test kills the backend |
 | `trash` printed nothing for an empty trash | "Nothing in the trash can be restored." |
+
+## How each step was executed
+
+**The way of working, for every step:**
+
+1. Build the step, and record each change to the plan, with its reason, in a table "Changes while building step N".
+2. Run all tests (`node --test`, which also runs the Python tests). Add tests for the new parts; for a crash test, also check that it fails when the recovery is turned off.
+3. Check the step in the real app, driven through the Chrome debugging port, with screenshots. Do this on a scratch data home in the scratchpad, not on your data, unless the step moves your data.
+4. Update the README and, from step 6, the documents in `docs/`, in the same commit.
+5. Commit when you approve it (`git commit -s`), without the Astra reviews or `.references/`. Push only when you ask.
+
+| Step | Commits | What was done | How it was checked |
+| --- | --- | --- | --- |
+| **0. Prepare** | `db21958` | `.gitignore`: `/.local/`, `/.local-*/`, `/_legacy/`. A list of the test names before the move | `git check-ignore` on made-up paths, also the SQLite WAL files |
+| **1. Move the code** | `db21958` | `git mv` of the code into `src/frontend/main/`, `src/frontend/renderer/`, `src/backend/` and `src/scripts/`; of the tests into `tests/frontend/` and `tests/integration/`. Paths in `package.json`, `launch.sh`, the scripts and the tests updated. The data stayed where it was | The same test names as before, all passing; the app started and searched |
+| **2. Paths and `.local/`** | `78638ae`, `3e6c2ef` | `paths.py` is the only module that knows the folders; `EARTH_EXPLORER_HOME`; `app.lock`; folders 700 and files 600; settings in `.local/config/`. `move-legacy-data.sh` moved your old data to `.local/_legacy/2026-12-25/`. `models.yaml` and `services.yaml` are ignored in any folder; examples in `docs/config/` | Tests on a temporary home; a second backend on the same home refused; your settings worked from their new place |
+| **3. Catalogue** | `97387c1` | `store/database.py` (one writer thread, WAL, migrations with checksums, backups); migration `0001_catalogue.sql`; `AssetStore` on SQL with the 4 save steps (reserve, stage, place, publish) and recovery at start; no `asset.json`; the trash command | 22 store tests: all 8 origins, two saves of the same search at the same time, and 5 crash tests at each step (all 5 fail without recovery). In the app: a new table and a web page, then the SQL facts checked; trash and the command |
+| **4. Sessions** | `0e27fb4` | Migration `0002_sessions.sql`; `sessions.py` writes the logs (data file, line with fsync, then the index) and indexes them; `session-log.js` became a thin adapter; the app waits at most 3 s at quit for the writes | 11 session tests: catch-up, a cut-off last line, an old log without id, a request sent twice. In the app: `/go Livigno`, quit, and the index had the same size as the file |
+| **5. Pages** | `396fe36` | `store/pages.py` (keyset pages of 50, cursors with the revision of the list); `GET /api/assets/by-reference/…`; `list-pager.js` ("Show more", "New items · Refresh"); `list_assets` reads only pages | 7 paging tests, also that the query uses its index without sorting. Measured: first page 16.5 ms with 20,000 assets, later pages under 1 ms. In the app: 60 tables; Show more; a link to item 51; Refresh |
+| **6. Docs** | `bc15050` | 12 documents in `docs/` and a short README. Doc tests compare the documents with the code: tables, columns, indexes, routes, IPC channels, commands, tools, services, variables, files, links | The doc tests found one missing index. Each fact checked against the code or a real log. Between steps 6 and 7, at your request: `launch.sh` offers to close another app on the same data (`878a425`) |
+| **7. Release check** | `6ebec10`, `49f2270`, `ac1663d` | The 8 checks of [Release check (step 7)](#release-check-step-7) in the real app, on an empty home with the local Ollama model; 4 fixes. Then, at your request, the documentation site (MkDocs Material, GitHub Pages) and the update of 5 Python packages with security advisories | All 8 checks pass; all 36 tests pass; both audits clean; the strict site build and its menu test pass |
+
+**What stays for later, by decision:** `tools.py` is split later; the session recorder stays a thin adapter in Electron; the Python tests use `unittest`; the temporary Docling sources stay until docling #6042 and docling-core #1184 are released; move from Material for MkDocs to Zensical before 5 May 2027; your old data stays in `.local/_legacy/2026-12-25/` and is not imported.
 
 ## 1. What there is now
 
@@ -329,6 +352,6 @@ The old data moves to `_legacy` in step 2. After step 7, the library plan (jobs 
 
 | Plan | Change |
 | --- | --- |
-| [Library add](2026-12-25-library-add.md) v3 | Jobs in `catalogue.sqlite`; staging in `.local/staging/`; the store lock and the lookups by key and SHA-256 are done here; `acquisitions` and `conversions` are already in migration 0001. |
-| [Ontology v2](2026-12-24-ontology-v2.md) | Its tables go into `catalogue.sqlite`, with foreign keys to `versions`. Its first fill (54 entities from today's data) starts from an empty library, or from data imported again. |
-| [Assets](2026-12-17-assets.md) | "Folders are the truth" (17 December) is replaced by "SQLite is the truth for metadata; files hold the data". |
+| [Library add](../planned/2026-12-25-library-add.md) v3 | Jobs in `catalogue.sqlite`; staging in `.local/staging/`; the store lock and the lookups by key and SHA-256 are done here; `acquisitions` and `conversions` are already in migration 0001. |
+| [Ontology v2](../planned/2026-12-24-ontology-v2.md) | Its tables go into `catalogue.sqlite`, with foreign keys to `versions`. Its first fill (54 entities from today's data) starts from an empty library, or from data imported again. |
+| [Assets](../planned/2026-12-17-assets.md) | "Folders are the truth" (17 December) is replaced by "SQLite is the truth for metadata; files hold the data". |

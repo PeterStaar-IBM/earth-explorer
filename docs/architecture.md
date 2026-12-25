@@ -50,4 +50,4 @@ The data of a table or document is kept in files, and what is known of them in o
 - **Session logs stay files.** A session is appended line by line, and stays readable as text. The catalogue has an index of the logs, which can always be made again from them.
 - **Old data is moved aside, not converted.** Data from before December 2026 goes to `.local/_legacy/`.
 
-The reasons in full, and the options that were not chosen, are in `.plans/planned/2026-12-25-clean-layout.md`.
+The reasons in full, and the options that were not chosen, are in `.plans/completed/2026-12-25-clean-layout.md`.
