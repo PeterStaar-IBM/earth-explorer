@@ -98,4 +98,4 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |
 | `src/scripts/move-legacy-data.sh` | Moves data from before 25 December 2026 aside (see [data.md](data.md)) |
 
-`launch.sh` at the top starts the app with the Node.js and uv in `.tools/` if they are there.
+`launch.sh` at the top starts the app with the Node.js and uv in `.tools/` if they are there. If another Earth Explorer uses the same data, it asks if it should close it.

@@ -38,6 +38,8 @@ There is no `asset.json` in a version folder: the catalogue is the only metadata
 
 The backend holds a lock on `app.lock` while it runs, and waits for it at most 3 seconds at start. A second app on the same home stops with a message. The operating system releases the lock when the process ends, also after a crash. Two apps with two different homes can run at the same time.
 
+`launch.sh` finds the app that uses the same home, from the process id in `app.lock`, and asks if it should close it. On yes, it closes that app as `/bye` does: the sessions finish their writes, and the backend stops. If you start the app another way, such as with `npm start`, close the other app first.
+
 ## How a version is saved
 
 A new version is written so that a crash at any moment leaves either the old state or the new one, never half a version:

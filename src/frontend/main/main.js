@@ -252,6 +252,9 @@ app.whenReady().then(() => {
   });
 });
 
+// launch.sh asks a running app to close with SIGTERM: it quits as with /bye, so that its sessions are complete.
+process.on("SIGTERM", () => app.quit());
+
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") {
     app.quit();
