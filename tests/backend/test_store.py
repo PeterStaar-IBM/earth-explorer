@@ -351,14 +351,15 @@ class StoreTest(unittest.TestCase):
     def test_backup_before_a_migration(self):
         self.search()
         self.store.close()
-        later = [*database.migrations(), (2, "later", "CREATE TABLE later (a INTEGER) STRICT;", "c" * 64)]
+        known = database.migrations()
+        later = [*known, (len(known) + 1, "later", "CREATE TABLE later (a INTEGER) STRICT;", "c" * 64)]
         with mock.patch.object(database, "migrations", return_value=later):
             self.store = AssetStore()
         [backup] = (self.home / "backups").iterdir()
         self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
         copy = sqlite3.connect(backup)
         self.assertEqual(copy.execute("SELECT count(*) FROM assets").fetchone()[0], 1)
-        self.assertEqual(copy.execute("SELECT max(number) FROM schema_migrations").fetchone()[0], 1)
+        self.assertEqual(copy.execute("SELECT max(number) FROM schema_migrations").fetchone()[0], len(known))
         copy.close()
 
 

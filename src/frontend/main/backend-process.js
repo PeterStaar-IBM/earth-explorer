@@ -205,6 +205,14 @@ function startBackend(root, home = dataHome(root)) {
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
     deleteDocument: (id, version) => request("/api/library/delete", { id, version }),
     useModel: (name) => request("/api/models/use", { name }),
+    // The session logs. The entries of one session must be sent one after the other: see session-log.js.
+    appendSession: (body) => request("/api/sessions/append", body),
+    holdSession: (id, file, entry) => request("/api/sessions/hold", { id, file, entry }),
+    closeSession: (id) => request("/api/sessions/close", { id }),
+    sessions: () => request("/api/sessions"),
+    readSession: (file) => request("/api/sessions/read", { file }),
+    sessionData: (file, name) => request("/api/sessions/data", { file, name }),
+    showSessionData: (file, name) => request("/api/sessions/show", { file, name }),
   };
 }
 

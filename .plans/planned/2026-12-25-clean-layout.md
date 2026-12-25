@@ -38,6 +38,18 @@
 | The session tables come in migration 0002, with step 4. | An applied migration must not change; the session tables are not final before step 4. |
 | A command lists and restores the trash. | Moving a folder back by hand no longer restores it. |
 
+## Changes while building step 4
+
+| Change | Why |
+| --- | --- |
+| The session endpoints are `POST /api/sessions/append`, `hold`, `close`, `read`, `data`, `show`, with the file or the id in the body, and `GET /api/sessions`. | Like the other endpoints of the backend; the page knows a saved session by its file, and an old log has no id. |
+| One indexer reads each log from `indexed_bytes` to its end, for a new line and at start. | The index always agrees with the log, also when a transaction failed after its line was written. |
+| A log from before sessions had an id gets `file:<name>` as its `session_id`; the API shows no id for it. | The key can't be empty. |
+| `sessions` has `title_source` (question, go, commands). | The summary can change with each entry without reading the log again: a question comes first, then a `/go`, then the commands. |
+| The list is in the order of the start, as before, not of the last change. | The Sessions view stays the same. |
+| The backend adds the sessions of each asset to `/api/assets` and `/api/library`. `withSessions` in `main.js` is gone already in this step. | It read every log for each list. |
+| At quit, the app waits for the writes of its sessions, for at most 3 seconds, before it stops the backend. | The last entries of an answer, such as "stopped", come at quit. |
+
 ## 1. What there is now
 
 (Inventory of 25 December 2026; version 1 §1 has the details.)
@@ -260,7 +272,7 @@ docs/
 | **1. Move the code** (done 25 Dec, `db21958`) | §2. Data unchanged. | Same test names; all tests pass; app smoke test |
 | **2. Paths and `.local/`** (done 25 Dec) | `paths.py`, `EARTH_EXPLORER_HOME`, `app.lock`, private modes, `move-legacy-data.sh`; settings to `.local/config/`; data still in files as now, but in `.local/` | Tests on a temporary home; a second backend refused |
 | **3. Catalogue** (done 25 Dec) | §4: migrations, write connection, `storage_operations`, `AssetStore` on SQL, no `asset.json`, `places` to `cache.sqlite`, fixtures of all 8 origins | Crash tests on both sides of rename and commit; two saves of the same search at the same time; all tool tests |
-| **4. Sessions** | §5 | Replay and crash tests; an old-format session file in a test |
+| **4. Sessions** (done 25 Dec) | §5 | Replay and crash tests; an old-format session file in a test |
 | **5. Pages** | §4.4 in API, IPC, panels and `list_assets` | Link to item 51 opens; 1,000 and 20,000 fake assets: backend page < 100 ms (measured on this Mac) |
 | **6. Docs** | §6 | Doc tests pass |
 | **7. Release check** | Start with an empty home; search and save tables; read a web page; trash and restore; stop the backend during a save, start again; resume a conversation; open a link outside the first page; copy `.local/` to another folder and open it with `EARTH_EXPLORER_HOME` | All pass |

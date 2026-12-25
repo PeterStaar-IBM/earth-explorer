@@ -18,7 +18,9 @@ from earth_explorer.assets import AssetStore
 from earth_explorer.documents import archive_for_viewer
 from earth_explorer.geocoding import Geocoder
 from earth_explorer.place_cache import PlaceCache
+from earth_explorer.sessions import SessionStore
 from earth_explorer.settings import AppError
+from earth_explorer.store.database import Catalogue
 from earth_explorer.tools import Toolbox
 from earth_explorer.trace import listening
 
@@ -53,16 +55,18 @@ async def lifespan(app: FastAPI):
     async with httpx.AsyncClient(headers=headers, timeout=8.0, follow_redirects=True) as client:
         app.state.client = client
         try:
-            app.state.assets = AssetStore()
+            catalogue = Catalogue(paths.catalogue_file())
         except AppError as error:
             print(f"Earth Explorer backend stopped: {error}", flush=True)
             raise
+        app.state.assets = AssetStore(catalogue)
+        app.state.sessions = SessionStore(catalogue)
         app.state.geocoder = Geocoder(client, PlaceCache(paths.cache_file()))
         app.state.toolbox = Toolbox(client, app.state.geocoder, app.state.assets)
         try:
             yield
         finally:
-            app.state.assets.close()
+            catalogue.close()
 
 
 app = FastAPI(title="Earth Explorer Backend", version="1.0.0", lifespan=lifespan)
@@ -174,7 +178,7 @@ async def save_tool(request: Request, payload: dict[str, Any]) -> dict[str, Any]
 
 @app.get("/api/assets")
 def list_assets(request: Request) -> dict[str, Any]:
-    return {"result": request.app.state.assets.overview()}
+    return {"result": request.app.state.sessions.attach(request.app.state.assets.overview())}
 
 
 @app.post("/api/assets/markers")
@@ -224,7 +228,7 @@ def found_document(request: Request, reference: Any) -> tuple[dict[str, Any], di
 
 @app.get("/api/library")
 def list_library(request: Request) -> dict[str, Any]:
-    return {"result": request.app.state.assets.overview("unstructured")}
+    return {"result": request.app.state.sessions.attach(request.app.state.assets.overview("unstructured"))}
 
 
 @app.post("/api/library/add")
@@ -282,6 +286,49 @@ async def prepare_model(request: Request, payload: dict[str, Any]) -> StreamingR
     events = models.prepare(request.app.state.client, request.app.state.toolbox, str(payload.get("name") or ""))
     return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
 
+# The session logs. Electron sends the entries of each session in order.
+
+
+@app.post("/api/sessions/append")
+def append_session_entry(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    file = request.app.state.sessions.append(
+        payload.get("id"), payload.get("file"), payload.get("entry"), payload.get("data"), payload.get("data_gzip"),
+        payload.get("request_id"),
+    )
+    return {"result": {"file": file}}
+
+
+@app.post("/api/sessions/hold")
+def hold_session_entry(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    request.app.state.sessions.hold(payload.get("id"), payload.get("file"), payload.get("entry"))
+    return {"result": None}
+
+
+@app.post("/api/sessions/close")
+def close_session(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    request.app.state.sessions.close(payload.get("id"))
+    return {"result": None}
+
+
+@app.get("/api/sessions")
+def list_sessions(request: Request) -> dict[str, Any]:
+    return {"result": request.app.state.sessions.all()}
+
+
+@app.post("/api/sessions/read")
+def read_session(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.sessions.read(payload.get("file"))}
+
+
+@app.post("/api/sessions/data")
+def read_session_data(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.sessions.data(payload.get("file"), payload.get("name"))}
+
+
+@app.post("/api/sessions/show")
+def show_session_data(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": request.app.state.sessions.show(payload.get("file"), payload.get("name"))}
+
 
 if __name__ == "__main__":
     try:
@@ -293,3 +340,4 @@ if __name__ == "__main__":
         print(f"Earth Explorer backend port: {port}", flush=True)
         server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, access_log=False))
         server.run(sockets=[listener])
+

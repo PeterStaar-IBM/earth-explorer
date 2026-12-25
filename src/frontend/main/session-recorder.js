@@ -16,13 +16,13 @@ function secondsSince(time) {
 function createSessionRecorder(log) {
   let lastSystem = null;
 
-  // A problem with the log must not stop the answer.
+  // A problem with the log must not stop the answer. The log keeps the order of the writes.
+  function report(error) {
+    console.error(`Could not save to the session log: ${error.message}`);
+  }
+
   function write(entry, data) {
-    try {
-      log.write(entry, data);
-    } catch (error) {
-      console.error(`Could not save to the session log: ${error.message}`);
-    }
+    log.write(entry, data).catch(report);
   }
 
   // The prompt and the tools are part of every request, but are only saved when they change.
@@ -36,7 +36,7 @@ function createSessionRecorder(log) {
   // What happens before the first question, such as loading the model.
   function prepare(entry) {
     if (entry.type !== "system" || isNewSystem(entry.prompt, entry.tools)) {
-      log.hold(entry);
+      log.hold(entry).catch(report);
     }
   }
 

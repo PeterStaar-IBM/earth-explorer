@@ -433,21 +433,24 @@ def commit_move(db: sqlite3.Connection, operation: dict[str, Any]) -> None:
 
 
 class AssetStore:
-    def __init__(self) -> None:
+    def __init__(self, catalogue: Catalogue | None = None) -> None:
+        """Without a catalogue, the store opens one of its own, and closes it."""
         self.home = paths.prepare()
         self.directory = paths.assets_dir()
         self.staging = paths.staging_dir()
         self.trash = paths.trash_dir()
         self.lock = RLock()
-        self.catalogue = Catalogue(paths.catalogue_file())
+        self.owns_catalogue = catalogue is None
+        self.catalogue = catalogue or Catalogue(paths.catalogue_file())
         try:
             self.recover()
         except BaseException:
-            self.catalogue.close()
+            self.close()
             raise
 
     def close(self) -> None:
-        self.catalogue.close()
+        if self.owns_catalogue:
+            self.catalogue.close()
 
     # Reading
 

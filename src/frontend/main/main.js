@@ -4,7 +4,7 @@ const { readFile } = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { dataHome, startBackend } = require("./backend-process");
-const { createSessionLog, listSessions, readSession, readSessionData, showSessionData } = require("./session-log");
+const { createSessionLog } = require("./session-log");
 const { createSessionRecorder } = require("./session-recorder");
 const { ORIGIN: viewerOrigin, handleViewerProtocol, registerViewerScheme } = require("./viewer-protocol");
 
@@ -15,7 +15,6 @@ const root = path.resolve(__dirname, "..", "..", "..");
 const page = path.join(root, "src", "frontend", "renderer", "index.html");
 const pageUrl = pathToFileURL(page).href;
 const home = dataHome(root);
-const sessionsDirectory = path.join(home, "sessions");
 // The sessions in use, by ID. Several can have an answer in progress at the same time.
 const sessions = new Map();
 // The latest system prompt and tools, for the start of each new session's log.
@@ -37,18 +36,22 @@ function stopAnswer(session) {
 }
 
 // Stops and forgets the sessions of one window, or of all windows. Their files remain.
+// Returns when what they had to write is written.
 function closeSessions(page = null) {
+  const writes = [];
   for (const [id, session] of sessions) {
     if (!page || session.page === page) {
       stopAnswer(session);
+      writes.push(session.log.close().catch(() => {}));
       sessions.delete(id);
     }
   }
+  return Promise.all(writes);
 }
 
 // Continues the saved session in the file, or starts a new one.
-function openSession(page, id, file = null) {
-  const log = createSessionLog(sessionsDirectory, { id, file });
+function openSession(backend, page, id, file = null) {
+  const log = createSessionLog(backend, { id, file });
   const session = { page, log, recorder: createSessionRecorder(log), answer: null, controller: null };
   if (!file && lastSystem) {
     session.recorder.prepare({ ...lastSystem, time: new Date().toISOString() });
@@ -131,14 +134,14 @@ function registerHandlers(backend) {
   });
   handle("session:new", (_args, page) => {
     const id = randomUUID();
-    openSession(page, id);
+    openSession(backend, page, id);
     return id;
   });
   handle("session:open", async ([file], page) => {
-    const entries = await readSession(sessionsDirectory, file);
+    const entries = await backend.readSession(file);
     const id = entries[0]?.id ?? file;
     if (!sessions.has(id)) {
-      openSession(page, id, file);
+      openSession(backend, page, id, file);
     }
     return { id, entries };
   });
@@ -148,30 +151,16 @@ function registerHandlers(backend) {
     return log.write(entry, data);
   });
   handle("session:hold", ([id, entry], page) => findSession(id, page).log.hold(entry));
-  handle("session:list", async () => ({
-    directory: sessionsDirectory,
-    sessions: await listSessions(sessionsDirectory),
-  }));
-  // The session logs say which assets a session uses.
-  async function withSessions({ directory, assets }) {
-    const sessions = await listSessions(sessionsDirectory);
-    return { directory, assets: assets.map((asset) => ({
-      ...asset,
-      sessions: sessions.filter((session) => session.assets[asset.id])
-        .map(({ assets: used, ...session }) => ({ ...session, versions: used[asset.id] })),
-    })) };
-  }
-  handle("assets:list", async () => withSessions(await backend.assets()));
-  handle("assets:delete", async ([id, version]) => withSessions(await backend.deleteAsset(id, version)));
-  handle("library:list", async () => withSessions(await backend.library()));
-  handle("library:add", async ([url]) => {
-    const { reference, ...library } = await backend.addDocument(url);
-    return { reference, ...(await withSessions(library)) };
-  });
-  handle("library:delete", async ([id, version]) => withSessions(await backend.deleteDocument(id, version)));
-  handle("session:data", ([file, name]) => readSessionData(sessionsDirectory, file, name));
-  handle("session:show", ([file, name]) => showSessionData(sessionsDirectory, file, name));
-  handle("session:read", ([file]) => readSession(sessionsDirectory, file));
+  handle("session:list", () => backend.sessions());
+  // The backend adds the sessions that use each asset.
+  handle("assets:list", () => backend.assets());
+  handle("assets:delete", ([id, version]) => backend.deleteAsset(id, version));
+  handle("library:list", () => backend.library());
+  handle("library:add", ([url]) => backend.addDocument(url));
+  handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
+  handle("session:data", ([file, name]) => backend.sessionData(file, name));
+  handle("session:show", ([file, name]) => backend.showSessionData(file, name));
+  handle("session:read", ([file]) => backend.readSession(file));
   // Quitting also stops the backend, through the before-quit handler.
   handle("app:quit", () => {
     setImmediate(() => app.quit());
@@ -238,9 +227,19 @@ app.whenReady().then(() => {
   handleViewerProtocol(protocol, (file) => readFile(file));
   const backend = startBackend(root, home);
   registerHandlers(backend);
-  app.once("before-quit", () => {
-    closeSessions();
-    backend.stop();
+  // What the sessions still have to write goes to the backend before it stops, or for at most 3 seconds.
+  let quitting = false;
+  app.on("before-quit", (event) => {
+    if (quitting) {
+      return;
+    }
+    quitting = true;
+    event.preventDefault();
+    const waited = new Promise((resolve) => setTimeout(resolve, 3000));
+    Promise.race([closeSessions(), waited]).finally(() => {
+      backend.stop();
+      app.quit();
+    });
   });
   createWindow(backend);
 

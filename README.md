@@ -214,7 +214,7 @@ Each session has its own chat, memory and map. The name above the chat is the fi
 
 ### Session logs
 
-Each session is saved as its own file in `.local/sessions/`, for example `.local/sessions/2026-12-17_06-11-31.jsonl`. Type `/sessions` to see them all, latest first, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches.
+Each session is saved as its own file in `.local/sessions/`, for example `.local/sessions/2026-12-17_06-11-31.jsonl`. Type `/sessions` to see them all, latest first, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches. Each step is on the disk before the app goes on. The catalogue has an index of the logs, for the list and for the sessions that use a dataset; at start it reads what it doesn't have yet. If the app stopped in the middle of a step, that last line is kept in a file such as `2026-12-17_06-11-31.jsonl.damaged-1`.
 
 Each line in a file is a JSON entry with the time and a type:
 
@@ -365,7 +365,8 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `src/backend/earth_explorer/trace.py` | Reports requests to services, for the session log |
 | `src/backend/earth_explorer/settings.py` | Reads and saves the settings files |
 | `src/backend/scripts/` | PDF and location extraction tools |
-| `src/frontend/main/session-log.js` | Saves and reads the session logs |
+| `src/frontend/main/session-log.js` | Sends the entries of a session to the backend, one after the other |
+| `src/backend/earth_explorer/sessions.py` | Writes the session logs, and keeps their index in the catalogue |
 | `src/frontend/main/session-recorder.js` | Writes each step of an answer to the session log |
 | `src/frontend/renderer/conversation.js` | One session: its chat, answers and memory |
 | `src/frontend/renderer/session-menu.js` | The menu to switch between sessions |

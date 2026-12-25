@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
 const { once } = require("node:events");
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
@@ -6,7 +7,7 @@ const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { startBackend } = require("../../src/frontend/main/backend-process");
-const { createSessionLog, readSession, readSessionData } = require("../../src/frontend/main/session-log");
+const { createSessionLog } = require("../../src/frontend/main/session-log");
 const { createSessionRecorder } = require("../../src/frontend/main/session-recorder");
 
 const AREA = {
@@ -366,15 +367,16 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   await assert.rejects(backend.assetMarkers([deep.asset_id], { column: "name", value: "x", where: "1=1; DROP TABLE t1" }), /one SELECT/);
 
   // The session log has every step in order, with what was sent and received.
-  const log = createSessionLog(path.join(directory, "sessions"));
+  const log = createSessionLog(backend, { id: randomUUID() });
   const recorder = createSessionRecorder(log);
   async function recordedTypes(steps) {
     script = steps;
-    const before = log.file ? (await readSession(path.dirname(log.file), path.basename(log.file))).length : 1;
+    const before = log.file ? (await backend.readSession(log.file)).length : 1;
     const answer = recorder.startAnswer("Test");
     await backend.chat("Test", [{ role: "user", content: "wells" }], answer.add, answer.trace);
     answer.finish("complete");
-    const entries = await readSession(path.dirname(log.file), path.basename(log.file));
+    await log.settled();
+    const entries = await backend.readSession(log.file);
     return entries.slice(before);
   }
   busy = 1;
@@ -398,8 +400,11 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.deepEqual(responses.map(({ status }) => status), [502, 200]);
   assert.equal(responses[1].body.elements.find(({ type }) => type === "node").tags.name, "Rig 3");
   assert.equal(first("tool_result").output.source, "OpenStreetMap");
-  const sent = await readSessionData(path.dirname(log.file), path.basename(log.file), first("model_request").data);
+  const sent = await backend.sessionData(log.file, first("model_request").data);
   assert.deepEqual(sent.messages.map(({ role }) => role), ["system", "user"]);
+  // The catalogue knows which session used the table, from the log.
+  const used = (await backend.assets()).assets.find(({ id }) => id === first("asset").id);
+  assert.deepEqual(used.sessions.map(({ file, versions }) => [file, versions]), [[log.file, [first("asset").version]]]);
   // The prompt is only repeated when it changes.
   assert.equal((await recordedTypes([]))[0].type, "model_request");
   // An answer that is stopped is saved as far as it came, before what stopped it.
@@ -410,7 +415,8 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   log.write({ type: "user", text: "/home" });
   stopped.finish("stopped");
   stopped.add({ text: "too late" });
-  const ending = (await readSession(path.dirname(log.file), path.basename(log.file))).slice(-4);
+  await log.settled();
+  const ending = (await backend.readSession(log.file)).slice(-4);
   assert.deepEqual(ending.map(({ type, text, summary, status }) => [type, text ?? summary ?? status]), [
     ["answer", "Once upon"], ["user", "/home"], ["tool_result", "Stopped"], ["finished", "stopped"],
   ]);

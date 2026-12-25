@@ -1,76 +1,75 @@
 const assert = require("node:assert/strict");
-const { appendFileSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } = require("node:fs");
-const { tmpdir } = require("node:os");
-const path = require("node:path");
+const { gzipSync } = require("node:zlib");
 const { test } = require("node:test");
-const { createSessionLog, listSessions, readSession, readSessionData } = require("../../src/frontend/main/session-log");
+const { createSessionLog } = require("../../src/frontend/main/session-log");
 
-test("each session is saved in its own private file", async (t) => {
-  const root = mkdtempSync(path.join(tmpdir(), "earth-explorer-"));
-  t.after(() => rmSync(root, { recursive: true }));
-  const directory = path.join(root, "sessions");
-  const now = () => new Date(2026, 11, 17, 6, 11, 31);
+// A backend that answers slowly, the first answer slowest, and records what it gets.
+function fakeBackend({ failOnce = false } = {}) {
+  const received = [];
+  let calls = 0;
+  const later = (value, delay) => new Promise((resolve) => setTimeout(() => resolve(value), delay));
+  return {
+    received,
+    async appendSession(body) {
+      calls += 1;
+      if (failOnce && calls === 1) {
+        throw new TypeError("fetch failed");
+      }
+      received.push(["append", body]);
+      return later({ file: "2026-12-17_06-11-31.jsonl" }, Math.max(0, 30 - received.length * 10));
+    },
+    async holdSession(id, file, entry) {
+      received.push(["hold", { id, file, entry }]);
+    },
+    async closeSession(id) {
+      received.push(["close", { id }]);
+    },
+  };
+}
 
-  const first = createSessionLog(directory, { now });
-  const second = createSessionLog(directory, { now });
-  assert.throws(() => first.write("text"), /not valid/);
-  assert.throws(() => readdirSync(directory), "an unused session has no file");
+test("the entries of a session go to the backend in order, with their own time", async () => {
+  const backend = fakeBackend();
+  let tick = 0;
+  const log = createSessionLog(backend, { id: "s1", now: () => new Date(Date.UTC(2026, 11, 17, 5, 11, tick++)) });
+  await assert.rejects(log.write("text"), /not valid/);
+  log.hold({ type: "system" });
+  const first = log.write({ type: "user", text: "show me Paris" });
+  log.write({ type: "markers" }, { sets: [1, 2] });
+  log.write({ type: "api_response" }, gzipSync("{}"));
+  assert.equal(log.file, null);
+  assert.equal(await first, "2026-12-17_06-11-31.jsonl");
+  await log.close();
+  assert.equal(log.file, "2026-12-17_06-11-31.jsonl");
 
-  const file = first.write({ type: "user", text: "show me\nParis" });
-  first.write({ type: "place", name: "Paris" });
-  second.write({ type: "user", text: "Rome" });
-  assert.deepEqual(readdirSync(directory).sort(), ["2026-12-17_06-11-31.jsonl", "2026-12-17_06-11-31_2.jsonl"]);
-  const entries = await readSession(directory, path.basename(file));
-  assert.deepEqual(entries.map(({ type }) => type), ["session", "user", "place"]);
-  assert.match(entries[0].id, /^[0-9a-f-]{36}$/);
-  assert.equal(entries[1].text, "show me\nParis");
-  assert.equal(entries[0].time, now().toISOString());
-  assert.equal(statSync(file).mode & 0o077, 0);
+  assert.deepEqual(backend.received.map(([call, { entry }]) => [call, entry?.type]), [
+    ["hold", "system"], ["append", "user"], ["append", "markers"], ["append", "api_response"], ["close", undefined],
+  ]);
+  const [, user] = backend.received[1];
+  assert.deepEqual([user.id, user.file, user.entry.time], ["s1", null, "2026-12-17T05:11:01.000Z"]);
+  assert.match(user.request_id, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(backend.received[2][1].data, { sets: [1, 2] });
+  assert.equal(Buffer.from(backend.received[3][1].data_gzip, "base64").toString("hex"), gzipSync("{}").toString("hex"));
 });
 
-test("saved sessions are listed with the latest first", async (t) => {
-  const directory = mkdtempSync(path.join(tmpdir(), "earth-explorer-"));
-  t.after(() => rmSync(directory, { recursive: true }));
-  assert.deepEqual(await listSessions(path.join(directory, "missing")), []);
+test("a write that could not reach the backend is sent again once, with the same request ID", async () => {
+  const backend = fakeBackend({ failOnce: true });
+  const log = createSessionLog(backend, { id: "s2", file: "old.jsonl" });
+  assert.equal(await log.write({ type: "user", text: "hi" }), "2026-12-17_06-11-31.jsonl");
+  assert.equal(backend.received.length, 1);
+  assert.equal(backend.received[0][1].file, "old.jsonl");
+});
 
-  const log = createSessionLog(directory, { now: () => new Date(2026, 11, 18) });
-  log.write({ type: "user", text: "/model" });
-  log.write({ type: "user", text: "show me\nParis" });
-  // From before sessions had an ID, and cut off by a crash.
-  const old = path.join(directory, "2026-12-17_06-00-00.jsonl");
-  writeFileSync(old, '{"time":"2026-12-17T05:00:00.000Z","type":"user","text":"/go Rome"}\n');
-  appendFileSync(old, '{"time":"2026');
-  writeFileSync(path.join(directory, "notes.txt"), "Not a session");
-  writeFileSync(path.join(directory, "empty.jsonl"), "");
-
-  const sessions = await listSessions(directory);
-  assert.deepEqual(sessions.map(({ summary }) => summary), ["show me Paris", "/go Rome"]);
-  assert.equal(sessions[0].id, (await readSession(directory, sessions[0].file))[0].id);
-  assert.equal(sessions[1].id, null);
-  assert.equal((await readSession(directory, sessions[1].file))[1].type, "unreadable");
-  // Large data is in a separate file, which the entry refers to.
-  log.write({ type: "markers" }, { sets: [1, 2] });
-  const { data } = (await readSession(directory, path.basename(log.file))).at(-1);
-  assert.deepEqual(await readSessionData(directory, path.basename(log.file), data), { sets: [1, 2] });
-  await assert.rejects(readSessionData(directory, path.basename(log.file), "../1.json.gz"), /not valid/);
-  await assert.rejects(readSessionData(directory, path.basename(log.file), "9.json.gz"), /could not be read/);
-
-  // A saved session can continue, without overwriting its data.
-  const again = createSessionLog(directory, { file: path.basename(log.file) });
-  again.write({ type: "markers" }, { sets: [3] });
-  const continued = await readSession(directory, path.basename(log.file));
-  assert.deepEqual([continued.filter(({ type }) => type === "session").length, continued.at(-1).data], [1, "2.json.gz"]);
-  assert.deepEqual(await readSessionData(directory, path.basename(log.file), data), { sets: [1, 2] });
-
-  // What happens by itself at the start is saved with the first real entry.
-  const before = (await listSessions(directory)).length;
-  const quiet = createSessionLog(directory, { now: () => new Date(2026, 11, 19) });
-  quiet.hold({ type: "system" });
-  assert.equal((await listSessions(directory)).length, before);
-  quiet.write({ type: "user", text: "hi" });
-  quiet.hold({ type: "warm_up" });
-  assert.deepEqual((await readSession(directory, path.basename(quiet.file))).map(({ type }) => type), ["session", "system", "user", "warm_up"]);
-
-  await assert.rejects(readSession(directory, "../models.yaml"), /not valid/);
-  await assert.rejects(readSession(directory, "gone.jsonl"), /no longer exists/);
+test("a failed write doesn't stop the next one", async () => {
+  const backend = fakeBackend();
+  backend.appendSession = async (body) => {
+    if (body.entry.type === "bad") {
+      throw new Error("This log entry is too long.");
+    }
+    backend.received.push(body.entry.type);
+    return { file: "x.jsonl" };
+  };
+  const log = createSessionLog(backend, { id: "s3" });
+  await assert.rejects(log.write({ type: "bad" }), /too long/);
+  await log.write({ type: "user" });
+  assert.deepEqual(backend.received, ["user"]);
 });
