@@ -726,28 +726,31 @@ async function boot() {
       layout.showView("library");
       await libraryPanel.load();
     },
-    new: () => newSession(),
-    async switch(wanted) {
-      if (!wanted) {
-        await sessionMenu.open();
-        return;
-      }
-      const found = await sessionMenu.find(wanted);
-      if (found) {
-        await openSession(found);
-      } else {
-        active.addMessage(`No other session matches '${wanted}'. Type /sessions to see them all.`);
-      }
-    },
-    async sessions() {
-      layout.showView("sessions");
-      await sessionPanel.load();
+    // A command with subcommands has one action for each.
+    sessions: {
+      async list() {
+        layout.showView("sessions");
+        await sessionPanel.load();
+      },
+      new: () => newSession(),
+      async switch(wanted) {
+        if (!wanted) {
+          await sessionMenu.open();
+          return;
+        }
+        const found = await sessionMenu.find(wanted);
+        if (found) {
+          await openSession(found);
+        } else {
+          active.addMessage(`No other session matches '${wanted}'. Type /sessions to see them all.`);
+        }
+      },
     },
     diagnostics() {
       layout.showView("diagnostics");
     },
-    help() {
-      addMessage(helpText());
+    help(topic) {
+      addMessage(helpText(topic));
     },
     async bye() {
       active.stop();
@@ -795,9 +798,12 @@ async function boot() {
     chatInput.removeAttribute("aria-activedescendant");
   }
 
+  // Fills in a suggestion. After a command with subcommands, they appear at once.
   function complete(command) {
     chatInput.value = command.text;
-    hideSuggestions();
+    selected = 0;
+    navigated = false;
+    renderSuggestions();
     chatInput.focus();
   }
 
@@ -843,7 +849,7 @@ async function boot() {
       active.title = (command.plain ?? command.argument).replace(/\s+/g, " ").slice(0, 140);
     }
     // Switching is not part of the conversation.
-    if (!["new", "switch"].includes(command.name)) {
+    if (!(command.name === "sessions" && ["new", "switch"].includes(command.subcommand))) {
       addMessage(raw, "user");
     }
     chatInput.value = "";
@@ -858,7 +864,8 @@ async function boot() {
     if (command.plain && activeModel) {
       await ask(command.plain);
     } else {
-      await Promise.resolve(actions[command.name](command.argument)).catch(showError);
+      const action = command.subcommand ? actions[command.name][command.subcommand] : actions[command.name];
+      await Promise.resolve(action(command.argument)).catch(showError);
     }
   });
 

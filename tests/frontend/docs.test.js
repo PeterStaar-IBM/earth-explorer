@@ -19,8 +19,12 @@ function channels() {
 
 test("every command is in docs/commands.md", () => {
   const text = read("docs", "commands.md");
-  assert.ok(COMMANDS.length > 15);
+  assert.ok(COMMANDS.length >= 15);
   assert.deepEqual(COMMANDS.filter(({ name }) => !text.includes(`\`/${name}`)).map(({ name }) => name), []);
+
+  const subcommands = COMMANDS.flatMap(({ name, subcommands = [] }) => subcommands.map((sub) => `/${name} ${sub.name}`));
+  assert.ok(subcommands.length >= 3);
+  assert.deepEqual(subcommands.filter((usage) => !text.includes(`\`${usage}`)), []);
 });
 
 test("every IPC channel is in docs/api.md, and the preload uses only those", () => {

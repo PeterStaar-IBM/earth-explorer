@@ -84,8 +84,8 @@ Each document is a folder in `.local/assets/` with a `document.dclx` for each ve
 
 Each session has its own chat, memory and map. The name above the chat is the first question.
 
-- **Start one** with **+**, `/new` or ⌘N (Ctrl+N).
-- **Switch** by clicking the name, with `/switch`, or with ⌘K (Ctrl+K). The map returns to where you left it. What you were typing stays too.
+- **Start one** with **+**, `/sessions new` or ⌘N (Ctrl+N).
+- **Switch** by clicking the name, with `/sessions switch`, or with ⌘K (Ctrl+K). The map returns to where you left it. What you were typing stays too.
 - **Sessions keep working in the background.** The header shows how many are answering or have a new answer.
 - **Saved sessions continue where they stopped,** also after a restart. The model remembers the last 10 questions. Results that it found before the restart are still on the map, and it can use them again.
 - All sessions use the same model. Local servers such as Ollama often write one answer at a time, so another session may have to wait for its turn. Searches do run at the same time.

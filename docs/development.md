@@ -87,8 +87,9 @@ The backend applies the new file at start, after a backup of the catalogue (see 
 ## Add a command
 
 1. Add it to `COMMANDS` in `src/frontend/renderer/commands.js`, with its argument and description. `/help` and the suggestions use this list.
-2. Add what it does to `actions` in `src/frontend/renderer/app.js`.
-3. Add it to [commands.md](commands.md), and a test to `tests/frontend/commands.test.js` if it has an argument.
+   - A command with subcommands has `subcommands` (each with its name, argument and description) instead of an argument, and `defaultSubcommand`, which runs when none is typed. `/sessions` is an example. Parsing, suggestions and `/help` handle subcommands by themselves.
+2. Add what it does to `actions` in `src/frontend/renderer/app.js`. For a command with subcommands, the action is an object with one function for each subcommand.
+3. Add it, and each subcommand, to [commands.md](commands.md), and a test to `tests/frontend/commands.test.js` if it has an argument or subcommands.
 
 ## Add a tool
 
