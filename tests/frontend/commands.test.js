@@ -127,3 +127,27 @@ test("/library add takes quoted paths and options", () => {
   assert.throws(() => libraryRequest("~/a --only"), /--only needs a value/);
   assert.throws(() => libraryRequest("--flat"), /Give a file or folder/);
 });
+
+test("/collections has subcommands, and takes a quoted name first", () => {
+  const { collectionRequest } = require("../../src/frontend/renderer/commands.js");
+  const { collectionLine, topicList } = require("../../src/frontend/renderer/panels/collection-panel.js");
+  for (const input of ["/collections", "/collection", "/collections list"]) {
+    assert.deepEqual(parseInput(input), { name: "collections", subcommand: "list", argument: "" });
+  }
+  assert.deepEqual(parseInput("/collections list basins"), { name: "collections", subcommand: "list", argument: "basins" });
+  assert.match(parseInput("/collections add").error, /^Usage: \/collections add <name> <ids>$/);
+  assert.deepEqual(suggestCommands("/collections d").map(({ text }) => text), ["/collections describe ", "/collections delete "]);
+  assert.deepEqual(collectionRequest("new", "Tarim Basin"), { name: "Tarim Basin", words: [] });
+  assert.deepEqual(collectionRequest("add", '"Tarim Basin" 08ea0d35 3f0c1a2b_v2'), { name: "Tarim Basin", words: ["08ea0d35", "3f0c1a2b_v2"] });
+  assert.deepEqual(collectionRequest("rename", "Tarim 'Tarim Basin'"), { name: "Tarim", words: ["Tarim Basin"] });
+  assert.deepEqual(collectionRequest("describe", '"Tarim Basin" Papers on the basin. --topics basins,Xinjiang'),
+    { name: "Tarim Basin", description: "Papers on the basin.", topics: ["basins", "Xinjiang"] });
+  assert.deepEqual(collectionRequest("describe", "Tarim --topics="), { name: "Tarim", description: null, topics: [] });
+  assert.deepEqual(collectionRequest("describe", "Tarim Surveys. --topics surveys, Tarim Basin"),
+    { name: "Tarim", description: "Surveys.", topics: ["surveys", "Tarim Basin"] });
+  assert.throws(() => collectionRequest("add", "Tarim"), /Usage: \/collections add "Tarim Basin" <ids>/);
+  assert.throws(() => collectionRequest("describe", "Tarim"), /Usage: /);
+  assert.throws(() => collectionRequest("describe", "Tarim text --topics"), /--topics needs topics/);
+  assert.equal(collectionLine({ documents: 3, tables: 1, in_trash: 1 }), "3 documents · 1 table · 1 in the trash");
+  assert.deepEqual(topicList(" basins, ,Xinjiang "), ["basins", "Xinjiang"]);
+});

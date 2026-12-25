@@ -92,6 +92,20 @@ Type `/library add ~/papers`, click **Add files…** in the Library, or drop fil
 - The chat shows the progress, and a line at the end. The documents are in the session in which you added them. A card in the Library shows the path of the file, with **Show in folder**.
 - `~` and paths that don't start with `/` start in your home folder.
 
+- `--collection "Tarim Basin"` puts the documents in a collection, with their paths below the folder. A file that didn't change is then put in the collection without converting it again. The overview in the Jobs view can change the collection before **Start**.
+
+## Collections
+
+A **collection** is a named group of documents and tables, such as all papers on one basin. Type `/collections` to see them.
+
+- **A document or table can be in several collections.** Removing it from one deletes nothing. Collections are flat: a member keeps its path, such as `2019/survey.docx`, but there are no collections inside collections.
+- A collection shows the current version of each member. A member that you move to the trash stays in it, shown as in the trash.
+- Make one with **New collection**, `/collections new "Tarim Basin"`, or `/library add ~/papers --collection "Tarim Basin"`. **Add to collection…** on a card in the Library or the Assets puts it in one; the names on a card open its collections.
+- **Each collection has a description:** its name, a short text and topics, such as `basins, Xinjiang`. It is a document of its own (a DCLX), and each change is a new version of it, so the old ones stay. It shows only with its collection. Write it with **Edit description** or `/collections describe`, or ask a chat model to propose one, and save it with **Save**.
+- **Show in the library** and **Show in the assets** show only the members of a collection.
+- `/collections delete` moves a collection and its description to the trash, after you confirm. Its documents and tables stay. Restoring the description brings the collection back.
+- Models can read collections (`list_collections`, `list_assets`), but they can't change them.
+
 ## Jobs
 
 Work that takes longer, such as converting a folder of documents, runs as a **job** in the background. Type `/jobs` to see all jobs, or `/library jobs` for those of the library.

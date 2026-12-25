@@ -86,7 +86,7 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
     return stop;
   }
 
-  function createLibraryPanel({ element, call, onOpenTable, onOpenSession, onAddFiles }) {
+  function createLibraryPanel({ element, call, onOpenCollection, onOpenTable, onOpenSession, onAddFiles }) {
     const list = element.querySelector("#document-list");
     const cards = element.querySelector(".card-list");
     const details = element.querySelector("#document-details");
@@ -100,7 +100,13 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
     let latest = 0;
     // The list behind an open document may be older than it: it is loaded again when you go back to it.
     let stale = true;
-    const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => update("library") });
+    // Only the members of a collection, when one is chosen: { id, name }.
+    let filtered = null;
+    const filter = create("p", "model-detail collection-filter");
+    filter.hidden = true;
+    cards.before(filter);
+    const listDocuments = () => update("library", null, filtered?.id.slice(0, 8));
+    const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => listDocuments() });
 
     // Loads the first page of the list, or does something that answers with it.
     async function update(method, ...args) {
@@ -113,6 +119,15 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
           return null;
         }
         stale = false;
+        // Another action answers with the whole list.
+        filtered = page.collection ?? null;
+        filter.hidden = !filtered;
+        filter.replaceChildren(...(filtered ? [`Only the collection “${filtered.name}” · `,
+          button("Open it", "text-button", () => onOpenCollection(filtered)), " · ",
+          button("Show all", "text-button", () => {
+            filtered = null;
+            listDocuments();
+          })] : []));
         cards.replaceChildren(...page.assets.map(drawDocument));
         pager.update(page, true);
         message.textContent = page.assets.length ? "" : "No documents yet. Add a web page, or ask a chat model to read one.";
@@ -129,7 +144,7 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
     async function more(cursor) {
       const current = ++latest;
       try {
-        const page = await call("library", cursor);
+        const page = await call("library", cursor, filtered?.id.slice(0, 8));
         if (current === latest) {
           cards.append(...page.assets.map(drawDocument));
           pager.update(page, false);
@@ -250,7 +265,7 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
     back.addEventListener("click", () => {
       closeDocument();
       if (stale) {
-        update("library");
+        listDocuments();
       } else {
         cards.querySelector("button")?.focus();
       }
@@ -296,6 +311,10 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
       } else {
         card.append(create("p", "model-detail", "Not used in a session"));
       }
+      card.append(collectionChips(asset, {
+        call, onOpen: onOpenCollection, onChanged: () => listDocuments(),
+        onError: (error) => { message.textContent = error.message; },
+      }));
       return card;
     }
 
@@ -377,7 +396,13 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
       }
     });
 
-    return { load: () => update("library"), open };
+    // The whole library, or only the members of a collection.
+    function load(collection = null) {
+      filtered = collection;
+      return listDocuments();
+    }
+
+    return { load, open };
   }
 
   return { createLibraryPanel, tableName, viewerAddress };

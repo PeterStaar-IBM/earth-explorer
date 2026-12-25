@@ -21,8 +21,10 @@ Type `/tools` to see what a model can do:
 | `search_web` | Searches the web |
 | `read_webpage` | Reads a web page, converts it with Docling, and saves it in the library |
 | `read_document` | Reads more of a document, finds words in it, or saves one of its tables as a table |
-| `list_assets` | Finds tables and documents, also from other sessions |
+| `list_assets` | Finds tables and documents, also from other sessions, or those of a collection |
 | `list_jobs` | Shows the background jobs, and why items failed. It only reads |
+| `list_collections` | Shows the collections, with their descriptions and topics. It only reads |
+| `propose_collection_description` | Drafts the description and topics of a collection. Only you can save it |
 | `clear_map` | Removes everything from the map |
 
 Good to know:
@@ -41,7 +43,7 @@ Good to know:
 | `query_wikidata` | Wikidata | – |
 | `search_web` | Web search | – |
 | `read_webpage` | Web pages | – |
-| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `clear_map` | – | – |
+| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `list_collections`, `propose_collection_description`, `clear_map` | – | – |
 
 ## Wikidata queries
 
@@ -51,7 +53,11 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 
 `find_features`, `search_wikidata` and `query_wikidata` save their results as tables, and `create_table`, `edit_table`, `query_tables` and `read_document` can make new tables. A tool answers the model with a reference such as `3f0c1a2b_v1`, which other tools and the chat links use. The same search within a day uses the saved table; a new search makes a new version of it.
 
-`list_assets` shows the model the latest 40 tables and 40 documents, with their totals.
+`list_assets` shows the model the latest 40 tables and 40 documents, and the collections of each. When there are more, it gives the model a cursor for the next 40. With `collection`, it shows only the members of that collection.
+
+## Collections
+
+`list_collections` shows the model the collections with their descriptions, topics and number of members, 40 at a time. A model can't change a collection. `propose_collection_description` only drafts a description: the chat shows it with **Save** and **Cancel**, and only **Save** writes a new version of the description document. Ask, for example, "read the documents of Tarim Basin and propose a description".
 
 `list_jobs` shows the model the latest 20 jobs with their counts, or the first 20 failed items of one job with their reasons. It can't start, stop or change a job: only you can, with **Start** or `/jobs`.
 

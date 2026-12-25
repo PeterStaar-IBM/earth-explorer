@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from earth_explorer import models, paths, services, tools
 from earth_explorer.assets import AssetStore
+from earth_explorer.collection_store import CollectionStore
 from earth_explorer.documents import archive_for_viewer
 from earth_explorer.geocoding import Geocoder
 from earth_explorer.jobs import Jobs
@@ -65,7 +66,9 @@ async def lifespan(app: FastAPI):
         app.state.sessions = SessionStore(catalogue)
         app.state.geocoder = Geocoder(client, PlaceCache(paths.cache_file()))
         app.state.toolbox = Toolbox(client, app.state.geocoder, app.state.assets)
-        app.state.library_add = LibraryAdd(app.state.assets)
+        app.state.collections = CollectionStore(app.state.assets)
+        app.state.toolbox.collections = app.state.collections
+        app.state.library_add = LibraryAdd(app.state.assets, collections=app.state.collections)
         app.state.jobs = Jobs(catalogue, [app.state.library_add.kind])
         app.state.toolbox.jobs = app.state.jobs
         app.state.jobs.start_runner()
@@ -184,15 +187,20 @@ async def save_tool(request: Request, payload: dict[str, Any]) -> dict[str, Any]
     return await list_tools(request)
 
 
-def asset_page(request: Request, kind: str, cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
-    """A page of a list, with the sessions that used each asset on it."""
-    found = request.app.state.assets.list_page(kind, cursor, limit)
+def asset_page(request: Request, kind: str, cursor: str | None = None, limit: int | None = None,
+               collection: str | None = None) -> dict[str, Any]:
+    """A page of a list, with the sessions that used each asset on it; or only the members of a collection."""
+    chosen = request.app.state.collections.read(collection) if collection else None
+    found = request.app.state.assets.list_page(kind, cursor, limit, chosen["id"] if chosen else None)
+    if chosen:
+        found["collection"] = chosen
     return {"result": request.app.state.sessions.attach(found)}
 
 
 @app.get("/api/assets")
-def list_assets(request: Request, cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
-    return asset_page(request, "structured", cursor, limit)
+def list_assets(request: Request, cursor: str | None = None, limit: int | None = None,
+                collection: str | None = None) -> dict[str, Any]:
+    return asset_page(request, "structured", cursor, limit, collection)
 
 
 @app.get("/api/assets/by-reference/{reference}")
@@ -250,8 +258,9 @@ def found_document(request: Request, reference: Any) -> tuple[dict[str, Any], di
 
 
 @app.get("/api/library")
-def list_library(request: Request, cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
-    return asset_page(request, "unstructured", cursor, limit)
+def list_library(request: Request, cursor: str | None = None, limit: int | None = None,
+                 collection: str | None = None) -> dict[str, Any]:
+    return asset_page(request, "unstructured", cursor, limit, collection)
 
 
 @app.post("/api/library/add")
@@ -301,6 +310,38 @@ async def document_table(request: Request, payload: dict[str, Any]) -> dict[str,
 def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
     return asset_page(request, "unstructured")
+
+
+# Collections of documents and tables (collection_store.py). A collection is named by its name or short id.
+
+@app.get("/api/collections")
+def list_collections(request: Request, cursor: str | None = None, limit: int | None = None,
+                     topic: str | None = None) -> dict[str, Any]:
+    return {"result": request.app.state.collections.list_page(cursor, limit, topic)}
+
+
+@app.get("/api/collections/members")
+def collection_members(request: Request, collection: str, cursor: str | None = None, limit: int | None = None,
+                       kind: str | None = None) -> dict[str, Any]:
+    found = request.app.state.collections.members_page(collection, cursor, limit, kind)
+    return {"result": found}
+
+
+@app.post("/api/collections/change")
+def change_collection(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """new, describe (description, topics, name), rename, delete, add or remove (ids). Answers with the collection."""
+    store, action, wanted = request.app.state.collections, payload.get("action"), payload.get("collection")
+    if action == "new":
+        return {"result": store.create(payload.get("name"), payload.get("description"), payload.get("topics"))}
+    if action == "describe":
+        return {"result": store.describe(wanted, payload.get("description"), payload.get("topics"), payload.get("name"))}
+    if action == "rename":
+        return {"result": store.rename(wanted, payload.get("name"))}
+    if action == "delete":
+        return {"result": store.delete(wanted)}
+    if action in ("add", "remove"):
+        return {"result": getattr(store, action)(wanted, payload.get("ids"))}
+    raise AppError("Choose new, describe, rename, delete, add or remove.")
 
 
 # Background work (jobs.py): all kinds; /library jobs is the kind library_add.

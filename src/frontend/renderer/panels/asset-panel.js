@@ -17,7 +17,7 @@ const { createAssetPanel } = (() => {
   const dateTime = (time) => new Date(time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   const count = (number, name) => `${number.toLocaleString("en")} ${name}${number === 1 ? "" : "s"}`;
 
-  function createAssetPanel({ element, call, onShow, onOpenSession }) {
+  function createAssetPanel({ element, call, onOpenCollection, onShow, onOpenSession }) {
     const list = element.querySelector("#asset-list");
     const cards = element.querySelector(".card-list");
     const details = element.querySelector("#asset-table");
@@ -38,7 +38,13 @@ const { createAssetPanel } = (() => {
     let latest = 0;
     // The list behind an open table may be older than it: it is loaded again when you go back to it.
     let stale = true;
-    const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => update("assets") });
+    // Only the members of a collection, when one is chosen: { id, name }.
+    let filtered = null;
+    const filter = create("p", "model-detail collection-filter");
+    filter.hidden = true;
+    cards.before(filter);
+    const listAssets = () => update("assets", null, filtered?.id.slice(0, 8));
+    const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => listAssets() });
 
     // Loads the first page of the list, or does something that answers with it.
     async function update(method, ...args) {
@@ -55,6 +61,15 @@ const { createAssetPanel } = (() => {
           return;
         }
         stale = false;
+        // Another action answers with the whole list.
+        filtered = page.collection ?? null;
+        filter.hidden = !filtered;
+        filter.replaceChildren(...(filtered ? [`Only the collection “${filtered.name}” · `,
+          button("Open it", "text-button", () => onOpenCollection(filtered)), " · ",
+          button("Show all", "text-button", () => {
+            filtered = null;
+            listAssets();
+          })] : []));
         cards.replaceChildren(...page.assets.map(drawAsset));
         pager.update(page, true);
         message.textContent = page.assets.length ? "" : "No datasets yet. Searches add them, and you can ask a chat model to make a table.";
@@ -69,7 +84,7 @@ const { createAssetPanel } = (() => {
     async function more(cursor) {
       const current = ++latest;
       try {
-        const page = await call("assets", cursor);
+        const page = await call("assets", cursor, filtered?.id.slice(0, 8));
         if (current === latest) {
           cards.append(...page.assets.map(drawAsset));
           pager.update(page, false);
@@ -133,7 +148,7 @@ const { createAssetPanel } = (() => {
       }
       closeTable();
       if (stale) {
-        update("assets");
+        listAssets();
       } else {
         cards.querySelector("button")?.focus();
       }
@@ -178,6 +193,10 @@ const { createAssetPanel } = (() => {
       } else {
         card.append(create("p", "model-detail", "Not used in a session"));
       }
+      card.append(collectionChips(asset, {
+        call, onOpen: onOpenCollection, onChanged: () => listAssets(),
+        onError: (error) => { message.textContent = error.message; },
+      }));
       return card;
     }
 
@@ -231,7 +250,13 @@ const { createAssetPanel } = (() => {
       }
     });
 
-    return { load: () => update("assets"), open, get unsaved() { return table.unsaved; } };
+    // All tables, or only the members of a collection.
+    function load(collection = null) {
+      filtered = collection;
+      return listAssets();
+    }
+
+    return { load, open, get unsaved() { return table.unsaved; } };
   }
 
   return { createAssetPanel };

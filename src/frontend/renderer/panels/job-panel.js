@@ -166,7 +166,7 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
         input.addEventListener("change", async () => {
           box.disabled = true;
           try {
-            await call("changeJob", "select", job.number, null, null, { [choice.format]: input.checked });
+            await call("changeJob", "select", job.number, null, null, { formats: { [choice.format]: input.checked } });
           } catch (error) {
             message.textContent = error.message;
           }
@@ -176,6 +176,31 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
         box.append(label);
       }
       return box;
+    }
+
+    // Before Start, for a job that adds files: the collection that its documents go in. Empty for none.
+    function collectionChoice(job) {
+      const form = create("form", "job-collection");
+      const input = document.createElement("input");
+      input.type = "text";
+      input.maxLength = 100;
+      input.value = job.overview.collection ?? "";
+      input.placeholder = "None";
+      input.setAttribute("aria-label", "Collection");
+      const save = create("button", "secondary", "Change");
+      save.type = "submit";
+      form.append(create("span", "model-detail", "Collection: "), input, " ", save);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        save.disabled = true;
+        try {
+          await call("changeJob", "select", job.number, null, null, { collection: input.value.trim() });
+        } catch (error) {
+          message.textContent = error.message;
+        }
+        await openJob(job.number);
+      });
+      return form;
     }
 
     function drawItem(item) {
@@ -226,6 +251,7 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
           create("p", "model-detail", `${job.kind_title} · ${jobStateText(job.state)}${job.message ? ` · ${job.message}` : ""}`),
           ...lines,
           ...(job.state === "waiting_for_start" && overview.formats?.length ? [formatChoices(job)] : []),
+          ...(job.state === "waiting_for_start" && job.kind === "library_add" ? [collectionChoice(job)] : []),
           actions(job),
           failedToggle, itemList, more,
         );

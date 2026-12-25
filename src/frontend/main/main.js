@@ -93,7 +93,7 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim(), findSession(id, page).recorder.trace);
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentTable", "jobs", "job", "jobItems", "changeJob"]) {
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentTable", "jobs", "job", "jobItems", "changeJob", "collections", "collectionMembers", "changeCollection"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }
   handle("backend:chat", async ([chatId, id, model, messages], page) => {
@@ -157,11 +157,11 @@ function registerHandlers(backend) {
   handle("session:hold", ([id, entry], page) => findSession(id, page).log.hold(entry));
   handle("session:list", ([cursor]) => backend.sessions(cursor));
   // The backend adds the sessions that use each asset.
-  handle("assets:list", ([cursor]) => backend.assets(cursor));
+  handle("assets:list", ([cursor, collection]) => backend.assets(cursor, collection));
   handle("assets:byReference", ([reference]) => backend.byReference(reference, "structured"));
   handle("library:byReference", ([reference]) => backend.byReference(reference, "unstructured"));
   handle("assets:delete", ([id, version]) => backend.deleteAsset(id, version));
-  handle("library:list", ([cursor]) => backend.library(cursor));
+  handle("library:list", ([cursor, collection]) => backend.library(cursor, collection));
   handle("library:add", ([url]) => backend.addDocument(url));
   handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
   // Files and folders: the backend resolves and checks each path itself.

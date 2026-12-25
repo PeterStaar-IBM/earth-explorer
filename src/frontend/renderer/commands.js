@@ -25,10 +25,26 @@ const COMMANDS = [
       { name: "list", description: "Show the saved documents" },
       {
         name: "add",
-        argument: "<files or folders> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run]",
+        argument: "<files or folders> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run] [--collection <name>]",
         description: "Add files and folders: an overview first, then Start",
       },
       { name: "jobs", description: "Show the jobs that add documents" },
+    ],
+  },
+  {
+    name: "collections",
+    aliases: ["collection"],
+    description: "Named groups of documents and tables",
+    defaultSubcommand: "list",
+    subcommands: [
+      { name: "list", argument: "[topic]", optional: true, description: "Show the collections, or those with a topic" },
+      { name: "new", argument: "<name>", description: "Make a collection" },
+      { name: "show", argument: "<name>", description: "Show a collection and its members" },
+      { name: "add", argument: "<name> <ids>", description: "Put documents or tables in a collection, such as 08ea0d35" },
+      { name: "remove", argument: "<name> <ids>", description: "Take documents or tables out of a collection" },
+      { name: "describe", argument: "<name> <text> [--topics a,b]", description: "Write the description of a collection" },
+      { name: "rename", argument: "<name> <new name>", description: "Give a collection another name" },
+      { name: "delete", argument: "<name>", description: "Move a collection to the trash; its members stay" },
     ],
   },
   {
@@ -237,6 +253,45 @@ function libraryRequest(text) {
   return request;
 }
 
+// The words of a /collections subcommand: the name first, then the rest. A name of more than one word is quoted:
+// /collections add "Tarim Basin" 08ea0d35. Returns { name, rest, topics } for describe, and { name, words } else.
+function collectionRequest(subcommand, text) {
+  const words = splitWords(text);
+  const usage = COMMANDS.find(({ name }) => name === "collections").subcommands.find(({ name }) => name === subcommand);
+  const example = `/collections ${subcommand} ${usage.argument.replace("<name>", '"Tarim Basin"')}`;
+  if (["new", "show", "delete"].includes(subcommand)) {
+    // One name: the quotes are not needed.
+    const name = words.join(" ");
+    if (!name) {
+      throw new Error(`Usage: ${example}`);
+    }
+    return { name, words: [] };
+  }
+  const [name, ...rest] = words;
+  if (subcommand === "describe") {
+    let topics = null;
+    const index = rest.findIndex((word) => word === "--topics" || word.startsWith("--topics="));
+    if (index >= 0) {
+      // The topics are last, so a topic can have spaces: --topics basins, Tarim Basin.
+      const [, inline] = rest[index].split(/=(.*)/s);
+      const value = [...(inline === undefined ? [] : [inline]), ...rest.slice(index + 1)].join(" ");
+      if (inline === undefined && index === rest.length - 1) {
+        throw new Error("--topics needs topics, such as --topics basins, Tarim Basin.");
+      }
+      topics = value.split(",").map((topic) => topic.trim()).filter(Boolean);
+      rest.splice(index);
+    }
+    if (!name || (!rest.length && topics === null)) {
+      throw new Error(`Usage: ${example}`);
+    }
+    return { name, description: rest.length ? rest.join(" ") : null, topics };
+  }
+  if (!name || !rest.length) {
+    throw new Error(`Usage: ${example}`);
+  }
+  return { name, words: rest };
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { COMMANDS, parseInput, suggestCommands, helpText, splitWords, libraryRequest };
+  module.exports = { COMMANDS, parseInput, suggestCommands, helpText, splitWords, libraryRequest, collectionRequest };
 }

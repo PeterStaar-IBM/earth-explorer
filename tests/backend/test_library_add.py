@@ -62,7 +62,8 @@ class LibraryAddTest(unittest.TestCase):
                                                                      describe=self.adding.describe_items)["items"]}
 
     def documents(self):
-        return sorted(self.assets.all("unstructured"), key=lambda asset: asset["origin"].get("path", ""))
+        return sorted((asset for asset in self.assets.all("unstructured") if asset["origin"]["type"] == "file"),
+                      key=lambda asset: asset["origin"]["path"])
 
     def test_a_folder_of_mixed_files(self):
         for name in ("docx", "md", "html", "csv"):
@@ -173,19 +174,48 @@ class LibraryAddTest(unittest.TestCase):
         shown = self.jobs.read(job_no)
         self.assertEqual({entry["format"]: entry["count"] for entry in shown["overview"]["formats"]},
                          {"docx": 1, "md": 1, "html": 1, "csv": 1})
-        revision = self.adding.select(self.jobs, job_no, {"md": False, "html": False})
+        revision = self.adding.select(self.jobs, job_no, {"formats": {"md": False, "html": False}})
         with self.assertRaisesRegex(AppError, "overview changed"):
             self.jobs.start(job_no, shown["revision"])
         changed = self.jobs.read(job_no)
         self.assertEqual((changed["revision"], changed["total"]), (revision, 2))
         self.assertEqual({entry["format"]: entry["selected"] for entry in changed["overview"]["formats"]},
                          {"docx": True, "md": False, "html": False, "csv": True})
-        self.adding.select(self.jobs, job_no, {"html": True})
+        self.adding.select(self.jobs, job_no, {"formats": {"html": True}})
         with self.assertRaisesRegex(AppError, "no pdf files"):
-            self.adding.select(self.jobs, job_no, {"pdf": True})
+            self.adding.select(self.jobs, job_no, {"formats": {"pdf": True}})
         self.run_job(job_no)
         self.assertEqual(sorted(Path(document["origin"]["path"]).name for document in self.documents()),
                          ["areas.csv", "page.html", "report.docx"])
+
+    def test_a_folder_into_a_collection(self):
+        samples.make(self.papers, "md")
+        (self.papers / "2019").mkdir()
+        samples.make(self.papers / "2019", "docx")
+        job_no = self.add("~/papers", collection="Tarim  Basin")
+        self.assertEqual(self.jobs.read(job_no)["overview"]["lines"][-1], "Collection: Tarim Basin")
+        self.run_job(job_no)
+        members = self.adding.collections.members_page("tarim basin")["members"]
+        self.assertEqual(sorted((member["path"], member["added_by_job"]) for member in members),
+                         [("2019/report.docx", job_no), ("notes.md", job_no)])
+        # Again, into another collection chosen in the overview: the unchanged files are only put in it.
+        job_no = self.add("~/papers")
+        overview = self.jobs.read(job_no)
+        self.assertEqual((overview["state"], overview["message"]), ("done", "Nothing to do."))
+        job_no = self.add("~/papers", dry_run=False, only=["md", "docx"])
+        self.assertEqual(self.jobs.read(job_no)["state"], "done")
+        samples.make(self.papers, "html")
+        job_no = self.add("~/papers")
+        self.assertEqual(self.jobs.read(job_no)["total"], 1)
+        revision = self.adding.select(self.jobs, job_no, {"collection": "Basins"})
+        job = self.jobs.read(job_no)
+        self.assertEqual((job["revision"], job["total"]), (revision, 3))
+        self.assertIn("2 files unchanged: only put in the collection.", job["overview"]["lines"])
+        self.run_job(job_no)
+        self.assertEqual(self.adding.collections.read("Basins")["documents"], 3)
+        self.assertEqual(len(self.documents()), 3)
+        with self.assertRaisesRegex(AppError, "name"):
+            self.add("~/papers", collection="  ")
 
     def test_a_file_that_changes_after_the_scan_needs_review(self):
         notes = samples.make(self.papers, "md")

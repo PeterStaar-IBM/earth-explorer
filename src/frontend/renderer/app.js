@@ -73,10 +73,11 @@ async function boot() {
   const assetsView = document.getElementById("assets-view");
   const libraryView = document.getElementById("library-view");
   const jobsView = document.getElementById("jobs-view");
+  const collectionsView = document.getElementById("collections-view");
   const resultList = document.getElementById("results");
 
   if (![globeContainer, chatForm, chatInput, chats, sessionBar, status, suggestions, modelsView, modelLabel,
-    servicesView, toolsView, sessionsView, assetsView, libraryView, jobsView, resultList].every(Boolean)) {
+    servicesView, toolsView, sessionsView, assetsView, libraryView, jobsView, collectionsView, resultList].every(Boolean)) {
     throw new Error("Required DOM elements are missing.");
   }
 
@@ -395,6 +396,7 @@ async function boot() {
   function addSession(options) {
     const session = createConversation({
       ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
+      onCollection: (wanted) => openCollection(wanted),
     });
     open.set(session.id, session);
     chats.append(session.element);
@@ -604,12 +606,14 @@ async function boot() {
   const assetPanel = createAssetPanel({
     element: assetsView,
     call,
+    onOpenCollection: (collection) => openCollection(collection.id.slice(0, 8)),
     onShow: showDataset,
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
   });
   const libraryPanel = createLibraryPanel({
     element: libraryView,
     call,
+    onOpenCollection: (collection) => openCollection(collection.id.slice(0, 8)),
     onOpenTable: (reference) => openTable(reference),
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
     onAddFiles: (request) => addToLibrary(request).catch(showError),
@@ -648,6 +652,85 @@ async function boot() {
     if (!jobsView.classList.contains("hidden-view")) {
       await jobPanel.open(number);
     }
+  }
+
+  const collectionPanel = createCollectionPanel({
+    element: collectionsView,
+    call,
+    onOpenDocument: openDocument,
+    onOpenTable: (reference) => openTable(reference),
+    onShowLibrary: (collection) => {
+      layout.showView("library");
+      libraryPanel.load(collection).catch(showError);
+    },
+    onShowAssets: (collection) => {
+      layout.showView("assets");
+      assetPanel.load(collection).catch(showError);
+    },
+  });
+
+  function openCollection(wanted) {
+    layout.showView("collections");
+    return collectionPanel.open(wanted).catch(showError);
+  }
+
+  // /collections …: a change from the chat answers in the chat, and the view shows the collection.
+  async function changeCollection(subcommand, text) {
+    const request = collectionRequest(subcommand, text);
+    const body = { action: subcommand, collection: request.name };
+    if (subcommand === "new") {
+      Object.assign(body, { collection: undefined, name: request.name });
+    } else if (subcommand === "rename") {
+      body.name = request.words.join(" ");
+    } else if (subcommand === "describe") {
+      Object.assign(body, { description: request.description, topics: request.topics });
+    } else if (subcommand === "add" || subcommand === "remove") {
+      body.ids = request.words;
+    }
+    const changed = await call("changeCollection", body);
+    const done = {
+      new: `Made the collection “${changed.name}”.`,
+      add: `“${changed.name}” now has ${collectionLine(changed)}.`,
+      remove: `“${changed.name}” now has ${collectionLine(changed)}.`,
+      describe: `Saved the description of “${changed.name}”, version ${changed.description_version}.`,
+      rename: `The collection is now called “${changed.name}”.`,
+    }[subcommand];
+    addMessage(done);
+    await openCollection(changed.id.slice(0, 8));
+  }
+
+  // /collections delete asks first, in the chat.
+  async function deleteCollection(text) {
+    const { name } = collectionRequest("delete", text);
+    const { collection } = await call("collectionMembers", name, null);
+    const bubble = active.addBubble(`Move the collection “${collection.name}” (${collectionLine(collection)}) to the trash? `
+      + "Its documents and tables stay in the library.", "bot");
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "text-button";
+    keep.textContent = "Keep";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "text-button danger";
+    remove.textContent = "Move to trash";
+    const actions = document.createElement("p");
+    actions.append(keep, " ", remove);
+    bubble.append(actions);
+    keep.addEventListener("click", () => {
+      actions.replaceChildren("Kept.");
+    });
+    remove.addEventListener("click", async () => {
+      remove.disabled = true;
+      try {
+        await call("changeCollection", { action: "delete", collection: collection.id.slice(0, 8) });
+        actions.replaceChildren("Moved to the trash. You can restore it from the trash of its description document.");
+        if (!collectionsView.classList.contains("hidden-view")) {
+          await collectionPanel.load();
+        }
+      } catch (error) {
+        actions.replaceChildren(error.message);
+      }
+    });
   }
 
   const jobPanel = createJobPanel({
@@ -776,6 +859,19 @@ async function boot() {
         await jobPanel.load("library_add");
       },
       add: (text) => addToLibrary(libraryRequest(text)),
+    },
+    collections: {
+      async list(topic) {
+        layout.showView("collections");
+        await collectionPanel.load(topic || null);
+      },
+      new: (text) => changeCollection("new", text),
+      show: (text) => openCollection(collectionRequest("show", text).name),
+      add: (text) => changeCollection("add", text),
+      remove: (text) => changeCollection("remove", text),
+      describe: (text) => changeCollection("describe", text),
+      rename: (text) => changeCollection("rename", text),
+      delete: (text) => deleteCollection(text),
     },
     jobs: {
       async list() {

@@ -208,7 +208,7 @@ function startBackend(root, home = dataHome(root)) {
     saveService: (id, { enabled, url, key }) => request("/api/services/save", { id, enabled, url, key }),
     tools: () => request("/api/tools"),
     saveTool: (name, enabled) => request("/api/tools/save", { name, enabled }),
-    assets: (cursor) => request(`/api/assets${pageQuery(cursor)}`),
+    assets: (cursor, collection) => request(`/api/assets${pageQuery(cursor, { collection })}`),
     byReference: (reference, kind) => request(`/api/assets/by-reference/${encodeURIComponent(reference)}?kind=${kind}`),
     assetMarkers: (assets, selection) => request("/api/assets/markers", { assets, selection }),
     assetRows: (page) => request("/api/assets/rows", page),
@@ -216,7 +216,12 @@ function startBackend(root, home = dataHome(root)) {
     editAsset: (asset, columns, rows) => request("/api/assets/edit", { asset, columns, rows }),
     copyAsset: (asset) => request("/api/assets/copy", { asset }),
     deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
-    library: (cursor) => request(`/api/library${pageQuery(cursor)}`),
+    library: (cursor, collection) => request(`/api/library${pageQuery(cursor, { collection })}`),
+    // Collections of documents and tables, named by their name or short id.
+    collections: (cursor, topic) => request(`/api/collections${pageQuery(cursor, { topic })}`),
+    collectionMembers: (collection, cursor, kind) =>
+      request(`/api/collections/members${pageQuery(cursor, { collection, kind })}`),
+    changeCollection: (body) => request("/api/collections/change", body),
     addDocument: (url) => request("/api/library/add", { url }),
     viewDocument: (reference) => request("/api/library/view", { reference }),
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
@@ -252,9 +257,10 @@ function jobNumber(number) {
   return number;
 }
 
-// The page of a list after the cursor, or its first page.
-function pageQuery(cursor) {
-  return typeof cursor === "string" && cursor ? `?${new URLSearchParams({ cursor })}` : "";
+// The page of a list after the cursor, or its first page; with filters such as a collection, when they are text.
+function pageQuery(cursor, filters = {}) {
+  const query = Object.entries({ cursor, ...filters }).filter(([, value]) => typeof value === "string" && value);
+  return query.length ? `?${new URLSearchParams(query)}` : "";
 }
 
 module.exports = { dataHome, startBackend };

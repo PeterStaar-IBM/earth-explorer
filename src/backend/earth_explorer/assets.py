@@ -335,15 +335,16 @@ def table_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
 
 def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
     key = row["asset_id"], row["number"]
-    document, acquisition = facts["document_versions"][key][0], facts["acquisitions"][key][0]
+    # The description of a collection was written by the app: it has no acquisition.
+    document, acquisition = facts["document_versions"][key][0], next(iter(facts["acquisitions"][key]), None)
     version = {
         "number": row["number"], "created": row["created"], "bytes": row["bytes"], "title": row["title"],
         "texts": document["texts"], "tables": document["tables"], "format": document["format"],
     }
     # A file's path is for the app only: the tools give models the address of a web page, never a path.
-    if acquisition["source_kind"] == "web":
+    if acquisition and acquisition["source_kind"] == "web":
         version["url"] = acquisition["final_url"] or acquisition["locator"]
-    else:
+    elif acquisition:
         version["path"] = acquisition["locator"]
     if document["pages"] is not None:
         version["pages"] = document["pages"]
@@ -363,6 +364,8 @@ def origin_of(asset: sqlite3.Row, versions: list[sqlite3.Row], facts: dict[str, 
             origin["final_url"] = acquisition["final_url"]
     elif asset["origin_type"] == "file" and facts["acquisitions"][first]:
         origin["path"] = facts["acquisitions"][first][0]["locator"]
+    elif asset["origin_type"] == "collection":
+        origin["key"] = asset["origin_key"]
     return origin
 
 
@@ -378,6 +381,13 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
     ):
         versions[row["asset_id"]].append(row)
     facts = {table: grouped(db, table, ids, order) for table, order in FACT_TABLES}
+    memberships = defaultdict(list)
+    for member in db.execute("""
+            SELECT m.asset_id, c.collection_id, c.name, m.path FROM collection_members m
+            JOIN collections c ON c.collection_id = m.collection_id AND c.state = 'live'
+            WHERE m.asset_id IN (SELECT value FROM json_each(?)) ORDER BY c.name_key""", (ids,)):
+        memberships[member["asset_id"]].append(
+            {"id": member["collection_id"], "name": member["name"], "path": member["path"]})
     assets = []
     for row in rows:
         live = versions[row["asset_id"]]
@@ -388,6 +398,7 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
             "id": row["asset_id"], "kind": API_KINDS[row["kind"]], "title": row["title"], "created": row["created"],
             "origin": origin_of(row, live, facts), "license": row["license"], "last_version": row["last_number"],
             "versions": [build(version, facts) for version in live],
+            "collections": memberships[row["asset_id"]],
         })
     return assets
 
@@ -407,6 +418,23 @@ def refresh_asset(db: sqlite3.Connection, asset_id: str) -> None:
             (SELECT created FROM versions WHERE asset_id = ?1 AND state = 'live' ORDER BY number DESC LIMIT 1), updated),
           state = CASE WHEN EXISTS (SELECT 1 FROM versions WHERE asset_id = ?1 AND state = 'live') THEN 'live' ELSE 'trash' END
         WHERE asset_id = ?1""", (asset_id,))
+    follow_description(db, asset_id)
+
+
+def follow_description(db: sqlite3.Connection, asset_id: str) -> None:
+    """A collection is in the trash when its description document is, and comes back with it. A collection that
+    comes back while another has its name gets "(restored)" after its name."""
+    state = db.execute("SELECT state FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()
+    collection = db.execute("SELECT * FROM collections WHERE description_asset = ?", (asset_id,)).fetchone()
+    if not state or not collection or collection["state"] == state[0]:
+        return
+    name = collection["name"]
+    while state[0] == "live" and db.execute(
+            "SELECT 1 FROM collections WHERE name_key = ? AND state = 'live'", (name.casefold(),)).fetchone():
+        name = f"{name} (restored)"
+    db.execute("UPDATE collections SET state = ?, name = ?, name_key = ?, updated = ? WHERE collection_id = ?",
+               (state[0], name, name.casefold(), now(), collection["collection_id"]))
+    pages.raise_revision(db, "collections")
 
 
 def set_state(db: sqlite3.Connection, operation: dict[str, Any], state: str) -> None:
@@ -1004,19 +1032,29 @@ class AssetStore:
 
     # Lists in pages, and one item by its reference
 
-    def list_page(self, kind: str = STRUCTURED, cursor: Any = None, limit: Any = None) -> dict[str, Any]:
-        """The assets of one kind, latest first, a page at a time. The first page also has the total count and size."""
-        size, name, key = pages.page_size(limit), f"assets:{kind}", ("updated", "asset_id")
+    def list_page(self, kind: str = STRUCTURED, cursor: Any = None, limit: Any = None,
+                  collection: str | None = None) -> dict[str, Any]:
+        """The assets of one kind, latest first, a page at a time. The first page also has the total count and size.
+
+        The descriptions of collections are left out: they show with their collection. collection: only the members
+        of the collection with this id.
+        """
+        size, name, key = pages.page_size(limit), f"assets:{kind}{':' + collection if collection else ''}", ("updated", "asset_id")
         after = pages.decode(cursor, name, key)
-        condition, values = "kind = ?", [KINDS[kind]]
+        # Which assets: the same for the page and for the total.
+        chosen, values = "kind = ? AND origin_type != 'collection'", [KINDS[kind]]
+        if collection:
+            chosen += " AND asset_id IN (SELECT asset_id FROM collection_members WHERE collection_id = ?)"
+            values.append(collection)
+        condition, page_values = chosen, list(values)
         if after:
             condition += " AND (updated, asset_id) < (?, ?)"
-            values += after["last"]
+            page_values += after["last"]
         with self.catalogue.reading() as db:
             revision = list_revision(db)
             rows = db.execute(
                 f"SELECT * FROM assets WHERE {LIVE} AND {condition} ORDER BY updated DESC, asset_id DESC LIMIT ?",
-                (*values, size + 1),
+                (*page_values, size + 1),
             ).fetchall()
             found = {
                 "directory": str(self.directory),
@@ -1025,9 +1063,10 @@ class AssetStore:
             }
             if not after:
                 total, size_on_disk = db.execute(
-                    f"SELECT count(DISTINCT a.asset_id), coalesce(sum(v.bytes), 0) FROM assets a "
-                    f"JOIN versions v ON v.asset_id = a.asset_id AND v.state = 'live' WHERE a.{LIVE} AND a.kind = ?",
-                    (KINDS[kind],),
+                    f"SELECT count(DISTINCT a.asset_id), coalesce(sum(v.bytes), 0) "
+                    f"FROM (SELECT asset_id FROM assets WHERE {LIVE} AND {chosen}) a "
+                    f"JOIN versions v ON v.asset_id = a.asset_id AND v.state = 'live'",
+                    values,
                 ).fetchone()
                 found.update(total=total, bytes=size_on_disk)
         return found

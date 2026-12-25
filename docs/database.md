@@ -397,8 +397,44 @@ One row for each item of a `/library add` job, with its `job_items` row.
 
 | Column | Meaning |
 | --- | --- |
-| `list` | `assets` or `jobs`. Primary key |
+| `list` | `assets`, `jobs` or `collections`. Primary key |
 | `revision` | Raised in the same transaction as each change of the list. A page cursor holds it, so a page knows when its list changed |
+
+## Collections
+
+Named, flat groups of documents and tables (migration 5). A document or table can be in several collections, and
+each member keeps its path, such as `2019/survey.docx` from a folder. A collection shows the current version of each
+member. Its name, short description and topics are also a document of their own: an asset with the origin type
+`collection`, with a new version for each change. That document shows only with its collection, not in the Library.
+When it goes to the trash, the collection goes too; when it is restored, the collection comes back, with
+“(restored)” after its name if another collection took the name.
+
+### `collections`
+
+| Column | Meaning |
+| --- | --- |
+| `collection_id` | A UUID. Primary key; its first 8 characters are unique too (index `collections_short_id`) |
+| `name`, `name_key` | The name, 1 to 100 characters, and the same in lower case. A live name is unique (index `collections_by_name`) |
+| `description_asset` | The description document (index `collections_by_description`) |
+| `description` | A copy of the short description of its current version, at most 2000 characters, for the lists |
+| `created`, `updated` | When it was made, and when it or its members last changed |
+| `state` | `live` or `trash`: the state of its description document (index `collections_in_order`) |
+
+### `collection_members`
+
+| Column | Meaning |
+| --- | --- |
+| `collection_id`, `asset_id` | Primary key. The asset is a document or a table, never a description document (index `collection_members_by_asset`) |
+| `path` | The path inside the collection, or empty |
+| `added` | When it was put in the collection (index `collection_members_in_order`, latest first) |
+| `added_by_job` | The `/library add` job that put it in, or empty when you did |
+
+### `collection_topics`
+
+| Column | Meaning |
+| --- | --- |
+| `collection_id`, `ordinal` | Primary key. At most 20 topics |
+| `topic` | Free text, at most 100 characters (index `collection_topics_by_topic`, without case) |
 
 ## Sessions
 

@@ -22,6 +22,30 @@ const { createJobCard, endText } = (() => {
   }
 
   // The line at the end of a job, for the chat and the session log.
+  // "Added 1 document to the library, and found 6 that were already in it. All are in the collection “Basins”."
+  function addedText(job, done) {
+    const outcomes = job.overview?.outcomes;
+    if (!outcomes) {
+      return `Added ${plural(done, ["document", "documents"])} to the library.`;
+    }
+    const added = (outcomes.new ?? 0) + (outcomes.split ?? 0);
+    const versions = outcomes.version ?? 0;
+    const found = (outcomes.link ?? 0) + (outcomes.unchanged ?? 0);
+    const pieces = [
+      ...(added ? [`added ${plural(added, ["document", "documents"])} to the library`] : []),
+      ...(versions ? [`saved ${plural(versions, ["new version", "new versions"])}`] : []),
+      ...(found ? [`found ${found.toLocaleString("en")} that ${found === 1 ? "was" : "were"} already in ${added || versions ? "it" : "the library"}`] : []),
+    ];
+    if (!pieces.length) {
+      return "Nothing was added to the library.";
+    }
+    const sentence = pieces.length > 1 ? `${pieces.slice(0, -1).join(", ")}, and ${pieces.at(-1)}` : pieces[0];
+    const collection = job.overview.collection;
+    const all = added + versions + found;
+    return `${sentence[0].toUpperCase()}${sentence.slice(1)}.${collection
+      ? ` ${all === 1 ? "It is" : "All are"} in the collection “${collection}”.` : ""}`;
+  }
+
   function endText(job) {
     const counts = job.counts ?? {};
     const done = counts.done ?? 0;
@@ -43,7 +67,7 @@ const { createJobCard, endText } = (() => {
         if (job.message === "Nothing to do.") {
           return `Nothing to add from ${job.title}: everything is in the library, or can't be read.`;
         }
-        return `Added ${plural(done, ["document", "documents"])} to the library.${failures}`;
+        return `${addedText(job, done)}${failures}`;
     }
   }
 

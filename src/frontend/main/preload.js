@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   tools: () => ipcRenderer.invoke("backend:tools"),
   saveTool: (name, enabled) => ipcRenderer.invoke("backend:saveTool", name, enabled),
   // The lists come in pages: without a cursor the first one, else the one after it.
-  assets: (cursor) => ipcRenderer.invoke("assets:list", cursor),
+  assets: (cursor, collection) => ipcRenderer.invoke("assets:list", cursor, collection),
   assetByReference: (reference) => ipcRenderer.invoke("assets:byReference", reference),
   deleteAsset: (id, version) => ipcRenderer.invoke("assets:delete", id, version),
   // What the map needs to show datasets, or the rows behind a bar of a chart.
@@ -28,7 +28,11 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   editAsset: (asset, columns, rows) => ipcRenderer.invoke("backend:editAsset", asset, columns, rows),
   copyAsset: (asset) => ipcRenderer.invoke("backend:copyAsset", asset),
   // The library: documents such as web pages, converted with Docling.
-  library: (cursor) => ipcRenderer.invoke("library:list", cursor),
+  library: (cursor, collection) => ipcRenderer.invoke("library:list", cursor, collection),
+  // Collections of documents and tables. changeCollection takes { action, collection, name, description, topics, ids }.
+  collections: (cursor, topic) => ipcRenderer.invoke("backend:collections", cursor, topic),
+  collectionMembers: (collection, cursor, kind) => ipcRenderer.invoke("backend:collectionMembers", collection, cursor, kind),
+  changeCollection: (body) => ipcRenderer.invoke("backend:changeCollection", body),
   documentByReference: (reference) => ipcRenderer.invoke("library:byReference", reference),
   addDocument: (url) => ipcRenderer.invoke("library:add", url),
   viewDocument: (reference) => ipcRenderer.invoke("backend:viewDocument", reference),

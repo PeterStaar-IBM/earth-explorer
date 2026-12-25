@@ -1491,6 +1491,109 @@ body {
   overflow-wrap: anywhere;
 }
 
+.server-form textarea {
+  min-width: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #0a1a32;
+  color: var(--text);
+  padding: 0.65rem 0.75rem;
+  font: inherit;
+  font-size: 0.9rem;
+  resize: vertical;
+}
+
+.server-form textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(79, 195, 255, 0.2);
+}
+
+.collection-description {
+  margin: 0.4rem 0;
+  white-space: pre-wrap;
+}
+
+.topic-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.topic-chip,
+.collection-chip {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.05rem 0.55rem;
+  font-size: 0.8rem;
+  color: var(--text);
+  background: rgba(79, 195, 255, 0.08);
+}
+
+.page button.collection-chip {
+  font: inherit;
+  font-size: 0.8rem;
+  padding: 0.05rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text);
+  background: rgba(79, 195, 255, 0.08);
+  cursor: pointer;
+}
+
+.page button.collection-chip:not(:disabled):hover,
+.page button.collection-chip:focus-visible {
+  border-color: var(--accent);
+  background: rgba(79, 195, 255, 0.16);
+}
+
+.collection-chips input {
+  margin: 0 0.3rem;
+  max-width: 14rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #0a1a32;
+  color: var(--text);
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+}
+
+.job-collection {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin: 0.4rem 0 0.8rem;
+}
+
+.job-collection input {
+  max-width: 16rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: #0a1a32;
+  color: var(--text);
+  padding: 0.3rem 0.5rem;
+  font: inherit;
+}
+
+.collection-filter {
+  margin: 0.4rem 0;
+}
+
+.member-list {
+  margin-top: 0.8rem;
+}
+
+.collection-proposal {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+  margin-top: 0.4rem;
+}
+
+.collection-proposal p {
+  margin: 0.3rem 0;
+}
+
 #library-view.dropping {
   outline: 2px dashed var(--accent);
   outline-offset: -8px;

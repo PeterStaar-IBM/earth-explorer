@@ -43,6 +43,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/formats.py` | The formats of documents that the library reads, and how the format of a file is found |
 | `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
 | `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, and what a restart does |
+| `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
 | `src/backend/earth_explorer/library_add.py` | `/library add`: the kind of job that scans files and folders, makes the overview, and converts each file |
 | `src/backend/earth_explorer/workers.py` | Starts the worker process, and ends it when it stops, takes too long or uses too much memory |
 | `src/backend/earth_explorer/sessions.py` | Writes the session logs, and keeps their index in the catalogue |
@@ -55,6 +56,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0002_sessions.sql` | The index of the session logs |
 | `src/backend/earth_explorer/store/migrations/0003_jobs.sql` | Jobs, their items and attempts, and a revision counter for each list |
 | `src/backend/earth_explorer/store/migrations/0004_library_add.sql` | Files in the library: sources, the requests and items of `/library add`, and the warnings of conversions |
+| `src/backend/earth_explorer/store/migrations/0005_collections.sql` | Collections, their members and their topics |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 | `src/backend/scripts/extract_locations_gliner2.py` | Finds place names in Docling JSON with GLiNER2 |
 | `src/backend/scripts/extract_locations_nuextract2.py` | The same with NuExtract 2.0 |
@@ -97,6 +99,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/panels/asset-panel.js` | The Assets view |
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
 | `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its items, and Start, Stop, Resume and Retry |
+| `src/frontend/renderer/panels/collection-panel.js` | The Collections view, and the collections and **Add to collection…** of each card |
 | `src/frontend/renderer/panels/library-panel.js` | The Library view, with the DocLang viewer in it |
 | `src/frontend/renderer/panels/session-panel.js` | The Sessions view |
 | `src/frontend/renderer/viewer/doclang-viewer-config.js` | The settings of the DocLang viewer. Setup copies it over the viewer's own `config.js` |

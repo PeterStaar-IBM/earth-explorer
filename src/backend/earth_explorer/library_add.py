@@ -21,6 +21,7 @@ from urllib.parse import unquote, urlsplit
 
 from earth_explorer import formats, paths
 from earth_explorer.assets import AssetStore
+from earth_explorer.collection_store import CollectionStore, checked_name
 from earth_explorer.jobs import Item, ItemFailed, Jobs, Kind, add_item, change_job
 from earth_explorer.settings import AppError
 from earth_explorer.store import sources
@@ -192,8 +193,10 @@ class Found:
 class LibraryAdd:
     """The kind library_add: its request, scan, overview and items."""
 
-    def __init__(self, assets: AssetStore, worker: Worker | None = None) -> None:
+    def __init__(self, assets: AssetStore, worker: Worker | None = None,
+                 collections: CollectionStore | None = None) -> None:
         self.assets = assets
+        self.collections = collections or CollectionStore(assets)
         self.worker = worker or Worker()
         # The item that the worker converts now, so that Stop can end the worker.
         self.converting: tuple[int, int] | None = None
@@ -211,6 +214,8 @@ class LibraryAdd:
 
     def create(self, jobs: Jobs, payload: dict[str, Any], session_id: str | None = None) -> int:
         request = read_request(payload)
+        if request.collection:
+            request.collection = checked_name(request.collection)
         roots = [(given, *resolve(given)) for given in request.sources]
         shown = [shown_path(path) for _, path, _ in roots]
         title = shown[0] if len(shown) == 1 else f"{shown[0]} and {plural(len(shown) - 1, 'more')}"
@@ -270,7 +275,7 @@ class LibraryAdd:
                 progress["files"] += 1
                 if progress["files"] % PROGRESS_EVERY == 0 and not report():
                     return
-        self.decide_all(jobs, found, bool(options["again"]))
+        self.decide_all(jobs, found, bool(options["again"]), bool(options["collection"]))
 
         def write(db: sqlite3.Connection) -> None:
             if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] != "scanning":
@@ -379,8 +384,9 @@ class LibraryAdd:
         if first is not item and not options["again"]:
             item.route, item.expected = "link", "link"
 
-    def decide_all(self, jobs: Jobs, found: list[Found], again: bool) -> None:
-        """What each file would do, as the library is now. The store decides again when it saves."""
+    def decide_all(self, jobs: Jobs, found: list[Found], again: bool, collection: bool) -> None:
+        """What each file would do, as the library is now. The store decides again when it saves. With a collection,
+        an unchanged file is not converted, but put in the collection."""
         with jobs.catalogue.reading() as db:
             for item in found:
                 if item.state != "planned" or item.expected == "link":
@@ -388,7 +394,9 @@ class LibraryAdd:
                 decision = sources.decide(db, "file", str(item.locator), item.sha256, again)
                 item.expected, item.expected_asset = decision.expected, decision.asset_id
                 title = decision.title or "a document"
-                if decision.expected == "unchanged":
+                if decision.expected == "unchanged" and collection:
+                    item.route, item.reason = "link", "Unchanged: only put in the collection."
+                elif decision.expected == "unchanged":
                     item.skip("unchanged", "Unchanged since it was added.")
                 elif decision.expected == "trash":
                     item.skip("in_trash", f"“{title}” is in the trash. Restore it, or add it with --again.")
@@ -430,9 +438,12 @@ class LibraryAdd:
         ) if expected[name]]
         if changes:
             lines.append(" · ".join(changes))
-        if by_route.get("link"):
-            count = sum(by_route["link"].values())
-            lines.append(f"{plural(count, 'file')} already in the library from another place: linked to {'it' if count == 1 else 'them'}.")
+        linked = expected["link"]
+        if linked:
+            lines.append(f"{plural(linked, 'file')} already in the library from another place: "
+                         f"linked to {'it' if linked == 1 else 'them'}.")
+        if expected["unchanged"]:
+            lines.append(f"{plural(expected['unchanged'], 'file')} unchanged: only put in the collection.")
         if skipped:
             parts = []
             for code, count in skipped.most_common():
@@ -444,8 +455,12 @@ class LibraryAdd:
             lines.append("Skipped: " + ", ".join(parts) + ".")
         if options["collection"]:
             lines.append(f"Collection: {options['collection']}")
+        # What the items did, for the line at the end: new, version, split, link, unchanged or trash.
+        outcomes = dict(db.execute("SELECT outcome, count(*) FROM library_add_items WHERE job_no = ? "
+                                   "AND outcome IS NOT NULL GROUP BY outcome", (job_no,)).fetchall())
         return {
             "lines": lines, "roots": roots, "dry_run": bool(options["dry_run"]), "via": options["via"],
+            "outcomes": outcomes,
             "again": bool(options["again"]), "collection": options["collection"],
             "bytes": sum(row["bytes"] or 0 for row in to_do),
             "formats": [{**formats.describe(name), "count": count, "route": route, "selected": selected.get(name, True)}
@@ -453,13 +468,17 @@ class LibraryAdd:
         }
 
     def select(self, jobs: Jobs, job_no: int, selection: Any) -> int:
-        """Check boxes of the overview: {"docx": false, …}. Returns the new revision."""
-        if not isinstance(selection, dict) or not selection or not all(
-                isinstance(name, str) and type(value) is bool for name, value in selection.items()):
-            raise AppError("Choose formats, such as {\"docx\": false}.")
+        """A change of the overview: {"formats": {"docx": false, …}} (the check boxes), or {"collection": name}
+        (empty for none). Returns the new revision."""
+        if isinstance(selection, dict) and set(selection) == {"collection"}:
+            return self.choose_collection(jobs, job_no, selection["collection"])
+        formats_chosen = selection.get("formats") if isinstance(selection, dict) else None
+        if not isinstance(formats_chosen, dict) or not formats_chosen or not all(
+                isinstance(name, str) and type(value) is bool for name, value in formats_chosen.items()):
+            raise AppError("Choose formats, such as {\"formats\": {\"docx\": false}}, or a collection.")
 
         def change(db: sqlite3.Connection) -> None:
-            for name, chosen in selection.items():
+            for name, chosen in formats_chosen.items():
                 ordinals = [row[0] for row in db.execute(
                     "SELECT ordinal FROM library_add_items WHERE job_no = ? AND format = ? AND route IS NOT NULL",
                     (job_no, name))]
@@ -476,6 +495,30 @@ class LibraryAdd:
                     db.execute(f"UPDATE job_items SET state = 'skipped', reason = 'Not selected.', "
                                f"error_code = 'not_selected', updated = ? "
                                f"WHERE job_no = ? AND state = 'planned' AND ordinal IN ({marks})", (now(), job_no, *ordinals))
+
+        return jobs.change_overview(job_no, change)
+
+    def choose_collection(self, jobs: Jobs, job_no: int, name: Any) -> int:
+        """The collection of the overview. Unchanged files are then put in it, or skipped again without one."""
+        name = checked_name(name) if name not in (None, "") else None
+
+        def change(db: sqlite3.Connection) -> None:
+            db.execute("UPDATE library_add_options SET collection = ? WHERE job_no = ?", (name, job_no))
+            unchanged = [row[0] for row in db.execute(
+                "SELECT ordinal FROM library_add_items WHERE job_no = ? AND expected = 'unchanged'", (job_no,))]
+            marks = ", ".join("?" for _ in unchanged)
+            if not unchanged:
+                return
+            db.execute(f"UPDATE library_add_items SET route = ? WHERE job_no = ? AND ordinal IN ({marks})",
+                       ("link" if name else None, job_no, *unchanged))
+            if name:
+                db.execute(f"UPDATE job_items SET state = 'planned', reason = 'Unchanged: only put in the collection.', "
+                           f"error_code = NULL, updated = ? WHERE job_no = ? AND ordinal IN ({marks})",
+                           (now(), job_no, *unchanged))
+            else:
+                db.execute(f"UPDATE job_items SET state = 'skipped', reason = 'Unchanged since it was added.', "
+                           f"error_code = 'unchanged', updated = ? WHERE job_no = ? AND ordinal IN ({marks})",
+                           (now(), job_no, *unchanged))
 
         return jobs.change_overview(job_no, change)
 
@@ -520,10 +563,16 @@ class LibraryAdd:
                 self.worker.end()
 
     def record(self, item: Item, outcome: str, asset: dict[str, Any] | None, version: dict[str, Any] | None) -> None:
+        """What the item did; and with --collection, its document goes in the collection, with its path."""
         number = version.get("number") if version else None
         self.assets.catalogue.write(lambda db: db.execute(
             "UPDATE library_add_items SET outcome = ?, result_asset = ?, result_number = ? WHERE job_no = ? AND ordinal = ?",
             (outcome, asset["id"] if asset else None, number, item.job_no, item.ordinal)))
+        with self.assets.catalogue.reading() as db:
+            collection = self.options(db, item.job_no)["collection"]
+            path = self.item_row(db, item.job_no, item.ordinal)["relative_path"]
+        if collection and asset:
+            self.collections.add(collection, [asset["id"]], path=path, job=item.job_no, create=True)
 
     def run(self, jobs: Jobs, item: Item) -> None:
         with jobs.catalogue.reading() as db:

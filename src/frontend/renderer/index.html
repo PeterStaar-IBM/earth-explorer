@@ -112,6 +112,27 @@
           <div class="job-details" hidden></div>
         </section>
 
+        <section id="collections-view" class="view page hidden-view" aria-label="Collections">
+          <header class="page-header">
+            <h2>Collections</h2>
+            <button id="new-collection" type="button">New collection</button>
+          </header>
+          <p class="model-detail page-intro">Named groups of documents and tables. A document or table can be in several collections. Each collection has a short description and topics, saved as a document of its own with all its versions.</p>
+          <form id="new-collection-form" class="server-form" autocomplete="off" hidden>
+            <h3>New collection</h3>
+            <label>Name <input name="name" type="text" placeholder="Tarim Basin" maxlength="100" required /></label>
+            <label>Description <textarea name="description" rows="3" maxlength="2000" placeholder="Optional: what the collection holds"></textarea></label>
+            <label>Topics, with commas <input name="topics" type="text" placeholder="basins, Xinjiang" /></label>
+            <div class="form-actions">
+              <button type="button" class="secondary" id="cancel-new-collection">Cancel</button>
+              <button type="submit">Create</button>
+            </div>
+          </form>
+          <p class="page-message" role="status"></p>
+          <div class="collection-list"><div class="card-list"></div></div>
+          <div class="collection-details" hidden></div>
+        </section>
+
         <section id="library-view" class="view page hidden-view" aria-label="Library">
           <header class="page-header">
             <h2>Library</h2>
@@ -257,6 +278,7 @@
     <script defer src="./panels/session-panel.js"></script>
     <script defer src="./chart-view.js"></script>
     <script defer src="./table-view.js"></script>
+    <script defer src="./panels/collection-panel.js"></script>
     <script defer src="./panels/asset-panel.js"></script>
     <script defer src="./panels/library-panel.js"></script>
     <script defer src="./session-menu.js"></script>
