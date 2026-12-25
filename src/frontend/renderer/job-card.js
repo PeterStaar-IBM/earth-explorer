@@ -1,6 +1,6 @@
 // A job in the chat: its overview with Start and Cancel, then one line that follows it, and one line at its end.
 // The card asks the backend once a second while the job scans, and every 2 seconds after that, until it ends.
-const { createJobCard, endText, titleParts, duration } = (() => {
+const { createJobCard, endText, jobName, duration } = (() => {
   const SCANNING_MS = 1000;
   const WAITING_MS = 2000;
   const ENDED = new Set(["dry_run", "done", "done_with_errors", "failed", "stopped", "cancelled"]);
@@ -71,13 +71,11 @@ const { createJobCard, endText, titleParts, duration } = (() => {
     }
   }
 
-  // "~/papers/1996" → the name 1996, in the folder ~/papers. The title of several sources stays whole.
-  function titleParts(title = "") {
+  // "~/papers/1996" → 1996: the card shows the name of a folder or file, not its path. The title of several
+  // sources stays whole.
+  function jobName(title = "") {
     const at = title.lastIndexOf("/");
-    if (!/^~?\//.test(title) || / and [\d,]+ more$/.test(title) || at === title.length - 1) {
-      return { name: title, parent: "" };
-    }
-    return { name: title.slice(at + 1), parent: title.slice(0, at) || "/" };
+    return !/^~?\//.test(title) || / and [\d,]+ more$/.test(title) || at === title.length - 1 ? title : title.slice(at + 1);
   }
 
   // How long a job ran: "40 s", "2 min 10 s", "1 h 5 min".
@@ -159,13 +157,11 @@ const { createJobCard, endText, titleParts, duration } = (() => {
     }
 
     function draw(job) {
-      const { name, parent } = titleParts(job.title);
       const parts = [
         create("div", "job-card-kind", create("span", "", `${job.kind_title} · #${job.number}`),
           create("span", "", ENDED.has(job.state) ? (job.started && job.ended ? duration(job) : "") : STATES[job.state] ?? "")),
-        create("div", "job-card-title", create("strong", "", name), ...(parent ? [create("span", "job-card-parent", parent)] : [])),
+        create("div", "job-card-title", create("strong", "", jobName(job.title))),
       ];
-      parts[1].title = job.title;
       if (job.state === "scanning") {
         parts.push(create("p", "model-detail", job.message ?? "Scanning…"));
       } else if (job.state === "waiting_for_start" || (ENDED.has(job.state) && !job.started)) {
@@ -209,9 +205,9 @@ const { createJobCard, endText, titleParts, duration } = (() => {
     return { stop: () => clearTimeout(timer) };
   }
 
-  return { createJobCard, endText, titleParts, duration };
+  return { createJobCard, endText, jobName, duration };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { createJobCard, endText, titleParts, duration };
+  module.exports = { createJobCard, endText, jobName, duration };
 }

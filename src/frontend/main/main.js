@@ -1,4 +1,3 @@
-const { existsSync } = require("node:fs");
 const { app, BrowserWindow, ipcMain, protocol, shell } = require("electron");
 const { randomUUID } = require("node:crypto");
 const { readFile } = require("node:fs/promises");
@@ -94,7 +93,7 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim(), findSession(id, page).recorder.trace);
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentTable", "jobs", "job", "jobItems", "changeJob", "collections", "collectionMembers", "changeCollection"]) {
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "thumbnail", "documentTable", "jobs", "job", "jobItems", "changeJob", "collections", "collectionMembers", "changeCollection"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }
   handle("backend:chat", async ([chatId, id, model, messages], page) => {
@@ -183,19 +182,6 @@ function registerHandlers(backend) {
   handle("library:reconvert", ([body]) => backend.reconvert(documentsIn(body)));
   // The chat shows paths in the home folder as ~/….
   handle("app:homeFolder", () => homedir());
-  // The window names a document, never a path: the path comes from the catalogue.
-  handle("library:showSource", async ([reference]) => {
-    const { asset, version } = await backend.byReference(reference, "unstructured");
-    const path = version.path ?? asset.origin?.path;
-    if (!path) {
-      throw new Error("This document didn't come from a file.");
-    }
-    if (!existsSync(path)) {
-      throw new Error("The file is not there any more.");
-    }
-    shell.showItemInFolder(path);
-    return true;
-  });
   handle("session:data", ([file, name]) => backend.sessionData(file, name));
   handle("session:show", ([file, name]) => backend.showSessionData(file, name));
   handle("session:read", ([file]) => backend.readSession(file));

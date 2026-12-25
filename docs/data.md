@@ -16,6 +16,7 @@ All data of Earth Explorer is in one folder, the **data home**: `.local/` in the
   staging/                  versions that are being written, and documents that are being converted
   trash/                    what you deleted, and what a crash left
   backups/                  the catalogue before each migration
+  thumbnails/               small pictures of first pages, made again when they are missing
   _legacy/<date>/           data from before 25 December 2026
 ```
 

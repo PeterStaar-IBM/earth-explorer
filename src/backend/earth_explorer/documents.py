@@ -458,6 +458,31 @@ def passages(text: str, wanted: str, size: int = 700) -> list[str]:
 
 PAGE_IMAGE = re.compile(r"^pages/(\d+)\.(?:png|jpe?g|webp)$", re.IGNORECASE)
 MAX_VIEW_BYTES = 200_000_000
+# A thumbnail fits in this box (twice the size that the Library shows, for sharp screens), from a page image of at
+# most this many bytes.
+THUMBNAIL_BOX = (96, 128)
+MAX_PAGE_IMAGE_BYTES = 50_000_000
+
+
+def page_thumbnail(path: Path) -> bytes | None:
+    """A small WebP picture of the first page image in a DCLX file, or None if it has no page images."""
+    import zipfile
+
+    from PIL import Image
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            pages = sorted((int(match[1]), name) for name in archive.namelist() if (match := PAGE_IMAGE.match(name)))
+            if not pages or archive.getinfo(pages[0][1]).file_size > MAX_PAGE_IMAGE_BYTES:
+                return None
+            data = archive.read(pages[0][1])
+        with Image.open(BytesIO(data)) as image:
+            image.thumbnail(THUMBNAIL_BOX)
+            output = BytesIO()
+            image.convert("RGB").save(output, "WEBP", quality=80)
+        return output.getvalue()
+    except (OSError, zipfile.BadZipFile, ValueError, Image.DecompressionBombError) as error:
+        raise DocumentError("The first page of this document could not be read.") from error
 
 
 def archive_for_viewer(path: Path) -> tuple[bytes, int]:

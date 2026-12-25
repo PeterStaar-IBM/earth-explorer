@@ -226,6 +226,7 @@ function startBackend(root, home = dataHome(root)) {
     reconvert: (body) => request("/api/library/reconvert", body),
     addDocument: (url) => request("/api/library/add", { url }),
     viewDocument: (reference) => request("/api/library/view", { reference }),
+    thumbnail: (reference) => request("/api/library/thumbnail", { reference }),
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
     deleteDocument: (id, version) => request("/api/library/delete", { id, version }),
     useModel: (name) => request("/api/models/use", { name }),

@@ -106,7 +106,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
 | `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its items, and Start, Stop, Resume and Retry |
 | `src/frontend/renderer/panels/collection-panel.js` | The Collections view, and the collections and **Add to collection…** of each card |
-| `src/frontend/renderer/panels/library-panel.js` | The Library view: a heading for each folder, one row for each document with a ⋯ menu, the filter, and the DocLang viewer |
+| `src/frontend/renderer/panels/library-panel.js` | The Library view: one row for each document with the picture of its first page and a ⋯ menu, the filter, and the DocLang viewer |
 | `src/frontend/renderer/panels/session-panel.js` | The Sessions view |
 | `src/frontend/renderer/viewer/doclang-viewer-config.js` | The settings of the DocLang viewer. Setup copies it over the viewer's own `config.js` |
 

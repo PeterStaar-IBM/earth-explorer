@@ -71,8 +71,8 @@ OpenStreetMap data has a [license](https://www.openstreetmap.org/copyright) that
 
 Web pages that you or a model read, and files that you add, are saved as documents. Type `/library` to see them, 50 at a time and the latest first.
 
-- **The list has a heading for each folder,** with the documents from it below: Web pages and Other documents have their own headings. Click a heading to close it; it stays closed. Each document is one row: its title, then its file, pages, tables and size, and its collections. `v2` shows that it has more than one version.
-- **Click a row to open the document.** Its **⋯** menu has the rest: **Show in folder**, **Add to a collection…**, its **Versions**, the sessions that used it, **Copy the ID** for commands such as `/library delete`, and **Move to the trash…**.
+- **Each document is one row:** a picture of its first page, its title, then its file name or address, pages, tables and size, and its collections. A document without page images, such as a web page, shows its format instead, such as HTML. `v2` shows that it has more than one version. The app shows no paths of your files.
+- **Click a row to open the document.** Its **⋯** menu has the rest: **Add to a collection…**, its **Versions**, the sessions that used it, **Copy the ID** for commands such as `/library delete`, and **Move to the trash…**.
 - **The filter** above the list keeps the documents with a text in their title, their path or address, or the name of one of their collections. Escape empties it.
 - `/library add https://…` reads a web page. A model does the same with `read_webpage`, such as "read https://en.wikipedia.org/wiki/Geologic_time_scale and make a table of its periods".
 - [Docling](https://github.com/docling-project/docling) converts the page. Menus, sidebars and footers are left out.

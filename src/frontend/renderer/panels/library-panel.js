@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = (() => {
+const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -86,19 +86,6 @@ const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = 
     return stop;
   }
 
-  // ~ for the home folder.
-  const homePath = (path, home) => (home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path);
-
-  // The group of a document in the list: the folder of its file, the web pages, or the other documents.
-  function groupOf(asset) {
-    const path = asset.origin?.path;
-    if (path) {
-      const folder = path.slice(0, path.lastIndexOf("/")) || "/";
-      return { key: `folder:${folder}`, folder };
-    }
-    return asset.origin?.url ? { key: "web", name: "Web pages" } : { key: "other", name: "Other documents" };
-  }
-
   // The line under the title: the file or address, the pages, the tables and the size of the current version.
   function documentLine(asset) {
     const current = asset.versions.at(-1);
@@ -108,7 +95,17 @@ const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = 
       formatSize(current.bytes)].filter(Boolean).join(" · ");
   }
 
-  function createLibraryPanel({ element, call, onOpenCollection, onOpenTable, onOpenSession, onAddFiles, home = () => "" }) {
+  // What a row shows when its document has no page images, such as a web page: its format, such as HTML.
+  const FORMAT_LABELS = {
+    asciidoc: "ADOC", calendar: "ICS", email: "EML", latex: "TEX", mediawiki: "WIKI", mhtml: "HTML", xml_jats: "XML",
+    xml_uspto: "XML", image: "IMG",
+  };
+  const formatLabel = (asset) => {
+    const format = (asset.versions.at(-1).format ?? "").toLowerCase();
+    return FORMAT_LABELS[format] ?? (format.slice(0, 4).toUpperCase() || "DOC");
+  };
+
+  function createLibraryPanel({ element, call, onOpenCollection, onOpenTable, onOpenSession, onAddFiles }) {
     const list = element.querySelector("#document-list");
     const cards = element.querySelector(".card-list");
     const details = element.querySelector("#document-details");
@@ -116,14 +113,19 @@ const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = 
     const frame = details.querySelector(".document-viewer");
     let stopViewer = () => {};
     const message = element.querySelector(".page-message");
-    const file = element.querySelector(".page-file");
     const summary = element.querySelector(".library-summary");
     const filterBox = element.querySelector("#library-filter");
     // The text that the list is filtered by.
     let query = "";
-    // The groups of the list as it is drawn, and the groups that you closed, which stay closed.
-    const groups = new Map();
-    const closedGroups = new Set();
+    // The thumbnails that were loaded, by reference: a version never changes. null: the document has none.
+    const thumbnails = new Map();
+    // A thumbnail loads when its row comes near the screen.
+    const nearScreen = new IntersectionObserver((entries) => {
+      for (const entry of entries.filter(({ isIntersecting }) => isIntersecting)) {
+        nearScreen.unobserve(entry.target);
+        entry.target.load();
+      }
+    }, { root: element, rootMargin: "400px 0px" });
     let latest = 0;
     // The list behind an open document may be older than it: it is loaded again when you go back to it.
     let stale = true;
@@ -156,14 +158,11 @@ const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = 
             filtered = null;
             listDocuments();
           })] : []));
-        groups.clear();
-        cards.replaceChildren();
-        page.assets.forEach(placeDocument);
+        cards.replaceChildren(...page.assets.map(drawDocument));
         pager.update(page, true);
         message.textContent = page.assets.length ? "" : query ? `No documents match “${query}”.`
           : "No documents yet. Type /library add with a file, a folder or a web address in the chat, or drop files here.";
         summary.textContent = `${count(page.total, "document")} · ${formatSize(page.bytes)}`;
-        file.textContent = `Saved in ${page.directory}`;
         return page;
       } catch (error) {
         if (current === latest) {
@@ -178,7 +177,7 @@ const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = 
       try {
         const page = await call("library", cursor, filtered?.id.slice(0, 8), query);
         if (current === latest) {
-          page.assets.forEach(placeDocument);
+          cards.append(...page.assets.map(drawDocument));
           pager.update(page, false);
         }
       } catch (error) {
@@ -194,16 +193,12 @@ const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = 
       stopViewer();
     }
 
+    // The address of a web page, as a link. A file shows its name only: the app doesn't show paths.
     function sourceLink(asset) {
       const url = asset.origin?.url;
       const path = asset.origin?.path;
       if (path) {
-        // The path of a file: the app shows it, and the main process opens its folder.
-        const latest = asset.versions.at(-1);
-        return create("span", "", create("span", "source-path", path), " ", button("Show in folder", "text-button", () =>
-          call("showSource", latest.reference).catch((error) => {
-            message.textContent = error.message;
-          })));
+        return create("span", "", path.slice(path.lastIndexOf("/") + 1));
       }
       if (!url) {
         return create("span", "", "");
@@ -337,53 +332,33 @@ const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = 
       return row;
     }
 
-    // Adds a document to its group, and the group to the list if it is new.
-    function placeDocument(asset) {
-      const { key, folder, name } = groupOf(asset);
-      let group = groups.get(key);
-      if (!group) {
-        group = drawGroup(key, folder, name, asset);
-        groups.set(key, group);
-        cards.append(group.element);
+    // The picture of a row: the first page, once the row comes near the screen, or the format of the document.
+    function drawThumbnail(asset) {
+      const current = asset.versions.at(-1);
+      const box = create("div", "document-thumb", create("span", "", formatLabel(asset)));
+      box.setAttribute("aria-hidden", "true");
+      const show = (image) => {
+        if (image) {
+          const picture = create("img", "");
+          picture.src = image;
+          picture.alt = "";
+          box.replaceChildren(picture);
+          box.classList.add("has-page");
+        }
+      };
+      if (thumbnails.has(current.reference)) {
+        show(thumbnails.get(current.reference));
+      } else if (current.pages) {
+        box.load = () => call("thumbnail", current.reference).then(({ image }) => {
+          thumbnails.set(current.reference, image);
+          show(image);
+        }).catch(() => {});
+        nearScreen.observe(box);
       }
-      group.rows.append(drawDocument(asset));
-      group.size += 1;
-      group.counter.textContent = count(group.size, "document");
+      return box;
     }
 
-    // A folder once, as a heading that opens and closes, with the documents from it below.
-    function drawGroup(key, folder, name, first) {
-      const element = create("section", "document-group");
-      const rows = create("div", "document-rows");
-      const counter = create("span", "model-detail group-count", "");
-      const shown = folder ? homePath(folder, home()) : name;
-      const parent = folder ? shown.slice(0, shown.lastIndexOf("/")) : "";
-      const toggle = button("", "group-toggle", () => {
-        const open = rows.hidden;
-        rows.hidden = !open;
-        toggle.setAttribute("aria-expanded", String(open));
-        (open ? closedGroups.delete(key) : closedGroups.add(key));
-      });
-      toggle.append(create("span", "group-arrow", ""), create("strong", "", folder ? shown.slice(shown.lastIndexOf("/") + 1) || "/" : name),
-        ...(parent ? [create("span", "model-detail group-path", parent)] : []), counter);
-      toggle.title = folder ?? name;
-      rows.hidden = closedGroups.has(key);
-      toggle.setAttribute("aria-expanded", String(!rows.hidden));
-      const header = create("header", "group-header", toggle);
-      if (folder) {
-        header.append(button("Show in folder", "text-button", () => showSource(first)));
-      }
-      element.append(header, rows);
-      return { element, rows, counter, size: 0 };
-    }
-
-    function showSource(asset) {
-      call("showSource", asset.versions.at(-1).reference).catch((error) => {
-        message.textContent = error.message;
-      });
-    }
-
-    // One row: the title, one line with the file, pages, tables and size, the collections, and a menu with the rest.
+    // One row: the first page, the title, one line with the file, pages, tables and size, the collections, and a menu.
     // Below the row, what the menu shows: the versions, the sessions, a collection to add it to, or the trash.
     function drawDocument(asset) {
       const current = asset.versions.at(-1);
@@ -400,7 +375,7 @@ const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = 
       more.setAttribute("aria-haspopup", "menu");
       const extra = create("div", "document-extra");
       extra.hidden = true;
-      row.append(create("div", "document-main", title, line), chips, more, extra);
+      row.append(drawThumbnail(asset), create("div", "document-main", title, line), chips, more, extra);
       row.extra = extra;
       // A click on the row, but not on one of its buttons, opens the document.
       row.addEventListener("click", (event) => {
@@ -482,9 +457,7 @@ const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = 
         return node;
       };
       const items = [item("Open", () => openDocument(asset, current))];
-      if (asset.origin?.path) {
-        items.push(item("Show in folder", () => showSource(asset)));
-      } else if (/^https?:\/\//.test(asset.origin?.url ?? "")) {
+      if (/^https?:\/\//.test(asset.origin?.url ?? "")) {
         items.push(item("Open the web page", () => window.open(asset.origin.url, "_blank", "noopener")));
       }
       items.push(item("Add to a collection…", () => {
@@ -598,9 +571,9 @@ const { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine } = 
     return { load, open, refresh };
   }
 
-  return { createLibraryPanel, tableName, viewerAddress, groupOf, documentLine };
+  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { tableName, viewerAddress, groupOf, documentLine };
+  module.exports = { tableName, viewerAddress, documentLine, formatLabel };
 }

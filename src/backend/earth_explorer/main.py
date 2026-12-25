@@ -16,7 +16,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from earth_explorer import models, paths, services, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
-from earth_explorer.documents import archive_for_viewer
+from earth_explorer.documents import archive_for_viewer, page_thumbnail
 from earth_explorer.geocoding import Geocoder
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import LibraryAdd, LibraryReconvert
@@ -301,6 +301,29 @@ async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, 
         }
 
     return {"result": await asyncio.to_thread(read)}
+
+
+@app.post("/api/library/thumbnail")
+async def document_thumbnail(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """A small picture of the first page, as a data address, or None for a document without page images. A version
+    never changes, so its picture is kept in thumbnails/; an empty file there means that it has none."""
+    asset, version = found_document(request, payload.get("reference"))
+    path = request.app.state.assets.document_path(asset, version)
+    kept = paths.thumbnails_dir() / f"{asset['id']}_v{version['number']}.webp"
+
+    def read() -> bytes | None:
+        if kept.is_file():
+            return kept.read_bytes() or None
+        data = page_thumbnail(path)
+        kept.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        partial = kept.with_name(f"{kept.name}.{os.urandom(6).hex()}.part")
+        partial.touch(mode=0o600)
+        partial.write_bytes(data or b"")
+        partial.replace(kept)
+        return data
+
+    data = await asyncio.to_thread(read)
+    return {"result": {"image": f"data:image/webp;base64,{base64.b64encode(data).decode()}" if data else None}}
 
 
 @app.post("/api/library/table")

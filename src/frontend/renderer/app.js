@@ -615,7 +615,6 @@ async function boot() {
   const libraryPanel = createLibraryPanel({
     element: libraryView,
     call,
-    home: () => homeFolder,
     onOpenCollection: (collection) => openCollection(collection.id.slice(0, 8)),
     onOpenTable: (reference) => openTable(reference),
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),

@@ -3,14 +3,14 @@ const { test } = require("node:test");
 
 // The size of a file comes from another script of the page.
 globalThis.formatSize = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-const { groupOf, documentLine } = require("../../src/frontend/renderer/panels/library-panel.js");
+const { documentLine, formatLabel } = require("../../src/frontend/renderer/panels/library-panel.js");
 
-test("documents are grouped by the folder of their file, and web pages by themselves", () => {
-  assert.deepEqual(groupOf({ origin: { type: "file", path: "/data/GeoArabia/1996/Stewart.pdf" } }),
-    { key: "folder:/data/GeoArabia/1996", folder: "/data/GeoArabia/1996" });
-  assert.deepEqual(groupOf({ origin: { type: "file", path: "/top.pdf" } }), { key: "folder:/", folder: "/" });
-  assert.deepEqual(groupOf({ origin: { type: "web", url: "https://example.org/a" } }), { key: "web", name: "Web pages" });
-  assert.deepEqual(groupOf({ origin: { type: "chat" } }), { key: "other", name: "Other documents" });
+test("a document without page images shows its format instead", () => {
+  assert.equal(formatLabel({ versions: [{ format: "pdf" }, { format: "html" }] }), "HTML");
+  assert.equal(formatLabel({ versions: [{ format: "asciidoc" }] }), "ADOC");
+  assert.equal(formatLabel({ versions: [{ format: "calendar" }] }), "ICS");
+  assert.equal(formatLabel({ versions: [{ format: "docx" }] }), "DOCX");
+  assert.equal(formatLabel({ versions: [{}] }), "DOC");
 });
 
 test("the line under a title has the file, the pages and tables that it has, and the size", () => {
