@@ -72,10 +72,11 @@ async function boot() {
   const sessionsView = document.getElementById("sessions-view");
   const assetsView = document.getElementById("assets-view");
   const libraryView = document.getElementById("library-view");
+  const jobsView = document.getElementById("jobs-view");
   const resultList = document.getElementById("results");
 
   if (![globeContainer, chatForm, chatInput, chats, sessionBar, status, suggestions, modelsView, modelLabel,
-    servicesView, toolsView, sessionsView, assetsView, libraryView, resultList].every(Boolean)) {
+    servicesView, toolsView, sessionsView, assetsView, libraryView, jobsView, resultList].every(Boolean)) {
     throw new Error("Required DOM elements are missing.");
   }
 
@@ -612,6 +613,32 @@ async function boot() {
     onOpenTable: (reference) => openTable(reference),
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
   });
+  // "12" or "#12".
+  function jobNumber(text) {
+    const match = /^#?(\d{1,9})$/.exec(text.trim());
+    if (!match) {
+      throw new Error("Give the number of a job, such as 12.");
+    }
+    return Number(match[1]);
+  }
+
+  // A change from the chat: Start needs the revision of the overview, so the view shows it first.
+  async function changeJob(action, text) {
+    const number = jobNumber(text);
+    const job = await call("job", number);
+    const changed = await call("changeJob", action, number, job.revision);
+    addMessage(jobLine(changed));
+    if (!jobsView.classList.contains("hidden-view")) {
+      await jobPanel.open(number);
+    }
+  }
+
+  const jobPanel = createJobPanel({
+    element: jobsView,
+    call,
+    // A done item of a library job opens its document.
+    onOpenItem: (item) => openDocument(item.asset),
+  });
   const panel = createModelPanel({
     element: modelsView,
     call,
@@ -722,9 +749,30 @@ async function boot() {
       layout.showView("assets");
       await assetPanel.load();
     },
-    async library() {
-      layout.showView("library");
-      await libraryPanel.load();
+    library: {
+      async list() {
+        layout.showView("library");
+        await libraryPanel.load();
+      },
+      async jobs() {
+        layout.showView("jobs");
+        await jobPanel.load("library_add");
+      },
+    },
+    jobs: {
+      async list() {
+        layout.showView("jobs");
+        await jobPanel.load();
+      },
+      async show(text) {
+        layout.showView("jobs");
+        await jobPanel.open(jobNumber(text));
+      },
+      start: (text) => changeJob("start", text),
+      cancel: (text) => changeJob("cancel", text),
+      stop: (text) => changeJob("stop", text),
+      resume: (text) => changeJob("resume", text),
+      retry: (text) => changeJob("retry", text),
     },
     // A command with subcommands has one action for each.
     sessions: {

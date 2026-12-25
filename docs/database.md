@@ -103,6 +103,7 @@ Each change of files: a new version, or a move to or from the trash. See [data.m
 | `target_folder` | Where they go |
 | `state` | `reserved` → `staged` → `committed`; or `abandoned` (stopped before anything changed) or `quarantined` |
 | `created`, `updated` | When it started, and its last change |
+| `job_item` | The `operation_id` of the job item that saved this version, or empty. Index `storage_operations_by_job_item` lets one item commit once: saving the item again, such as after a crash, finds its version and saves nothing |
 
 Index `storage_operations_open` has only the operations that are `reserved` or `staged`: the ones that the backend reads at start.
 
@@ -270,6 +271,64 @@ How the original became a DocLang document.
 | `endpoint` | The Docling Serve address, or empty when Docling ran in the app |
 | `status` | `success` or `partial` |
 
+## Jobs
+
+Background work of all kinds, such as adding a folder to the library. Written by `Jobs` (`jobs.py`). Each job waits for **Start** after its scan; see [the plan of the library](https://github.com/PeterStaar-IBM/earth-explorer/blob/main/.plans/planned/2026-12-25-library-add-v2.md), §5.
+
+### `jobs`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no` | The number that `/jobs` shows, such as `#12`. Primary key, never used again |
+| `kind` | What the job does, such as `library_add`. The kind adds its own tables for its options |
+| `state` | `scanning` → `waiting_for_start` (or `dry_run`, `failed`, `cancelled`) → `running` → `done`, `done_with_errors`, `failed` or `stopped` |
+| `title` | Such as the folder that is added |
+| `session_id` | The session in which it was asked for, or empty |
+| `created`, `updated`, `started`, `ended` | When |
+| `revision` | Raised by each change of the overview. Start must name the revision that was shown |
+| `approved_revision` | The revision that was started |
+| `expires` | A job that still waits for Start then is cancelled (after 24 hours) |
+| `message` | Why it failed or was cancelled, or "Nothing to do." |
+| `hidden` | When **Clear finished jobs** hid it in the views. The job stays here |
+
+Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `jobs_by_state` has only the active jobs.
+
+### `job_items`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal` | Primary key. The ordinal counts from 1 in the order of the scan |
+| `state` | `planned` or `skipped` (with the reason) before Start; then `waiting` → `running` → `done`, `failed`, `stopped`, `retry_wait` or `needs_review` (it changed since Start) |
+| `operation_id` | A UUID, the same for each attempt. The version that the item saves names it (`storage_operations.job_item`) |
+| `attempts` | How often it was given out |
+| `generation` | Raised each time it is given out: an answer of an older generation is not kept |
+| `lease_until` | The runner extends it while the item runs. After a restart, a running item is given out again |
+| `retry_at` | For `retry_wait`: not before then |
+| `error_code`, `reason` | Why it failed or was skipped, such as `worker_stopped` and "Docling stopped on this file." |
+| `updated` | Its last change |
+
+Index `job_items_runnable` has only the items that wait; `job_items_by_state (job_no, state, ordinal)` gives "Only the failed" its pages.
+
+### `job_attempts`
+
+One row each time an item is given out.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal`, `generation` | Primary key |
+| `started`, `ended` | When |
+| `worker` | `app`, `app_models` or `service` |
+| `remote_task` | The task at Docling Serve, saved as soon as the server accepts the file |
+| `outcome` | `done`, `failed`, `stopped`, or `lost` (it was running when the app stopped) |
+| `message` | What went wrong |
+
+### `list_revisions`
+
+| Column | Meaning |
+| --- | --- |
+| `list` | `assets` or `jobs`. Primary key |
+| `revision` | Raised in the same transaction as each change of the list. A page cursor holds it, so a page knows when its list changed |
+
 ## Sessions
 
 The logs themselves are files (see [sessions.md](sessions.md)). These tables are their index, and can always be made again from the files. Written by `SessionStore`.
@@ -327,7 +386,7 @@ ORDER BY updated DESC, asset_id DESC
 LIMIT 51;
 ```
 
-The 51st row only tells that there is more. The cursor of the next page holds the list, the last item and the revision of the list: for assets, the number of finished storage operations and the time of the last one; for sessions, the number of sessions and their last change. When the revision changed, the page says `changed`, and the app offers "New items · Refresh". See `store/pages.py`.
+The 51st row only tells that there is more. The cursor of the next page holds the list, the last item and the revision of the list: for assets and jobs, their counter in `list_revisions`; for sessions, the number of sessions and their last change. When the revision changed, the page says `changed`, and the app offers "New items · Refresh". See `store/pages.py`.
 
 With 20,000 assets, the first page takes about 17 ms on a Mac (it also adds up the total size), and a later page or a lookup by reference under 1 ms. `tests/backend/test_pages.py` checks that the query uses the index and doesn't sort.
 

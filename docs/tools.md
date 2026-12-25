@@ -22,6 +22,7 @@ Type `/tools` to see what a model can do:
 | `read_webpage` | Reads a web page, converts it with Docling, and saves it in the library |
 | `read_document` | Reads more of a document, finds words in it, or saves one of its tables as a table |
 | `list_assets` | Finds tables and documents, also from other sessions |
+| `list_jobs` | Shows the background jobs, and why items failed. It only reads |
 | `clear_map` | Removes everything from the map |
 
 Good to know:
@@ -40,7 +41,7 @@ Good to know:
 | `query_wikidata` | Wikidata | – |
 | `search_web` | Web search | – |
 | `read_webpage` | Web pages | – |
-| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `clear_map` | – | – |
+| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `clear_map` | – | – |
 
 ## Wikidata queries
 
@@ -51,5 +52,7 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 `find_features`, `search_wikidata` and `query_wikidata` save their results as tables, and `create_table`, `edit_table`, `query_tables` and `read_document` can make new tables. A tool answers the model with a reference such as `3f0c1a2b_v1`, which other tools and the chat links use. The same search within a day uses the saved table; a new search makes a new version of it.
 
 `list_assets` shows the model the latest 40 tables and 40 documents, with their totals.
+
+`list_jobs` shows the model the latest 20 jobs with their counts, or the first 20 failed items of one job with their reasons. It can't start, stop or change a job: only you can, with **Start** or `/jobs`.
 
 A test checks that every tool of `src/backend/earth_explorer/tools.py` is in this document (`tests/backend/test_docs.py`). To add a tool, see [development.md](development.md#add-a-tool).

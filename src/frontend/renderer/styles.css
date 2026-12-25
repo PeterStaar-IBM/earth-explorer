@@ -446,7 +446,8 @@ body {
   font-size: 0.8rem;
 }
 
-.thinking select {
+.thinking select,
+.job-kind {
   width: 9.5rem;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -1439,4 +1440,31 @@ body {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-0);
+}
+
+/* The Jobs view */
+.job-kind {
+  width: auto;
+  margin-left: 0.3rem;
+}
+
+.job progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.job-items {
+  padding-left: 1.4rem;
+}
+
+.job-item {
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+  padding: 0.15rem 0;
+}
+
+.job-item.failed .model-detail,
+.job-item.needs_review .model-detail {
+  color: #ffb3a7;
 }

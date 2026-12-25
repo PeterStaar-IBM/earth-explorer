@@ -17,6 +17,7 @@ from earth_explorer import models, paths, services, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.documents import archive_for_viewer
 from earth_explorer.geocoding import Geocoder
+from earth_explorer.jobs import Jobs, Kind
 from earth_explorer.place_cache import PlaceCache
 from earth_explorer.sessions import SessionStore
 from earth_explorer.settings import AppError
@@ -63,9 +64,13 @@ async def lifespan(app: FastAPI):
         app.state.sessions = SessionStore(catalogue)
         app.state.geocoder = Geocoder(client, PlaceCache(paths.cache_file()))
         app.state.toolbox = Toolbox(client, app.state.geocoder, app.state.assets)
+        app.state.jobs = Jobs(catalogue, job_kinds(app))
+        app.state.toolbox.jobs = app.state.jobs
+        app.state.jobs.start_runner()
         try:
             yield
         finally:
+            app.state.jobs.close()
             catalogue.close()
 
 
@@ -287,6 +292,58 @@ async def document_table(request: Request, payload: dict[str, Any]) -> dict[str,
 def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
     return asset_page(request, "unstructured")
+
+
+# Background work (jobs.py): all kinds; /library jobs is the kind library_add.
+
+def job_kinds(app: FastAPI) -> list[Kind]:
+    """The kinds of job that the backend runs."""
+    return []
+
+
+def job_number(number: Any) -> int:
+    if type(number) is not int:
+        raise AppError("Give the number of a job, such as 12.")
+    return number
+
+
+@app.get("/api/jobs")
+def list_jobs(request: Request, kind: str | None = None, cursor: str | None = None, limit: int | None = None,
+              hidden: bool = False) -> dict[str, Any]:
+    return {"result": request.app.state.jobs.list_page(kind, cursor, limit, hidden)}
+
+
+@app.get("/api/jobs/{number}")
+def read_job(request: Request, number: int) -> dict[str, Any]:
+    return {"result": request.app.state.jobs.read(number)}
+
+
+@app.get("/api/jobs/{number}/items")
+def job_items(request: Request, number: int, state: str | None = None, cursor: str | None = None,
+              limit: int | None = None) -> dict[str, Any]:
+    jobs = request.app.state.jobs
+    with jobs.catalogue.reading() as db:
+        kind = jobs.kinds.get(jobs.job_row(db, number)["kind"])
+    describe = getattr(kind, "describe_items", None)
+    return {"result": jobs.items_page(number, state, cursor, limit, describe)}
+
+
+@app.post("/api/jobs/change")
+def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """Start, cancel, stop, resume or retry a job; or hide the finished jobs."""
+    jobs, action = request.app.state.jobs, payload.get("action")
+    if action == "hide":
+        return {"result": {"hidden": jobs.hide_finished(payload.get("kind"))}}
+    number = job_number(payload.get("job"))
+    if action == "start":
+        jobs.start(number, payload.get("revision"))
+    elif action in ("cancel", "stop"):
+        getattr(jobs, action)(number)
+    elif action in ("resume", "retry"):
+        getattr(jobs, action)(number)
+    else:
+        raise AppError("Choose start, cancel, stop, resume, retry or hide.")
+    return {"result": jobs.read(number)}
 
 
 @app.post("/api/chat")

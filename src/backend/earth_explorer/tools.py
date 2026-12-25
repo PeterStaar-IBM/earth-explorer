@@ -117,6 +117,8 @@ class Toolbox:
         self.client = client
         self.assets = assets
         self.geocoder = geocoder
+        # The background jobs (jobs.py), set by the backend when it starts.
+        self.jobs: Any = None
         self.places: OrderedDict[str, dict[str, Any]] = OrderedDict()
         # The datasets that were used last, by reference.
         self.datasets: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -1435,6 +1437,46 @@ async def list_assets(box: Toolbox, _arguments: dict[str, Any], _notify: Notify)
     return content, f"{count_rows(tables['total']).replace('row', 'table')} and {total} {'document' if total == 1 else 'documents'}"
 
 
+MAX_LISTED_JOBS = 20
+
+
+def job_for_model(job: dict[str, Any]) -> dict[str, Any]:
+    counts = job["counts"]
+    return {
+        "job": job["number"], "kind": job["kind"], "title": job["title"], "state": job["state"].replace("_", " "),
+        "items": job["total"], "done": counts.get("done", 0), "failed": counts.get("failed", 0),
+        "to_review": counts.get("needs_review", 0), "skipped": counts.get("skipped", 0),
+        "waiting": counts.get("waiting", 0) + counts.get("retry_wait", 0) + counts.get("planned", 0),
+        "running": counts.get("running", 0), "minutes_left": round(job["seconds_left"] / 60) if job["seconds_left"] else None,
+        "message": job["message"], "started": age_text(job["started"]) if job["started"] else None,
+    }
+
+
+async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Read only: the jobs and their counts, or the failed items of one job. Never paths or keys."""
+    if box.jobs is None:
+        raise ToolError("Background jobs are not available.")
+    kind, number = arguments.get("kind"), arguments.get("job")
+    if number is not None:
+        if type(number) is not int:
+            raise ToolError("job is the number of a job, such as 12.")
+        job = await asyncio.to_thread(box.jobs.read, number)
+        describe = getattr(box.jobs.kinds.get(job["kind"]), "describe_items", None)
+        failed = await asyncio.to_thread(box.jobs.items_page, number, "failed", None, MAX_LISTED_JOBS, describe)
+        items = [{"name": item.get("name") or f"item {item['ordinal']}", "reason": item["reason"]} for item in failed["items"]]
+        content = {**job_for_model(job), "failed_items": items}
+        if failed["has_more"]:
+            content["note"] = f"These are the first {len(items)} failed items."
+        return content, f"Job #{number}: {job['state'].replace('_', ' ')}"
+    if kind is not None and not isinstance(kind, str):
+        raise ToolError("kind is the kind of job, such as library_add.")
+    page = await asyncio.to_thread(box.jobs.list_page, kind or None, None, MAX_LISTED_JOBS)
+    content = {"jobs": [job_for_model(job) for job in page["jobs"]]}
+    if page["has_more"]:
+        content["note"] = f"These are the latest {len(page['jobs'])} jobs."
+    return content, f"{len(page['jobs'])} {'job' if len(page['jobs']) == 1 else 'jobs'}"
+
+
 async def clear_map(_box: Toolbox, _arguments: dict[str, Any], notify: Notify) -> Outcome:
     notify({"clear": True})
     return {"cleared": True}, "Map cleared"
@@ -1683,6 +1725,18 @@ TOOLS = {tool.name: tool for tool in (
         "those from other sessions. "
         "Use it when the user refers to a table that this conversation doesn't mention.",
         {}, (), (), list_assets,
+    ),
+    Tool(
+        "list_jobs", "List jobs", "Shows the background jobs, such as documents that are being added, and why items failed.",
+        "List the background jobs, newest first, with their state and counts: how many items are done, failed or "
+        "waiting, and the minutes left. With job, the failed items of that job and why they failed. It only reads: "
+        "it can't start, stop or change a job. Use it when the user asks about work in the background, such as "
+        "'is the conversion of my papers done?'.",
+        {
+            "kind": {"type": "string", "description": "Only jobs of this kind, such as library_add"},
+            "job": {"type": "integer", "description": "The number of one job, for its failed items"},
+        },
+        (), (), list_jobs,
     ),
     Tool(
         "clear_map", "Clear map", "Removes the markers, circles and the highlighted place.",

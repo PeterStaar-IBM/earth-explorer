@@ -80,6 +80,16 @@ Web pages that you or a model read are saved as documents. Type `/library` to se
 
 Each document is a folder in `.local/assets/` with a `document.dclx` for each version: a DocLang archive with the converted document and the original page.
 
+## Jobs
+
+Work that takes longer, such as converting a folder of documents, runs as a **job** in the background. Type `/jobs` to see all jobs, or `/library jobs` for those of the library.
+
+- **Nothing runs before you press Start.** A job first finds what it will do, and shows an overview: how many items, and which are skipped and why. Then it waits for **Start** or **Cancel**. After 24 hours it is cancelled.
+- While it runs, the view shows how many items are done and the time left. **Stop** stops it: what is done stays. **Resume** runs the stopped items again, and **Retry the failed** the failed ones.
+- **A restart doesn't lose work.** A job that was running continues where it was, and an item that was saved is not saved again.
+- **Clear finished jobs** hides them from the view. The jobs stay in the catalogue.
+- A model can see the jobs and why items failed (`list_jobs`), but it can't start or stop them.
+
 ## Sessions
 
 Each session has its own chat, memory and map. The name above the chat is the first question.

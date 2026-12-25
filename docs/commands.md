@@ -18,7 +18,15 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/sessions new` | Start a new session |
 | `/sessions switch [part of its name]` | Switch to another session, or show the menu |
 | `/assets` | Show the saved [tables](guide.md#tables) |
-| `/library` | Show the saved [documents](guide.md#library), such as web pages |
+| `/library`, `/library list` | Show the saved [documents](guide.md#library), such as web pages |
+| `/library jobs` | Show the jobs that add documents |
+| `/jobs`, `/jobs list` | Show all [jobs](guide.md#jobs): background work, such as converting documents (also `/job`) |
+| `/jobs show <number>` | Show one job, item by item |
+| `/jobs start <number>` | Start a job that waits for Start |
+| `/jobs cancel <number>` | Cancel a job that has not started |
+| `/jobs stop <number>` | Stop a job; what is done stays |
+| `/jobs resume <number>` | Run the stopped items of a job again |
+| `/jobs retry <number>` | Run the failed items of a job again |
 | `/diagnostics` | Show the log |
 | `/help`, `/help <command>` | List the commands, or one command with its subcommands |
 | `/bye` | Close the app and its backend (also `/quit`, `/exit`) |

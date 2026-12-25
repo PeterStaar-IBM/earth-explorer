@@ -64,9 +64,8 @@ def with_references(asset: dict[str, Any]) -> dict[str, Any]:
 
 
 def list_revision(db: sqlite3.Connection) -> str:
-    """Changes when an asset is saved, moved to the trash or restored."""
-    count, last = db.execute("SELECT count(*), max(updated) FROM storage_operations WHERE state = 'committed'").fetchone()
-    return f"{count}:{last}"
+    """Changes when an asset is saved, moved to the trash or restored (raised in refresh_asset)."""
+    return pages.revision_of(db, "assets")
 
 
 def timestamp() -> str:
@@ -386,6 +385,7 @@ def refresh_asset(db: sqlite3.Connection, asset_id: str) -> None:
 
     A document has the title of its current version. A table version has no title of its own, so a table keeps its.
     """
+    pages.raise_revision(db, "assets")
     db.execute("""
         UPDATE assets SET
           current_number = (SELECT max(number) FROM versions WHERE asset_id = ?1 AND state = 'live'),
@@ -406,12 +406,13 @@ def set_state(db: sqlite3.Connection, operation: dict[str, Any], state: str) -> 
 
 def new_operation(
     db: sqlite3.Connection, action: str, asset_id: str, number: int, source: str | None, target: str,
+    job_item: str | None = None,
 ) -> dict[str, Any]:
     identifier = str(uuid4())
     operation = {
         "operation_id": identifier, "action": action, "asset_id": asset_id, "number": number,
         "source_folder": source or f"staging/{identifier}", "target_folder": target, "state": "reserved",
-        "created": now(), "updated": now(),
+        "created": now(), "updated": now(), "job_item": job_item,
     }
     insert(db, "storage_operations", operation)
     return operation
@@ -516,9 +517,10 @@ class AssetStore:
     def save(
         self, existing: dict[str, Any] | None, kind: str, title: str | None, origin: dict[str, Any], license_text: str,
         stage: Callable[[Path], dict[str, Any]], facts: Callable[[sqlite3.Connection, dict[str, Any], dict[str, Any]], None],
+        job_item: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Writes a new version, of the existing asset or of a new one. stage writes the files in a folder."""
-        operation = self.reserve(existing["id"] if existing else None)
+        operation = self.reserve(existing["id"] if existing else None, job_item)
         asset_id, number = operation["asset_id"], operation["number"]
         key = {"asset_id": asset_id, "number": number}
         folder = self.home / operation["source_folder"]
@@ -557,7 +559,7 @@ class AssetStore:
         asset = self.read(asset_id)
         return asset, next(version for version in asset["versions"] if version["number"] == number)
 
-    def reserve(self, asset_id: str | None) -> dict[str, Any]:
+    def reserve(self, asset_id: str | None, job_item: str | None = None) -> dict[str, Any]:
         def change(db: sqlite3.Connection) -> dict[str, Any]:
             if asset_id:
                 number = db.execute(
@@ -566,7 +568,7 @@ class AssetStore:
                 identifier = asset_id
             else:
                 identifier, number = new_asset_id(db), 1
-            return new_operation(db, "publish", identifier, number, None, f"assets/{identifier}/v{number}")
+            return new_operation(db, "publish", identifier, number, None, f"assets/{identifier}/v{number}", job_item)
 
         return self.catalogue.write(change)
 
@@ -884,10 +886,13 @@ class AssetStore:
 
     def publish_document(
         self, origin: dict[str, Any], license_text: str, staged: Path, details: dict[str, Any],
+        job_item: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Saves a document that a converter wrote in a folder of stage_document(). Holds the lock only for this.
 
         The asset is found again inside the lock, so two conversions of the same source give two versions of it.
+        With job_item, a job item that was saved before (such as before a crash) is not saved again: its version is
+        returned, and the new files go to the trash.
         """
         def move_in(folder: Path) -> dict[str, Any]:
             for path in staged.iterdir():
@@ -897,15 +902,36 @@ class AssetStore:
 
         try:
             with self.lock:
+                saved = self.saved_by(job_item) if job_item else None
+                if saved:
+                    self.discard_staged(staged, "again_")
+                    return saved
                 asset = self.find(origin["key"], UNSTRUCTURED)
                 return self.save(
                     asset, "document", None, origin, license_text, move_in,
-                    lambda db, key, facts: write_document_facts(db, key, origin, facts),
+                    lambda db, key, facts: write_document_facts(db, key, origin, facts), job_item,
                 )
         except BaseException:
             if staged.exists():
                 self.discard_staged(staged, "failed_")
             raise
+
+    def saved_by(self, job_item: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """The asset and version that a job item saved, also if they are in the trash now."""
+        with self.catalogue.reading() as db:
+            row = db.execute(
+                "SELECT asset_id, number FROM storage_operations WHERE job_item = ? AND state = 'committed'", (job_item,),
+            ).fetchone()
+            if not row:
+                return None
+            found = db.execute("SELECT * FROM assets WHERE asset_id = ?", (row["asset_id"],)).fetchall()
+            assembled = assemble(db, found)
+        if not assembled:  # The whole asset is in the trash now.
+            return {"id": row["asset_id"], "title": found[0]["title"], "state": "trash", "versions": []}, \
+                {"number": row["number"], "state": "trash"}
+        asset = assembled[0]
+        version = next((version for version in asset["versions"] if version["number"] == row["number"]), None)
+        return asset, version or {"number": row["number"], "state": "trash"}
 
     def discard_staged(self, folder: Path, prefix: str) -> None:
         """A conversion folder that will not be saved goes to the trash, as the app never deletes files."""

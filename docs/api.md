@@ -62,6 +62,15 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
 | `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page |
 
+### Jobs
+
+| Route | Input | Result |
+| --- | --- | --- |
+| `GET /api/jobs` | `kind`, `cursor`, `limit`, `hidden` | A page of jobs, newest first, each with its counts and an estimate of the time left. `hidden=true` also lists the cleared jobs |
+| `GET /api/jobs/{number}` | – | One job, with its overview and its `revision` |
+| `GET /api/jobs/{number}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
+| `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …}` | `start` (needs the `revision` of the overview that was shown), `cancel`, `stop`, `resume`, `retry`; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
+
 ### Sessions
 
 | Route | Body or parameters | Answer |
@@ -104,6 +113,10 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `assets:list` | `assets(cursor)` | `GET /api/assets`, with the sessions that use each table |
 | `assets:byReference` | `assetByReference(reference)` | `GET /api/assets/by-reference/{reference}` |
 | `assets:delete` | `deleteAsset(id, version)` | `POST /api/assets/delete` |
+| `backend:jobs` | `jobs(kind, cursor, hidden)` | `GET /api/jobs` |
+| `backend:job` | `job(number)` | `GET /api/jobs/{number}` |
+| `backend:jobItems` | `jobItems(number, state, cursor)` | `GET /api/jobs/{number}/items` |
+| `backend:changeJob` | `changeJob(action, job, revision, kind)` | `POST /api/jobs/change` |
 | `library:list` | `library(cursor)` | `GET /api/library` |
 | `library:byReference` | `documentByReference(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured` |
 | `library:add` | `addDocument(url)` | `POST /api/library/add` |

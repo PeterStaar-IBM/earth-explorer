@@ -34,6 +34,12 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   viewDocument: (reference) => ipcRenderer.invoke("backend:viewDocument", reference),
   documentTable: (reference, table, title) => ipcRenderer.invoke("backend:documentTable", reference, table, title),
   deleteDocument: (id, version) => ipcRenderer.invoke("library:delete", id, version),
+  // Background work: jobs of all kinds, each with an overview that waits for Start.
+  jobs: (kind, cursor, hidden) => ipcRenderer.invoke("backend:jobs", kind, cursor, hidden),
+  job: (number) => ipcRenderer.invoke("backend:job", number),
+  jobItems: (number, state, cursor) => ipcRenderer.invoke("backend:jobItems", number, state, cursor),
+  // action: start (with the revision of the overview), cancel, stop, resume, retry, or hide (the finished jobs).
+  changeJob: (action, job, revision, kind) => ipcRenderer.invoke("backend:changeJob", action, job, revision, kind),
   // Calls onEvent while the model works. The result has the new messages.
   chat: async (session, model, messages, onEvent) => {
     const id = (chats += 1);

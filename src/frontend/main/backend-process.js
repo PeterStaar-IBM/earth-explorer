@@ -222,6 +222,15 @@ function startBackend(root, home = dataHome(root)) {
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
     deleteDocument: (id, version) => request("/api/library/delete", { id, version }),
     useModel: (name) => request("/api/models/use", { name }),
+    // Background work (jobs.py): a page of jobs, one job, a page of its items, and a change.
+    jobs: (kind, cursor, hidden) => request(`/api/jobs?${new URLSearchParams({
+      ...(kind ? { kind } : {}), ...(cursor ? { cursor } : {}), ...(hidden ? { hidden: "true" } : {}),
+    })}`),
+    job: (number) => request(`/api/jobs/${jobNumber(number)}`),
+    jobItems: (number, state, cursor) => request(`/api/jobs/${jobNumber(number)}/items?${new URLSearchParams({
+      ...(state ? { state } : {}), ...(cursor ? { cursor } : {}),
+    })}`),
+    changeJob: (action, job, revision, kind) => request("/api/jobs/change", { action, job, revision, kind }),
     // The session logs. The entries of one session must be sent one after the other: see session-log.js.
     appendSession: (body) => request("/api/sessions/append", body),
     holdSession: (id, file, entry) => request("/api/sessions/hold", { id, file, entry }),
@@ -231,6 +240,14 @@ function startBackend(root, home = dataHome(root)) {
     sessionData: (file, name) => request("/api/sessions/data", { file, name }),
     showSessionData: (file, name) => request("/api/sessions/show", { file, name }),
   };
+}
+
+// A job number for a path: never anything else.
+function jobNumber(number) {
+  if (!Number.isInteger(number) || number < 1) {
+    throw new Error("Give the number of a job, such as 12.");
+  }
+  return number;
 }
 
 // The page of a list after the cursor, or its first page.

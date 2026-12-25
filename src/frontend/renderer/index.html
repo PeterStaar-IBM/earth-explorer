@@ -94,6 +94,24 @@
           </div>
         </section>
 
+        <section id="jobs-view" class="view page hidden-view" aria-label="Jobs">
+          <header class="page-header">
+            <h2>Jobs</h2>
+            <label class="model-detail">Show
+              <select class="job-kind">
+                <option value="">All jobs</option>
+                <option value="library_add">Adding to the library</option>
+                <option value="library_reconvert">Converting again</option>
+              </select>
+            </label>
+            <button class="clear-jobs secondary" type="button">Clear finished jobs</button>
+          </header>
+          <p class="model-detail page-intro">Background work, such as converting a folder of documents. Each job shows an overview first, and waits for Start.</p>
+          <p class="page-message" role="status"></p>
+          <div class="job-list"><div class="card-list"></div></div>
+          <div class="job-details" hidden></div>
+        </section>
+
         <section id="library-view" class="view page hidden-view" aria-label="Library">
           <header class="page-header">
             <h2>Library</h2>
@@ -230,6 +248,7 @@
     <script defer src="./layout.js"></script>
     <script defer src="./list-pager.js"></script>
     <script defer src="./panels/model-panel.js"></script>
+    <script defer src="./panels/job-panel.js"></script>
     <script defer src="./panels/service-panel.js"></script>
     <script defer src="./panels/session-panel.js"></script>
     <script defer src="./chart-view.js"></script>

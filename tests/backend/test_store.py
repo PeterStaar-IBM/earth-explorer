@@ -494,6 +494,30 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(sorted(version["number"] for _, version in results), [1, 2])
         self.assertEqual(len({asset["id"] for asset, _ in results}), 1)
 
+    def test_a_job_item_is_saved_once(self):
+        """A job item saved again, such as after a crash, gives its first version (Astra R3, for jobs)."""
+        def save():
+            folder = self.store.stage_document()
+            details = self.converter("one")(folder / "document.dclx")
+            return self.store.publish_document(self.web_origin("job"), "", folder, details, job_item="item-1")
+
+        first, version = save()
+        again, same = save()
+        self.assertEqual((again["id"], same["number"]), (first["id"], version["number"]))
+        self.assertEqual(len(self.store.read(first["id"])["versions"]), 1)
+        self.assertTrue(any(name.startswith("again_convert_") for name in self.trash_names()))
+        self.assertEqual(list(self.store.staging.iterdir()), [])
+        # Also after a restart, and when the version is in the trash now.
+        self.reopen()
+        self.store.move_to_trash(first["id"], 1)
+        _, trashed = save()
+        self.assertEqual((trashed["number"], trashed["state"]), (1, "trash"))
+        # Another item is a new version.
+        folder = self.store.stage_document()
+        details = self.converter("two")(folder / "document.dclx")
+        _, other = self.store.publish_document(self.web_origin("job"), "", folder, details, job_item="item-2")
+        self.assertEqual(other["number"], 1)
+
     def test_a_failed_conversion_leaves_nothing_but_the_trash(self):
         def fail(target):
             target.write_bytes(b"half")

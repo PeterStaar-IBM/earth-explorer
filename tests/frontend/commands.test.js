@@ -93,3 +93,21 @@ test("help lists the commands with their subcommands, or one group", () => {
   assert.match(helpText("nope"), /^Unknown command \/nope\. Type \/help to see the commands\.$/);
   assert.deepEqual(parseInput("/help sessions"), { name: "help", argument: "sessions" });
 });
+
+test("/jobs and /library have subcommands", () => {
+  for (const input of ["/jobs", "/job", "/jobs list"]) {
+    assert.deepEqual(parseInput(input), { name: "jobs", subcommand: "list", argument: "" });
+  }
+  for (const action of ["show", "start", "cancel", "stop", "resume", "retry"]) {
+    assert.deepEqual(parseInput(`/jobs ${action} 12`), { name: "jobs", subcommand: action, argument: "12" });
+    assert.match(parseInput(`/jobs ${action}`).error, new RegExp(`^Usage: /jobs ${action} <number>$`));
+  }
+  assert.deepEqual(parseInput("/jobs show #7"), { name: "jobs", subcommand: "show", argument: "#7" });
+  for (const input of ["/library", "/documents", "/library list"]) {
+    assert.deepEqual(parseInput(input), { name: "library", subcommand: "list", argument: "" });
+  }
+  assert.deepEqual(parseInput("/library jobs"), { name: "library", subcommand: "jobs", argument: "" });
+  assert.deepEqual(suggestCommands("/library j").map(({ text }) => text), ["/library jobs"]);
+  assert.deepEqual(suggestCommands("/jobs s").map(({ text }) => text), ["/jobs show ", "/jobs start ", "/jobs stop "]);
+});
+

@@ -92,7 +92,7 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim(), findSession(id, page).recorder.trace);
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentTable"]) {
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentTable", "jobs", "job", "jobItems", "changeJob"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }
   handle("backend:chat", async ([chatId, id, model, messages], page) => {

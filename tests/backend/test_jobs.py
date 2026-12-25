@@ -1,0 +1,354 @@
+"""Jobs: the overview that waits for Start, the runner, its lanes, and what a restart does (jobs.py)."""
+
+import asyncio
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from earth_explorer import jobs as jobs_module
+from earth_explorer import tools
+from earth_explorer.jobs import ItemFailed, Jobs, Kind, add_item
+from earth_explorer.settings import AppError
+from earth_explorer.store import pages
+from earth_explorer.store.database import Catalogue
+
+
+class FakeWork:
+    """A kind of job for the tests: its plan adds the items that a test asks for, and each item does what it says."""
+
+    def __init__(self, name="fake", lane="default"):
+        self.name = name
+        self.requests = {}
+        self.behaviour = {}
+        self.ran = []
+        self.active = 0
+        self.most = 0
+        self.lock = threading.Lock()
+        self.released = threading.Event()
+        self.kind = Kind(
+            name, f"Fake work {name}", ("thing", "things"), self.plan, self.run, lane=lambda db, job, ordinal: lane,
+            overview=lambda db, job: {"asked": len(self.requests.get(job, ()))}, stop=self.stop,
+            dry_run=lambda db, job: self.requests.get(job, {}).get("dry_run", False) if isinstance(
+                self.requests.get(job), dict) else False,
+        )
+
+    def plan(self, jobs, job_no):
+        request = self.requests[job_no]
+        if request == "fail":
+            raise AppError("The folder is gone.")
+        things = request["things"] if isinstance(request, dict) else request
+
+        def change(db):
+            for ordinal, thing in enumerate(things, 1):
+                add_item(db, job_no, ordinal, "skipped" if thing == "skip" else "planned",
+                         "Not supported." if thing == "skip" else None)
+
+        jobs.catalogue.write(change)
+
+    def run(self, jobs, item):
+        with self.lock:
+            self.active += 1
+            self.most = max(self.most, self.active)
+        try:
+            what = self.behaviour.get((item.job_no, item.ordinal), "ok")
+            if callable(what):
+                what = what(item)
+            self.ran.append((item.job_no, item.ordinal, item.generation))
+            if what == "block":
+                self.released.wait(10)
+                if item.stopped.is_set():
+                    raise ItemFailed("Stopped.", "stopped")
+            elif what == "slow":
+                time.sleep(0.2)
+            elif what == "fail":
+                raise ItemFailed("Docling could not read this file.", "docling")
+            elif what == "crash":
+                raise ItemFailed("Docling stopped on this file.", "worker_stopped", worker_stopped=True)
+            elif what == "changed":
+                raise ItemFailed("The file changed since Start.", "changed", review=True)
+            elif what == "bug":
+                raise KeyError("oops")
+        finally:
+            with self.lock:
+                self.active -= 1
+
+    def stop(self, item):
+        self.released.set()
+
+
+class JobsTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        environment = mock.patch.dict(os.environ, {"EARTH_EXPLORER_HOME": str(self.folder / "home")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.catalogue = Catalogue(self.folder / "catalogue.sqlite")
+        self.addCleanup(self.catalogue.close)
+        self.work = FakeWork()
+        self.other = FakeWork("other")
+        self.jobs = self.open()
+
+    def open(self, lanes=None):
+        jobs = Jobs(self.catalogue, [self.work.kind, self.other.kind], lanes)
+        jobs.start_runner()
+        self.addCleanup(jobs.close)
+        return jobs
+
+    def ask(self, things, work=None, session=None):
+        work = work or self.work
+        job_no = self.jobs.create(work.name, "Things", session)
+        work.requests[job_no] = things
+        self.jobs.wake()
+        return job_no
+
+    def item_states(self, job_no):
+        return [item["state"] for item in self.jobs.items_page(job_no)["items"]]
+
+    def test_nothing_runs_before_start(self):
+        job_no = self.ask(["a", "b", "skip"])
+        self.assertEqual(self.jobs.wait(job_no), "waiting_for_start")
+        time.sleep(0.3)
+        self.assertEqual(self.work.ran, [])
+        job = self.jobs.read(job_no)
+        self.assertEqual((job["counts"], job["total"], job["overview"]), ({"planned": 2, "skipped": 1}, 2, {"asked": 3}))
+        self.assertIsNotNone(job["expires"])
+        # No way around Start: resume and retry refuse a job that has not started.
+        for change in (self.jobs.resume, self.jobs.retry, self.jobs.stop):
+            with self.assertRaises(AppError):
+                change(job_no)
+        self.jobs.start(job_no, job["revision"])
+        self.assertEqual(self.jobs.wait(job_no), "done")
+        self.assertEqual(self.item_states(job_no), ["done", "done", "skipped"])
+        self.assertEqual(sorted(ordinal for _, ordinal, _ in self.work.ran), [1, 2])
+
+    def test_every_kind_waits_for_start(self):
+        job_no = self.ask(["a"], self.other)
+        self.assertEqual(self.jobs.wait(job_no), "waiting_for_start")
+        time.sleep(0.3)
+        self.assertEqual(self.other.ran, [])
+
+    def test_start_needs_the_revision_that_was_shown(self):
+        job_no = self.ask(["a", "b"])
+        self.jobs.wait(job_no)
+        shown = self.jobs.read(job_no)["revision"]
+        revision = self.jobs.change_overview(job_no, lambda db: None)
+        self.assertEqual(revision, shown + 1)
+        with self.assertRaisesRegex(AppError, "overview changed"):
+            self.jobs.start(job_no, shown)
+        with self.assertRaisesRegex(AppError, "overview changed"):
+            self.jobs.start(job_no, str(revision))
+        self.jobs.start(job_no, revision)
+        self.assertEqual(self.jobs.wait(job_no), "done")
+        with self.assertRaisesRegex(AppError, "doesn't wait for Start"):
+            self.jobs.change_overview(job_no, lambda db: None)
+
+    def test_cancel(self):
+        job_no = self.ask(["a"])
+        self.jobs.wait(job_no)
+        self.jobs.cancel(job_no)
+        self.assertEqual(self.jobs.read(job_no)["state"], "cancelled")
+        self.assertEqual(self.item_states(job_no), ["skipped"])
+        with self.assertRaisesRegex(AppError, "can't start"):
+            self.jobs.start(job_no, self.jobs.read(job_no)["revision"])
+
+    def test_scans_that_end_without_start(self):
+        nothing = self.ask(["skip", "skip"])
+        self.assertEqual(self.jobs.wait(nothing), "done")
+        self.assertEqual(self.jobs.read(nothing)["message"], "Nothing to do.")
+        failed = self.ask("fail")
+        self.assertEqual(self.jobs.wait(failed), "failed")
+        self.assertEqual(self.jobs.read(failed)["message"], "The folder is gone.")
+        dry = self.ask({"things": ["a"], "dry_run": True})
+        self.assertEqual(self.jobs.wait(dry), "dry_run")
+        with self.assertRaisesRegex(AppError, "can't start"):
+            self.jobs.start(dry, 1)
+        self.assertEqual(self.work.ran, [])
+
+    def test_failures_retries_and_review(self):
+        job_no = self.ask(["a", "b", "c", "d", "e"])
+        self.jobs.wait(job_no)
+        attempts = iter(["crash", "ok"])
+        self.work.behaviour.update({
+            (job_no, 1): "fail", (job_no, 2): "crash", (job_no, 3): lambda item: next(attempts),
+            (job_no, 4): "changed", (job_no, 5): "bug",
+        })
+        self.jobs.start(job_no, 1)
+        self.assertEqual(self.jobs.wait(job_no), "done_with_errors")
+        items = {item["ordinal"]: item for item in self.jobs.items_page(job_no)["items"]}
+        self.assertEqual((items[1]["state"], items[1]["reason"]), ("failed", "Docling could not read this file."))
+        # A file that stops the worker twice fails; once is tried again.
+        self.assertEqual((items[2]["state"], items[2]["attempts"]), ("failed", 2))
+        self.assertEqual((items[3]["state"], items[3]["attempts"]), ("done", 2))
+        self.assertEqual(items[4]["state"], "needs_review")
+        self.assertEqual((items[5]["state"], items[5]["reason"]), ("failed", "KeyError: 'oops'"))
+        self.assertEqual(self.jobs.items_page(job_no, "failed")["items"][0]["ordinal"], 1)
+        # Retry runs the failed and changed items again.
+        self.work.behaviour.clear()
+        self.assertEqual(self.jobs.retry(job_no), 4)
+        self.assertEqual(self.jobs.wait(job_no), "done")
+        self.assertEqual(set(self.item_states(job_no)), {"done"})
+
+    def test_all_failed(self):
+        job_no = self.ask(["a"])
+        self.jobs.wait(job_no)
+        self.work.behaviour[job_no, 1] = "fail"
+        self.jobs.start(job_no, 1)
+        self.assertEqual(self.jobs.wait(job_no), "failed")
+
+    def test_stop_and_resume(self):
+        job_no = self.ask(["a", "b", "c"])
+        self.jobs.wait(job_no)
+        self.work.behaviour[job_no, 1] = "block"
+        self.jobs.close()
+        self.jobs = self.open({"default": 1})
+        self.jobs.start(job_no, 1)
+        for _ in range(100):
+            if self.work.active:
+                break
+            time.sleep(0.05)
+        self.jobs.stop(job_no)
+        self.assertEqual(self.jobs.wait(job_no, ("stopped",)), "stopped")
+        for _ in range(100):
+            if self.item_states(job_no)[0] == "stopped":
+                break
+            time.sleep(0.05)
+        self.assertEqual(self.item_states(job_no), ["stopped", "stopped", "stopped"])
+        self.work.behaviour.clear()
+        self.assertEqual(self.jobs.resume(job_no), 3)
+        self.assertEqual(self.jobs.wait(job_no), "done")
+
+    def test_lanes_limit_what_runs_at_the_same_time(self):
+        worker = FakeWork("converted", lane="worker")
+        self.jobs.close()
+        self.jobs = Jobs(self.catalogue, [worker.kind, self.work.kind], {"default": 3})
+        self.jobs.start_runner()
+        self.addCleanup(self.jobs.close)
+        one = self.jobs.create("converted", "One")
+        worker.requests[one] = ["a", "b", "c", "d"]
+        two = self.ask(["a", "b", "c", "d", "e", "f"])
+        for job_no in (one, two):
+            self.jobs.wait(job_no)
+        for ordinal in range(1, 7):
+            worker.behaviour[one, ordinal] = "slow"
+            self.work.behaviour[two, ordinal] = "slow"
+        self.jobs.start(one, 1)
+        self.jobs.start(two, 1)
+        self.assertEqual(self.jobs.wait(one), "done")
+        self.assertEqual(self.jobs.wait(two), "done")
+        self.assertEqual(worker.most, 1)
+        self.assertEqual(self.work.most, 3)
+
+    def test_a_restart_gives_out_again_what_ran(self):
+        job_no = self.ask(["a", "b"])
+        self.jobs.wait(job_no)
+        self.jobs.close()
+        # As after a crash: one item ran, with an old lease and an attempt that never ended.
+        def crashed(db):
+            db.execute("UPDATE jobs SET state = 'running' WHERE job_no = ?", (job_no,))
+            db.execute("UPDATE job_items SET state = 'running', generation = 1, attempts = 1, "
+                       "lease_until = '2000-01-01T00:00:00.000Z' WHERE job_no = ? AND ordinal = 1", (job_no,))
+            db.execute("UPDATE job_items SET state = 'waiting' WHERE job_no = ? AND ordinal = 2", (job_no,))
+            db.execute("INSERT INTO job_attempts (job_no, ordinal, generation, started, worker) "
+                       "VALUES (?, 1, 1, '2000', 'app')", (job_no,))
+
+        self.catalogue.write(crashed)
+        self.work.ran.clear()
+        self.jobs = self.open()
+        self.assertEqual(self.jobs.wait(job_no), "done")
+        self.assertIn((job_no, 1, 2), self.work.ran)
+        with self.catalogue.reading() as db:
+            outcomes = [tuple(row) for row in db.execute(
+                "SELECT generation, outcome FROM job_attempts WHERE job_no = ? AND ordinal = 1 ORDER BY generation",
+                (job_no,))]
+        self.assertEqual(outcomes, [(1, "lost"), (2, "done")])
+
+    def test_an_old_answer_is_not_kept(self):
+        job_no = self.ask(["a"])
+        self.jobs.wait(job_no)
+        self.jobs.start(job_no, 1)
+        self.jobs.wait(job_no)
+        old = jobs_module.Item(job_no, 1, "x", 0, 1, None)
+        self.catalogue.write(lambda db: self.jobs.finish_item(db, old, "failed", ItemFailed("late")))
+        self.assertEqual(self.item_states(job_no), ["done"])
+
+    def test_a_scan_that_a_restart_stopped_starts_again(self):
+        self.jobs.close()
+        job_no = self.jobs.create("fake", "Things")
+        self.catalogue.write(lambda db: add_item(db, job_no, 1))
+        self.work.requests[job_no] = ["a", "b"]
+        self.jobs = self.open()
+        self.assertEqual(self.jobs.wait(job_no), "waiting_for_start")
+        self.assertEqual(self.item_states(job_no), ["planned", "planned"])
+
+    def test_a_job_that_waits_too_long_is_cancelled(self):
+        job_no = self.ask(["a"])
+        self.jobs.wait(job_no)
+        self.catalogue.write(lambda db: db.execute("UPDATE jobs SET expires = '2000-01-01' WHERE job_no = ?", (job_no,)))
+        self.jobs.wake()
+        self.assertEqual(self.jobs.wait(job_no, ("cancelled",)), "cancelled")
+        self.assertEqual(self.jobs.read(job_no)["message"], "Not started within 24 hours.")
+
+    def test_lists_in_pages(self):
+        numbers = [self.ask(["a"]) for _ in range(3)] + [self.ask(["a"], self.other)]
+        for job_no in numbers:
+            self.jobs.wait(job_no)
+        first = self.jobs.list_page(limit=2)
+        self.assertEqual([job["number"] for job in first["jobs"]], numbers[::-1][:2])
+        second = self.jobs.list_page(cursor=first["next_cursor"], limit=2)
+        self.assertEqual([job["number"] for job in second["jobs"]], numbers[::-1][2:])
+        self.assertFalse(second["has_more"])
+        self.assertEqual([job["number"] for job in self.jobs.list_page("other")["jobs"]], numbers[3:])
+        with self.assertRaisesRegex(AppError, "out of date"):
+            self.jobs.list_page(cursor=pages.encode("sessions", ["a", "b"], "0"))
+        with self.assertRaisesRegex(AppError, "out of date"):
+            self.jobs.list_page("other", cursor=first["next_cursor"])
+        with self.assertRaisesRegex(AppError, "no job #999"):
+            self.jobs.read(999)
+        # Clear finished jobs hides them in the views; they stay.
+        self.jobs.cancel(numbers[0])
+        self.assertEqual(self.jobs.hide_finished(), 1)
+        self.assertNotIn(numbers[0], [job["number"] for job in self.jobs.list_page()["jobs"]])
+        self.assertIn(numbers[0], [job["number"] for job in self.jobs.list_page(hidden=True)["jobs"]])
+
+    def test_items_in_pages(self):
+        job_no = self.ask(["a"] * 120)
+        self.jobs.wait(job_no)
+        first = self.jobs.items_page(job_no)
+        self.assertEqual(len(first["items"]), 50)
+        rest = self.jobs.items_page(job_no, cursor=first["next_cursor"], limit=100)
+        self.assertEqual([item["ordinal"] for item in rest["items"]], list(range(51, 121)))
+        self.assertEqual(self.jobs.items_page(job_no, state="done")["items"], [])
+
+    def test_the_model_reads_jobs_and_failed_items(self):
+        job_no = self.ask(["a", "b"])
+        self.jobs.wait(job_no)
+        self.work.behaviour[job_no, 2] = "fail"
+        self.jobs.start(job_no, 1)
+        self.jobs.wait(job_no)
+        box = SimpleNamespace(jobs=self.jobs)
+        content, summary = asyncio.run(tools.list_jobs(box, {}, lambda _: None))
+        self.assertEqual(summary, "1 job")
+        self.assertEqual({key: content["jobs"][0][key] for key in ("job", "state", "items", "done", "failed")},
+                         {"job": job_no, "state": "done with errors", "items": 2, "done": 1, "failed": 1})
+        content, summary = asyncio.run(tools.list_jobs(box, {"job": job_no}, lambda _: None))
+        self.assertEqual(content["failed_items"], [{"name": "item 2", "reason": "Docling could not read this file."}])
+        self.assertEqual(summary, f"Job #{job_no}: done with errors")
+        for wrong in ({"job": "1"}, {"kind": 3}):
+            with self.assertRaises(tools.ToolError):
+                asyncio.run(tools.list_jobs(box, wrong, lambda _: None))
+        self.assertNotIn("start", tools.TOOLS["list_jobs"].properties)
+
+    def test_unknown_kind(self):
+        with self.assertRaisesRegex(AppError, "Unknown kind of job"):
+            self.jobs.create("nope", "x")
+
+
+if __name__ == "__main__":
+    unittest.main()

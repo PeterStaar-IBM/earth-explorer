@@ -16,7 +16,31 @@ const COMMANDS = [
   { name: "services", aliases: ["service"], description: "Show the online services" },
   { name: "tools", aliases: ["tool"], description: "Show what a model can do" },
   { name: "assets", aliases: ["asset", "data"], description: "Show the saved tables" },
-  { name: "library", aliases: ["documents", "docs"], description: "Show the saved documents, such as web pages" },
+  {
+    name: "library",
+    aliases: ["documents", "docs"],
+    description: "The saved documents, such as web pages",
+    defaultSubcommand: "list",
+    subcommands: [
+      { name: "list", description: "Show the saved documents" },
+      { name: "jobs", description: "Show the jobs that add documents" },
+    ],
+  },
+  {
+    name: "jobs",
+    aliases: ["job"],
+    description: "Background work, such as converting documents",
+    defaultSubcommand: "list",
+    subcommands: [
+      { name: "list", description: "Show all jobs" },
+      { name: "show", argument: "<number>", description: "Show one job, item by item" },
+      { name: "start", argument: "<number>", description: "Start a job that waits for Start" },
+      { name: "cancel", argument: "<number>", description: "Cancel a job that has not started" },
+      { name: "stop", argument: "<number>", description: "Stop a job; what is done stays" },
+      { name: "resume", argument: "<number>", description: "Run the stopped items of a job again" },
+      { name: "retry", argument: "<number>", description: "Run the failed items of a job again" },
+    ],
+  },
   {
     name: "sessions",
     aliases: ["session"],

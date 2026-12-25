@@ -42,6 +42,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/documents.py` | Reads web pages safely, converts them with Docling, and reads documents |
 | `src/backend/earth_explorer/formats.py` | The formats of documents that the library reads, and how the format of a file is found |
 | `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
+| `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, and what a restart does |
 | `src/backend/earth_explorer/workers.py` | Starts the worker process, and ends it when it stops, takes too long or uses too much memory |
 | `src/backend/earth_explorer/sessions.py` | Writes the session logs, and keeps their index in the catalogue |
 | `src/backend/earth_explorer/store/__init__.py` | Makes `store` a package |
@@ -90,6 +91,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/panels/model-panel.js` | The Models view |
 | `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views |
 | `src/frontend/renderer/panels/asset-panel.js` | The Assets view |
+| `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its items, and Start, Stop, Resume and Retry |
 | `src/frontend/renderer/panels/library-panel.js` | The Library view, with the DocLang viewer in it |
 | `src/frontend/renderer/panels/session-panel.js` | The Sessions view |
 | `src/frontend/renderer/viewer/doclang-viewer-config.js` | The settings of the DocLang viewer. Setup copies it over the viewer's own `config.js` |
