@@ -705,11 +705,15 @@ class AssetStore:
     def trash_folder(self, name: str) -> Path:
         """A new folder in the trash. Nothing in the trash is ever deleted by the app."""
         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        self.trash.mkdir(parents=True, exist_ok=True, mode=0o700)
         for number in count(1):
             folder = self.trash / f"{stamp}{f'_{number}' if number > 1 else ''}" / name
-            if not folder.parent.exists():
-                folder.parent.mkdir(parents=True, mode=0o700)
-                return folder
+            # mkdir itself decides: jobs move folders to the trash from several threads in the same second.
+            try:
+                folder.parent.mkdir(mode=0o700)
+            except FileExistsError:
+                continue
+            return folder
         raise AssertionError
 
     def move(self, action: str, asset_id: str, number: int, source: str, target: str) -> None:

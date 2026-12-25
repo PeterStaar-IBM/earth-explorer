@@ -119,6 +119,7 @@ class LibraryMoreTest(unittest.TestCase):
     def test_addresses(self):
         page, word, notes, wrong = (f"{self.site}{path}" for path in ("/basins.html", "/files/get?id=7", "/notes", "/report.pdf"))
         job_no = self.add(page, word, notes, wrong, f"{self.site}/gone", f"{self.site}/moved")
+        self.assertEqual(self.jobs.read(job_no)["title"], f"{page} and 5 more")
         items = self.items(job_no)
         self.assertEqual({label: item["state"] for label, item in items.items()}, {
             page: "planned", word: "planned", notes: "planned", wrong: "skipped", f"{self.site}/gone": "skipped",
@@ -157,6 +158,14 @@ class LibraryMoreTest(unittest.TestCase):
         self.assertEqual(job["state"], "done")
         return next(asset for asset in self.assets.all("unstructured")
                     if asset["origin"].get("path", "").endswith(samples.MAKERS[name][0]))
+
+    def test_trash_folders_from_many_threads(self):
+        # Jobs move folders to the trash from several threads in the same second: each gets its own folder.
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(16) as pool:
+            folders = list(pool.map(lambda index: self.assets.trash_folder(f"item_{index}"), range(64)))
+        self.assertEqual(len({folder.parent for folder in folders}), 64)
 
     def test_delete(self):
         notes = self.library_file("md")

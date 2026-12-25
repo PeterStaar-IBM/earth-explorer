@@ -325,7 +325,7 @@ class LibraryAdd:
             raise AppError("Addresses need the service Web pages. Turn it on in /services.")
         self.tidy(jobs)
         shown = [str(path) if kind == "web" else shown_path(path) for _, path, kind in roots]
-        title = shown[0] if len(shown) == 1 else f"{shown[0]} and {plural(len(shown) - 1, 'more')}"
+        title = shown[0] if len(shown) == 1 else f"{shown[0]} and {plural(len(shown) - 1, 'more', 'more')}"
 
         def setup(db: sqlite3.Connection, job_no: int) -> None:
             db.execute(
@@ -891,7 +891,7 @@ class LibraryReconvert:
         found = self.assets.named_documents(payload.get("ids"), payload.get("version"))
         chosen = [(asset, numbers[-1]) for asset, numbers in found]
         self.adding.tidy(jobs)
-        title = chosen[0][0]["title"] if len(chosen) == 1 else f"{chosen[0][0]['title']} and {plural(len(chosen) - 1, 'more')}"
+        title = chosen[0][0]["title"] if len(chosen) == 1 else f"{chosen[0][0]['title']} and {plural(len(chosen) - 1, 'more', 'more')}"
 
         def setup(db: sqlite3.Connection, job_no: int) -> None:
             db.execute("INSERT INTO library_reconvert_options (job_no, via) VALUES (?, ?)", (job_no, via))
