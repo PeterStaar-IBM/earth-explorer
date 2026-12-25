@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
-# --pdf: also PDFs and images in the app, with Docling's models and PyTorch (about 1.5 GB in all).
+# --pdf: also PDFs and images in the app, with Docling's models and PyTorch (about 1.2 GB in all).
 pdf=false
 for argument in "$@"; do
   case "$argument" in

@@ -64,7 +64,7 @@ The clean layout built much of what version 3 asked for. This plan builds on it.
 
 | Version 3 or Astra asked for | State today | In this plan |
 | --- | --- | --- |
-| One SQLite database, typed tables, migrations | `db/catalogue.sqlite`, migrations `0001` and `0002` with checksums, one writer thread | New migration `0003_library.sql` (§11) |
+| One SQLite database, typed tables, migrations | `db/catalogue.sqlite`, migrations `0001` and `0002` with checksums, one writer thread | New migrations `0003_jobs` to `0008_docling_serve` (§11) |
 | `jobs.sqlite` in `assets/jobs/` | – | Jobs in `catalogue.sqlite` (§5) |
 | Staging, then publish; crash repair | `storage_operations`: reserve → stage → place → publish, repaired at start | Used for every conversion |
 | Convert outside the store lock (v3 §6.3, Astra S1) | `add_document` still holds the lock while Docling runs | **Fixed in step 1** (§6.3) |
@@ -179,7 +179,7 @@ Examples:
 | **Page formats** | PDF, images | No | Yes: layout model, OCR | Yes |
 | **Needs other programs** | Old Office (`.doc`, `.ppt`, `.xls`, `.rtf`): LibreOffice. XBRL: Arelle. Audio and video: Whisper. | Old Office if `soffice` is found | same | If the server has them |
 
-Each format is enabled only after a test converts a sample of it (step 1). The extras and their size are measured in step 1 **(to measure)**; the start time of the backend must not change, because Docling loads only in the worker.
+Each format is enabled only after a test converts a sample of it (step 1). The extras and their size were measured in step 1; the whole Python environment of the backend is about 340 MB without the group `pdf`. The start time of the backend did not change: Docling loads only in the worker, and docling-core only when a result of Docling Serve is written.
 
 ### 3.2 How the format of a file is found
 
@@ -234,11 +234,11 @@ The route is chosen in the scan, so the overview shows it, and it is frozen at S
 - Conversions run in a **worker process**, `python -m earth_explorer.converter`, never in the backend: a conversion can take minutes, use much memory, or crash on a bad file.
 - The worker gets "convert this staged file into this folder" as one JSON line, and answers with the title, pages, texts, tables, warnings and Docling's versions, or an error. It stops when its stdin closes, so it stops with the backend. Its environment has no tokens of the app.
 - One worker by default (`library.workers`). Time limits: 10 min for a PDF, 2 min for other formats. Memory: the runner reads the size of the worker (`ps`) and ends it above 6 GB. A file that stops the worker twice is "failed: Docling stopped on this file".
-- **With models:** `npm run setup -- --pdf` adds the dependency group `pdf` (`docling-slim` with the PDF, model and OCR extras; `ocrmac` on macOS **(to check: which OCR on Linux and Windows)**). The app finds the models with `importlib.util.find_spec`, without importing them. The models download on the first PDF; the job says "Downloading Docling's models (first time only)…". Page images at scale 1.5, table structure on, OCR only for pages without text **(to measure: DCLX size and time per page)**. The overview estimates the time from the page counts that the scan reads.
+- **With models:** `npm run setup -- --pdf` adds the dependency group `pdf` (`docling-slim` with the PDF, model and OCR extras; `ocrmac` on macOS, RapidOCR with ONNX on Linux and Windows, and OpenCV). The app finds the packages with `importlib.util.find_spec`, without importing them. **Changed in step 6:** the models download in `npm run setup -- --pdf`, not on the first PDF, and the worker reads them offline (`HF_HUB_OFFLINE`), so a conversion never goes to the network. Page images at scale 1.5, table structure on, OCR for pages without text. **Measured:** the group `pdf` is about 620 MB and the models about 670 MB; 0.2 to 0.5 s for each page, and 3 to 10 s to load the models; a DCLX is about twice its PDF (the page images are about as large as the PDF); about 2.2 GB of memory for the worker. The estimate uses 0.5 s a page and 10 s to load. The overview estimates the time from the page counts that the scan reads.
 
 ### 4.4 Docling Serve
 
-- Docling's client for Docling Serve **(to check in step 7: `docling.service_client` in the pinned version)**, with the asynchronous API. It returns a Docling document, so both converters end with the same code: `save_as_doclang_archive(target, source=original)`.
+- **Checked in step 7:** `docling.service_client` in the pinned version can't continue a task from a saved id, except through private methods. So `serve_client.py` is a small client of the four endpoints (`/v1/convert/file/async`, `/v1/status/poll/{task}`, `/v1/result/{task}`, `/version`). It asks for Docling's JSON with embedded page images at scale 1.5, and the job writes `save_as_doclang_archive(target, source=original)`, as the worker does.
 - At most 4 files at the same time. The task id of the server is saved as soon as the server accepts a file, so a restart polls that task instead of sending the file again.
 - A server that is not reachable during a job: its files wait and try again (3 times), then fail. The other files go on.
 - The server's Docling version decides the structure. Each version records the converter and versions, so such items can be found and converted again with `/library reconvert`.
@@ -321,7 +321,7 @@ A **source** is a path or an address (`sources`: kind and locator). A source is 
 | A source of an item in the trash | The overview says "1 was in the trash" and offers to restore it instead of converting again. |
 | `--again`, or `/library reconvert` | A new version, also when unchanged. Reconvert uses the original inside the DCLX, so it works when the file is gone. |
 
-The SHA-256 is computed in the scan, outside any database transaction **(to measure: about 1 GB/s)**. Just before conversion, the file is copied to `staging/` and hashed again; if it changed since Start, the item is `needs_review`.
+The SHA-256 is computed in the scan, outside any database transaction (**measured:** 2.6 GB/s). **Changed:** the file is not copied to `staging/` before conversion. The SHA-256 of the original inside the new DCLX is compared with the scan's; if the file changed since Start, the item is `needs_review` and nothing is saved.
 
 ### 6.3 Converting outside the store lock (Astra S1)
 
@@ -404,24 +404,26 @@ Today `add_document` holds the store lock while Docling runs: a page of 3 s stop
 
 - **Files to a server.** The overview names the server when files go to it. A server that is not on this computer needs **one approval for each address** the first time, and an encrypted connection (`https`); `/services` shows "Files are sent to this server". A model's `read_webpage` never sends a PDF to a server that you haven't approved.
 - **Paths:** the backend resolves each path itself, reads only regular files, refuses the data home, and trusts no path from the renderer. Dropped files come through `webUtils.getPathForFile` in the preload script.
-- **Untrusted files:** Docling runs in the worker with time and memory limits. Archives (DCLX, DOCX, XLSX…) are checked for their number of entries and unpacked size before they are read **(to set in step 1)**.
+- **Untrusted files:** Docling runs in the worker with time and memory limits. Archives (DCLX, DOCX, XLSX…) are checked for their number of entries and unpacked size before they are read (set in step 1: at most 20,000 parts and 2 GB unpacked).
 - **Disk space:** the overview shows the space needed and free; a job pauses with a reason when free space is low, and goes on when you resume it.
 - **Confidential files:** the DCLX keeps the original (decision 1), so a confidential file is then also in the data home.
 
 ---
 
-## 11. The catalogue: migration `0003_library.sql`
+## 11. The catalogue: migrations `0003` to `0008`
+
+As built: `0003_jobs`, `0004_library_add`, `0005_collections`, `0006_addresses_and_reconvert`, `0007_pdf_pages` and `0008_docling_serve`, each with a backup before it runs. The tables below are the design; the differences are noted.
 
 Typed tables, foreign keys to `versions` and `assets`, times as in the other tables, no JSON.
 
 | Area | Tables |
 | --- | --- |
-| Jobs | `jobs` (number, kind, state, title, session, created, approved, ended, revision, approved revision, expires), `job_items` (job, ordinal, state, operation id, attempts, generation, lease until, retry at, error code, reason), `job_attempts` (item, generation, started, ended, worker, remote task id, outcome, message) |
+| Jobs | `jobs` (number, kind, state, title, session, created, approved, ended, revision, approved revision, expires), `job_items` (job, ordinal, state, operation id, attempts, generation, lease until, retry at, error code, reason), `job_attempts` (item, generation, started, ended, worker, outcome, message). As built, the task on Docling Serve is in `service_task` and `service_url` of the items of each kind |
 | Library add | `library_add_options` (job, flat, dry run, again, via, collection), `library_add_filters` (job, format, only or skip), `library_add_roots` (job, locator, kind), `library_add_items` (job, ordinal, root, locator, relative path, bytes, modified, sha256, format, selected, route, expected asset, staging folder, result asset and version) |
 | Identity | `sources` (id, kind, locator), `source_bindings` (source, asset, bound, unbound; one open binding for each source) |
 | Conversions | new columns of `conversions` (job, item); `conversion_warnings` (asset, number, ordinal, page, code, message) |
 | Collections | `collections` (id, name, description asset, created, updated, state), `collection_members` (collection, asset, path, added, added by job or you), `collection_topics` (collection, ordinal, topic) |
-| Services | `approved_endpoints` (address, approved) |
+| Services | As built, not a table: the approved addresses of Docling Serve are in `services.yaml` under `approved`, with the other settings of the service |
 | Lists | `list_revisions` (list, revision): one counter for each list, raised in the same transaction as each change (Astra S2) |
 
 - `assets.origin_type` gets `file` and `collection`. SQLite can't change a `CHECK`, so the migration rebuilds `assets` (copy, drop, rename, indexes again) in one transaction, and a test runs it on a catalogue with data.
@@ -469,6 +471,30 @@ All steps go in one pull request (decision 24), with one or more commits for eac
 
 ---
 
-## 14. Questions left
+## 14. Results of the steps
+
+All 8 steps are in the pull request, each in one or more commits. All tests pass: 131 Python tests (one is skipped where Docling's models are installed) and 47 npm tests.
+
+**The check by hand (§12):** a folder of 51 mixed files (each text format, 7 PDFs with text, tables and scans, and Markdown, HTML and CSV files with different content) and 3 public addresses (a Wikipedia page, an arXiv PDF, a Markdown file), into a new collection, in a new data home:
+
+| Converter | Scan | Conversion | Result |
+| --- | --- | --- | --- |
+| In the app, with the PDF models | 20 s, with the 3 downloads | 32 s for 54 files (48 pages of PDF; estimate "less than a minute") | 54 new documents, all in the collection |
+| Docling Serve 1.43.0 on this computer, `--via service --again` | a few seconds, with the check of the server | 9 s for 51 files, 4 at a time; after the fix below, `/jobs retry` did the 5 files that had hit the bug in 1 s | 46 new versions in a second collection; 5 PDFs failed with the server's own error (its RapidOCR models don't load under its PyTorch), which the job showed as the reason |
+
+The check found two bugs, both fixed with a regression test: folders in the trash could collide when several threads moved folders in the same second (a `FileExistsError` with 4 files on Docling Serve at the same time), and a job title said "and 3 mores".
+
+**Limitations, as built:**
+
+- A job card in the chat doesn't survive a restart of the app; the job does, and `/jobs` shows it. The answer to `/jobs retry` shows the state at that moment.
+- The chat asks for the progress of a running job every second, then every 2 seconds.
+- The Add files… dialog picks only folders on Windows and Linux, where a dialog can't pick files and folders together; drop files instead.
+- Downloads of finished jobs go to the trash at the next `/library add` or at the next start, not at once.
+- A changed web page is always a new version, never a new document.
+- When the content type and the name of a download disagree, the address is skipped with the reason, not marked for review.
+- `read_webpage` converts PDFs in the worker of the jobs. Stop on a job item that waits for the worker can end the model's conversion that runs at that moment; the model then gets "Docling stopped".
+- Old Office files need Docling Serve: LibreOffice in the app is not part of this pull request.
+
+## 15. Questions left
 
 None. Items marked **(to measure)** or **(to check)** are settled in their step, and their results are written into this plan.

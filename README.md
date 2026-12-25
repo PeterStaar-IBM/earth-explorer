@@ -24,7 +24,7 @@ npm run setup
 npm start
 ```
 
-Maps and search need an internet connection. For PDFs and images in the library, run `npm run setup -- --pdf` once (about 1.5 GB). See [docs/setup.md](docs/setup.md) for more.
+Maps and search need an internet connection. For PDFs and images in the library, run `npm run setup -- --pdf` once (about 1.2 GB). See [docs/setup.md](docs/setup.md) for more.
 
 **Your data** is in `.local/` in this folder: settings, tables, documents, sessions, and what you deleted. Git ignores it, and only you can read it. See [docs/data.md](docs/data.md).
 
