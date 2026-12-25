@@ -1,6 +1,7 @@
 """The tools that a chat model can use, with the choices saved in services.yaml."""
 
 import asyncio
+import hashlib
 import html
 import json
 import re
@@ -18,7 +19,7 @@ from typing import Any
 import httpx
 
 from earth_explorer import services
-from earth_explorer.assets import AssetStore, age_of, age_text, reference
+from earth_explorer.assets import AssetStore, age_of, age_text, reference, search_key
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
 from earth_explorer.documents import (
@@ -422,7 +423,7 @@ class Toolbox:
         self, query: dict[str, Any], refresh: bool, notify: Notify, search: Callable[[], Awaitable["Found"]],
     ) -> tuple[dict[str, Any], str]:
         """Uses the saved results of the same search if they are recent, and saves new ones."""
-        key = json.dumps(query, sort_keys=True, ensure_ascii=False)
+        key = search_key(query)
         asset = await asyncio.to_thread(self.assets.find, key)
         saved = asset["versions"][-1] if asset else None
         problem = None
@@ -451,7 +452,7 @@ class Toolbox:
             types.update(found.types or {})
             asset, version = await asyncio.to_thread(
                 self.assets.add, dataset_title(found.what, found.by_area),
-                {"type": "search", "key": key, "query": found.query},
+                {"type": "search", "key": key, "request": query, "query": found.query},
                 LICENSES[found.source], partial(write_table, rows=rows, types=types), areas=found.areas, details={
                     "what": found.what, "source": found.source, "found": found.total, "by_area": found.by_area,
                     "extra": found.extra, "circle": found.circle,
@@ -1296,7 +1297,10 @@ async def save_webpage(box: Toolbox, url: str, notify: Notify) -> tuple[dict[str
     origin = {"type": "web", "key": f"web:{url}", "url": url, **({"final_url": final} if final != url else {})}
     try:
         return await asyncio.to_thread(
-            box.assets.add_document, origin, "", lambda target: {**convert_page(final, page, target), "url": final},
+            box.assets.add_document, origin, "", lambda target: {
+                **convert_page(final, page, target), "url": final, "format": "html",
+                "original_sha256": hashlib.sha256(page).hexdigest(), "original_bytes": len(page),
+            },
         )
     except DocumentError as error:
         raise ToolError(str(error)) from error

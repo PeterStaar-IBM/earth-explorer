@@ -43,6 +43,16 @@ def db_dir() -> Path:
     return home() / "db"
 
 
+def catalogue_file() -> Path:
+    """What is known of every asset and version. See docs/database.md."""
+    return db_dir() / "catalogue.sqlite"
+
+
+def backups_dir() -> Path:
+    """Copies of the catalogue, made before each change of its tables."""
+    return home() / "backups"
+
+
 def cache_file() -> Path:
     """What can be fetched again, such as places. It can be moved away without loss."""
     return db_dir() / "cache.sqlite"

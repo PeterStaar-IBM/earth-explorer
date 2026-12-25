@@ -52,10 +52,17 @@ async def lifespan(app: FastAPI):
         print(f"Old data in {old} is not used. Run src/scripts/move-legacy-data.sh to move it aside.", file=sys.stderr)
     async with httpx.AsyncClient(headers=headers, timeout=8.0, follow_redirects=True) as client:
         app.state.client = client
-        app.state.assets = AssetStore()
+        try:
+            app.state.assets = AssetStore()
+        except AppError as error:
+            print(f"Earth Explorer backend stopped: {error}", flush=True)
+            raise
         app.state.geocoder = Geocoder(client, PlaceCache(paths.cache_file()))
         app.state.toolbox = Toolbox(client, app.state.geocoder, app.state.assets)
-        yield
+        try:
+            yield
+        finally:
+            app.state.assets.close()
 
 
 app = FastAPI(title="Earth Explorer Backend", version="1.0.0", lifespan=lifespan)

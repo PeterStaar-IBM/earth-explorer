@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
@@ -209,18 +209,14 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   await assert.rejects(backend.assetMarkers([again.results[0].asset_id]), /no dataset/);
   await assert.rejects(backend.deleteAsset("../assets", 1), /no longer exists/);
   assert.equal((await backend.deleteAsset(dataset.id, 2)).assets.length, assets.length - 1);
-  // Deleted versions are in the trash, each as a complete asset.
+  // Deleted versions are in the trash, with their files. The catalogue knows them; there is no asset.json.
   const trash = path.join(directory, "trash");
   const trashed = readdirSync(trash).sort().map((name) => path.join(trash, name, dataset.id));
   assert.equal(trashed.length, 2);
-  for (const folder of trashed) {
-    const [version, ...rest] = JSON.parse(readFileSync(path.join(folder, "asset.json"), "utf8")).versions;
-    assert.equal(rest.length, 0);
-    assert.ok(existsSync(path.join(folder, `v${version.number}`, "data.parquet")));
-  }
-  // Moving a folder back restores the dataset.
-  renameSync(trashed[1], path.join(directory, "assets", dataset.id));
-  assert.equal((await backend.assetMarkers([refreshed.results[0].asset_id])).sets[0].items.length, 2);
+  assert.ok(existsSync(path.join(trashed[0], "v1", "data.parquet")));
+  assert.ok(existsSync(path.join(trashed[1], "v2", "data.parquet")));
+  assert.deepEqual(readdirSync(trashed[1]), ["v2"]);
+  assert.ok(!existsSync(path.join(directory, "assets", dataset.id)));
 
   // A search within a distance of a place, with the distance of each result.
   const around = await ask([{ calls: [

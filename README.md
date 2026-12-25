@@ -26,7 +26,7 @@ npm start
 
 Maps and search need an internet connection.
 
-**Your data** is in `.local/` in this folder: settings (`config/`), datasets and documents (`assets/`), sessions (`sessions/`), caches (`db/`) and what you deleted (`trash/`). Git ignores it, and only you can read it. To keep it elsewhere, set `EARTH_EXPLORER_HOME` to an absolute path. Only one Earth Explorer at a time can use the same data.
+**Your data** is in `.local/` in this folder: settings (`config/`), the catalogue of all datasets and documents (`db/catalogue.sqlite`), their files (`assets/`), sessions (`sessions/`), caches (`db/cache.sqlite`) and what you deleted (`trash/`). Git ignores it, and only you can read it. To keep it elsewhere, set `EARTH_EXPLORER_HOME` to an absolute path. Only one Earth Explorer at a time can use the same data.
 
 If you used Earth Explorer before 25 December 2026, your data is in `assets/`, `sessions/`, `models.yaml` and `services.yaml` at the top of this folder, and the app no longer reads it. Close the app and run `src/scripts/move-legacy-data.sh`: it moves your settings to `.local/config/`, and the old datasets and sessions to `.local/_legacy/<date>/`. Nothing is deleted.
 
@@ -181,7 +181,7 @@ Each search with `find_features` or `search_wikidata` is saved as a dataset in `
 
 - **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
 - **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
-- **Delete moves a version to `.local/trash/`.** The app never empties this folder. To restore a dataset that you deleted completely, move its folder back to `.local/assets/`.
+- **Delete moves a version to `.local/trash/`.** The app never empties this folder. To put a version back, close the app, list the trash with `uv run --project src/backend python -m earth_explorer.store trash`, and restore one with `… restore <id>`. Moving a folder back by hand does not restore it: the catalogue doesn't know it then.
 - **Any session can use a dataset:** click **Show on the globe**.
 - **If a new search fails,** the model gets the older results, and is told so.
 
@@ -354,7 +354,9 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `src/backend/earth_explorer/models.py` | Chat models and `models.yaml` |
 | `src/backend/earth_explorer/services.py` | Online services and `services.yaml` |
 | `src/backend/earth_explorer/tools.py` | The tools for chat models |
-| `src/backend/earth_explorer/assets.py` | Saves and reads datasets and documents |
+| `src/backend/earth_explorer/assets.py` | Saves and reads datasets and documents, so that a crash never leaves half a version |
+| `src/backend/earth_explorer/store/` | The catalogue in SQLite: its connections, its tables (`migrations/`), and the trash command |
+| `src/backend/earth_explorer/paths.py` | The folders of the data home |
 | `src/backend/earth_explorer/documents.py` | Reads web pages safely, converts them with Docling, and reads documents |
 | `src/backend/earth_explorer/tables.py` | Reads and writes tables, and runs SQL on them in isolation |
 | `src/backend/earth_explorer/editing.py` | The kinds of column, the values that fit them, and edits |
@@ -371,7 +373,7 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `src/frontend/renderer/panels/session-panel.js` | The Sessions view |
 | `src/frontend/renderer/map-view.js` | Changes between the globe and the flat map, and keeps the map sharp |
 | `src/frontend/renderer/framing.js` | Decides what the camera shows for each place |
-| `tests/frontend/`, `tests/integration/` | Automated tests; the integration tests start the backend |
+| `tests/frontend/`, `tests/integration/`, `tests/backend/` | Automated tests; the integration tests start the backend, and `tests/backend/` tests it in Python |
 
 </details>
 

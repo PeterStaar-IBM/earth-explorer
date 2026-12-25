@@ -198,7 +198,7 @@ def writer(columns: list[dict[str, Any]], rows: list[list[Any]]) -> Any:
 
 
 def schema(columns: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """What asset.json remembers of each column, next to what the Parquet file says."""
+    """What the catalogue remembers of each column, next to what the Parquet file says."""
     return [{key: column[key] for key in ("name", "kind", "options") if key in column} for column in columns]
 
 

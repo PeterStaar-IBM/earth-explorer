@@ -27,6 +27,17 @@
 
 ---
 
+## Changes while building step 3
+
+| Change | Why |
+| --- | --- |
+| The rows of a version are recorded before the rename, with the version `pending` (§4.3). | Recovery after a crash after the rename needs the columns and areas, which exist only in the rows. |
+| `searches.sparql` became `query_text`. | It holds what was sent to any service: Overpass QL too. |
+| The explanation of year columns is `table_versions.years_note`, not a note on each column. | It is one sentence for all year columns, as the model gets it. |
+| `trash_moves.whole_asset` instead of an empty `number`. | Restore needs the number also when the whole folder moved. |
+| The session tables come in migration 0002, with step 4. | An applied migration must not change; the session tables are not final before step 4. |
+| A command lists and restores the trash. | Moving a folder back by hand no longer restores it. |
+
 ## 1. What there is now
 
 (Inventory of 25 December 2026; version 1 §1 has the details.)
@@ -133,19 +144,19 @@ node_modules/                       npm (stays at the top: Electron and index.ht
 | --- | --- | --- |
 | `schema_migrations` | **`number`**, `name`, `checksum`, `applied` | an applied migration |
 | `assets` | **`asset_id`**, `kind` (`table`, `document`), `title`, `created`, `updated`, `license`, `origin_type`, `origin_key`, `last_number` (highest number given), `current_number` (the live version shown), `state` (`live`, `trash`) | an asset · `(kind, state, updated DESC, asset_id DESC)` for pages; unique `substr(asset_id,1,8)`; unique `(kind, origin_key) WHERE state = 'live' AND origin_key IS NOT NULL` |
-| `versions` | **`asset_id, number`**, `created`, `title`, `folder`, `bytes`, `state` (`live`, `trash`) | a version |
+| `versions` | **`asset_id, number`**, `created`, `title`, `folder`, `bytes`, `state` (`pending`, `live`, `trash`, `quarantined`) | a version |
 | `files` | **`asset_id, number, name`**, `role` (`data`, `areas`, `document`), `bytes`, `sha256` | a file of a version · `(sha256)` |
-| `storage_operations` | **`operation_id`**, `action` (`publish`, `trash`, `restore`), `asset_id`, `number`, `staging_folder`, `target_folder`, `state` (`reserved`, `staged`, `renamed`, `committed`, `quarantined`), `created`, `updated` | one change of files · `(state)` for the check at start |
-| `trash_moves` | **`move_id`**, `asset_id`, `number` (null = whole asset), `moved`, `from_folder`, `to_folder`, `restored` | a move to the trash |
+| `storage_operations` | **`operation_id`**, `action` (`publish`, `trash`, `restore`), `asset_id`, `number`, `source_folder`, `target_folder`, `state` (`reserved`, `staged`, `committed`, `abandoned`, `quarantined`), `created`, `updated` | one change of files · `(state)` for the check at start |
+| `trash_moves` | **`move_id`**, `asset_id`, `number`, `whole_asset` (0/1), `moved`, `from_folder`, `to_folder`, `restored` | a move to the trash |
 
 **Tables (structured assets)**
 
 | Table | Columns | One row is |
 | --- | --- | --- |
-| `table_versions` | **`asset_id, number`**, `rows`, `what`, `source`, `found` | the facts of a table version |
-| `table_columns` | **`asset_id, number, ordinal`**, `name`, `type`, `role`, `kind`, `filled`, `note` (such as the explanation of a year column) | a column |
+| `table_versions` | **`asset_id, number`**, `rows`, `what`, `source`, `found`, `years_note` | the facts of a table version |
+| `table_columns` | **`asset_id, number, ordinal`**, `name`, `type`, `role`, `kind`, `filled` | a column |
 | `column_options` | **`asset_id, number, column_ordinal, ordinal`**, `label` | a choice of a column of kind "choice" |
-| `searches` | **`asset_id, number`**, `provider` (`overpass`, `wikidata_kind`, `sparql`), `service_url`, `lookup_digest` (SHA-256 of the canonical request, with a format number), `kind_text`, `sparql`, `around_lat`, `around_lon`, `around_km`, `circle_label` | how a table was found · `(lookup_digest)` replaces `find(json.dumps(query))` |
+| `searches` | **`asset_id, number`**, `provider` (`overpass`, `wikidata_kind`, `sparql`), `service_url`, `lookup_digest` (SHA-256 of the canonical request, with a format number), `kind_text`, `query_text` (the Overpass QL or SPARQL that was sent), `around_lat`, `around_lon`, `around_km`, `circle_label` | how a table was found · `(lookup_digest)` replaces `find(json.dumps(query))` |
 | `search_tags` | **`asset_id, number, ordinal`**, `key`, `value` | an OpenStreetMap tag of an Overpass search |
 | `search_kinds` | **`asset_id, number, ordinal`**, `wikidata_id`, `label`, `description`, `used` (0/1) | a Wikidata kind that was found, and the one used |
 | `areas` | **`asset_id, number, ordinal`**, `name`, `osm_type`, `osm_id`, `wikidata_id`, `south`, `west`, `north`, `east`, `found`, `geojson_file`, `geojson_index` | an area of a search: its facts, and where its GeoJSON is (`areas.json.gz`, the feature at that index) · `(osm_type, osm_id)`, `(wikidata_id)` |
@@ -160,7 +171,7 @@ node_modules/                       npm (stays at the top: Electron and index.ht
 | `acquisitions` | **`acquisition_id`**, `asset_id`, `number`, `source_kind` (`web`, `file`), `locator` (URL or path as given), `final_url`, `original_sha256`, `bytes`, `retrieved` | where the original came from, and when · `(source_kind, locator)`, `(original_sha256)` |
 | `conversions` | **`asset_id, number`**, `converter`, `docling`, `docling_core`, `endpoint`, `status` (`success`, `partial`) | how it was converted |
 
-**Sessions**
+**Sessions** (migration 0002, in step 4)
 
 | Table | Columns | One row is |
 | --- | --- | --- |
@@ -180,11 +191,13 @@ node_modules/                       npm (stays at the top: Electron and index.ht
 ### 4.3 Writing a version (`storage_operations`)
 
 1. **Reserve** (short transaction): a new `operation_id`, the next `number` of the asset (`last_number + 1`), state `reserved`.
-2. **Stage** (no transaction): write the files in `.local/staging/<operation_id>/`, compute size and SHA-256, `fsync`. State `staged`.
-3. **Rename** `staging/<operation_id>/` to `assets/<uuid>/v<N>/`; it must not exist. State `renamed`.
-4. **Commit** (one transaction): the rows of `versions`, `files` and the kind's tables, `assets.updated` and `current_number`, and state `committed`.
+2. **Stage**: write the files in `.local/staging/<operation_id>/`, compute size and SHA-256, `fsync`. Then, in one transaction, all rows of the version (`assets` for a new asset, `versions` with state `pending`, `files`, the kind's tables). State `staged`.
+3. **Place:** rename `staging/<operation_id>/` to `assets/<uuid>/v<N>/`; it must not exist.
+4. **Publish** (short transaction): the version becomes `live`, `assets.current_number` and `updated` follow, state `committed`.
 
-**At start**, only the operations not `committed` are read (index on `state`): `reserved` or `staged` → the staging folder goes to the trash; `renamed` → if the files have the recorded sizes and SHA-256, do step 4, else move the folder to the trash and mark `quarantined`. No folder is ever read to *create* an asset. Trash and restore use the same four steps. A full scan exists only as a repair command (`python -m earth_explorer.store.repair`), never at start.
+The rows are recorded before the rename (step 2), not after it: after a crash, the columns and areas of a version exist only in the rows, so without them a renamed folder can't become a version.
+
+**At start**, only the operations not finished are read (index on `state`): `reserved` → the staging folder goes to the trash, state `abandoned`; `staged` → if the files in the target, or else in the staging folder, have the recorded sizes and SHA-256, place and publish them; else move them to the trash and mark the version and the operation `quarantined`. No folder is ever read to *create* an asset. Trash and restore are operations too: their only change of files is one rename, so at start it either happened (commit the rows) or not (`abandoned`). Restore is a command for now (`python -m earth_explorer.store trash`, `… restore <id>`, with the app closed); a view in the app comes later.
 
 ### 4.4 Reading
 
@@ -246,7 +259,7 @@ docs/
 | **0. Prepare** (done 25 Dec) | `.gitignore`: `/.local/`, `/.local-*/`, `/_legacy/`; a test that these paths and WAL files are ignored. A list of the test names. | `git check-ignore` on synthetic paths |
 | **1. Move the code** (done 25 Dec, `db21958`) | §2. Data unchanged. | Same test names; all tests pass; app smoke test |
 | **2. Paths and `.local/`** (done 25 Dec) | `paths.py`, `EARTH_EXPLORER_HOME`, `app.lock`, private modes, `move-legacy-data.sh`; settings to `.local/config/`; data still in files as now, but in `.local/` | Tests on a temporary home; a second backend refused |
-| **3. Catalogue** | §4: migrations, write connection, `storage_operations`, `AssetStore` on SQL, no `asset.json`, `places` to `cache.sqlite`, fixtures of all 8 origins | Crash tests on both sides of rename and commit; two saves of the same search at the same time; all tool tests |
+| **3. Catalogue** (done 25 Dec) | §4: migrations, write connection, `storage_operations`, `AssetStore` on SQL, no `asset.json`, `places` to `cache.sqlite`, fixtures of all 8 origins | Crash tests on both sides of rename and commit; two saves of the same search at the same time; all tool tests |
 | **4. Sessions** | §5 | Replay and crash tests; an old-format session file in a test |
 | **5. Pages** | §4.4 in API, IPC, panels and `list_assets` | Link to item 51 opens; 1,000 and 20,000 fake assets: backend page < 100 ms (measured on this Mac) |
 | **6. Docs** | §6 | Doc tests pass |

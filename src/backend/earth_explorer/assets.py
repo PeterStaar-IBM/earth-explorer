@@ -1,17 +1,29 @@
-"""Datasets that are stored once, and that any session can use.
+"""Datasets and documents that are stored once, and that any session can use.
 
-Each asset has a folder with an asset.json, and a folder for each version. A version never changes.
+The catalogue (store/database.py) has what is known of each asset and version. The files of a version are in
+assets/<uuid>/v<N>/ and never change: a change is a new version. A version is written in steps that a crash can
+stop at any point, without a half version that the app shows and without losing files (docs/database.md):
+
+1. reserve: the number of the version, in storage_operations;
+2. stage: the files in staging/<operation>/, and then all rows, with the version still pending;
+3. place: the staging folder is renamed to assets/<uuid>/v<N>/;
+4. publish: the version becomes live.
+
+At start, an operation that did not finish is finished, or its files go to the trash. Trash and restore are
+operations too. The app never deletes files.
 """
 
 import gzip
+import hashlib
 import json
 import os
 import re
-import shutil
-import tempfile
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+import sqlite3
+from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from functools import cache
+from importlib import metadata
 from itertools import count
 from pathlib import Path
 from threading import RLock
@@ -20,21 +32,31 @@ from uuid import uuid4
 
 import duckdb
 
-from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
 from earth_explorer import paths
+from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
 from earth_explorer.settings import AppError
+from earth_explorer.store.database import Catalogue, now
 from earth_explorer.tables import describe_table, read_items, read_rows
 
 MAX_PAGE_ROWS = 500
 STRUCTURED = "structured"
 UNSTRUCTURED = "unstructured"
+# The API says structured and unstructured, the catalogue says table and document.
+KINDS = {STRUCTURED: "table", UNSTRUCTURED: "document"}
+API_KINDS = {value: key for key, value in KINDS.items()}
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # The start of the UUID is enough, and is easier to repeat for a model.
 REFERENCE = re.compile(r"([0-9a-f]{8})_v([1-9]\d{0,5})")
+FILE_ROLES = {"data.parquet": "data", "areas.json.gz": "areas", "document.dclx": "document"}
+# The recipes that are made from other tables, and so have a list of inputs.
+WITH_INPUTS = ("derived", "copy", "extracted")
+# What a search can tell the model next to its rows, each in its own place in the catalogue.
+EXTRA_FACTS = {"kind_used", "other_kinds", "years"}
+LIVE = "state = 'live' AND current_number IS NOT NULL"
 
 
 def timestamp() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return now()
 
 
 def age_of(created: str) -> timedelta:
@@ -64,50 +86,614 @@ def reference(asset: dict[str, Any], version: dict[str, Any]) -> str:
     return f"{asset['id'][:8]}_v{version['number']}"
 
 
+def search_key(request: dict[str, Any]) -> str:
+    """The same search gives the same key, whatever the order of its fields. It finds the saved results."""
+    canonical = json.dumps(request, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return f"search:{hashlib.sha256(canonical.encode()).hexdigest()}"
+
+
+def provider_of(request: dict[str, Any]) -> str:
+    if request.get("source") == "Wikidata SPARQL":
+        return "sparql"
+    if "kind" in request:
+        return "wikidata_kind"
+    if "tags" in request:
+        return "overpass"
+    raise ValueError(f"A search that the catalogue doesn't know: {sorted(request)}")
+
+
+def bounds(area: dict[str, Any]) -> tuple[float | None, ...]:
+    """South, west, north and east, from Nominatim's bounding box: south, north, west, east."""
+    try:
+        south, north, west, east = (float(value) for value in area.get("bbox") or ())
+    except (TypeError, ValueError):
+        return None, None, None, None
+    return south, west, north, east
+
+
+@cache
+def package_version(name: str) -> str | None:
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def insert(db: sqlite3.Connection, table: str, row: dict[str, Any]) -> None:
+    names = ", ".join(row)
+    db.execute(f"INSERT INTO {table} ({names}) VALUES ({', '.join('?' for _ in row)})", tuple(row.values()))
+
+
+def sync(path: Path) -> None:
+    """Makes sure that a folder or file is on the disk, so that a crash can't undo it."""
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def fingerprint(folder: Path) -> list[dict[str, Any]]:
+    """The name, role, size and SHA-256 of each file of a version, once it is on the disk. Files become private."""
+    files = []
+    for path in sorted(folder.iterdir()):
+        if path.name not in FILE_ROLES:
+            raise AppError(f"A version can't have a file called {path.name}.")
+        digest = hashlib.sha256()
+        with path.open("rb") as file:
+            while chunk := file.read(1 << 20):
+                digest.update(chunk)
+            os.fsync(file.fileno())
+        path.chmod(0o600)
+        files.append({
+            "name": path.name, "role": FILE_ROLES[path.name], "bytes": path.stat().st_size, "sha256": digest.hexdigest(),
+        })
+    sync(folder)
+    return files
+
+
+def matches(folder: Path, files: list[dict[str, Any]]) -> bool:
+    """Whether a folder has exactly the recorded files, with their sizes and SHA-256."""
+    if not folder.is_dir() or sorted(path.name for path in folder.iterdir()) != sorted(file["name"] for file in files):
+        return False
+    for file in files:
+        path = folder / file["name"]
+        if path.stat().st_size != file["bytes"] or hashlib.sha256(path.read_bytes()).hexdigest() != file["sha256"]:
+            return False
+    return True
+
+
+# Writing the facts of a version
+
+def write_table_facts(
+    db: sqlite3.Connection, key: dict[str, Any], measured: dict[str, Any], details: dict[str, Any],
+    search: dict[str, Any] | None, areas: list[dict[str, Any]],
+) -> None:
+    extra = details.get("extra") or {}
+    if set(extra) - EXTRA_FACTS:
+        raise ValueError(f"The catalogue has no place for {sorted(set(extra) - EXTRA_FACTS)}.")
+    insert(db, "table_versions", {
+        **key, "rows": measured["rows"], "what": details["what"], "source": details.get("source"),
+        "found": details.get("found"), "years_note": extra.get("years"),
+    })
+    for ordinal, column in enumerate(measured["columns"]):
+        insert(db, "table_columns", {
+            **key, "ordinal": ordinal, "name": column["name"], "type": column["type"], "role": column.get("role"),
+            "kind": column["kind"], "filled": column["filled"],
+        })
+        for position, label in enumerate(column.get("options") or []):
+            insert(db, "column_options", {**key, "column_ordinal": ordinal, "ordinal": position, "label": label})
+    if search:
+        request, circle = search["request"], details.get("circle") or {}
+        insert(db, "searches", {
+            **key, "provider": provider_of(request), "service_url": request.get("service"),
+            "lookup_digest": search["key"].removeprefix("search:"), "kind_text": request.get("kind"),
+            "query_text": search["query"], "around_lat": circle.get("lat"), "around_lon": circle.get("lon"),
+            "around_km": circle.get("radius_km"), "circle_label": circle.get("label"),
+        })
+        for ordinal, (tag, value) in enumerate(sorted((request.get("tags") or {}).items())):
+            insert(db, "search_tags", {**key, "ordinal": ordinal, "key": tag, "value": str(value)})
+        kinds = [(extra["kind_used"], 1)] if extra.get("kind_used") else []
+        for ordinal, (kind, used) in enumerate([*kinds, *((kind, 0) for kind in extra.get("other_kinds") or [])]):
+            insert(db, "search_kinds", {
+                **key, "ordinal": ordinal, "wikidata_id": kind["id"], "label": kind.get("label") or "",
+                "description": kind.get("description") or "", "used": used,
+            })
+        # Each area of a search has its count of results, in the same order.
+        by_area = details.get("by_area") or []
+        for ordinal in range(max(len(areas), len(by_area))):
+            area = areas[ordinal] if ordinal < len(areas) else {}
+            counted = by_area[ordinal] if ordinal < len(by_area) else {}
+            south, west, north, east = bounds(area)
+            insert(db, "areas", {
+                **key, "ordinal": ordinal,
+                "name": counted.get("name") or str(area.get("display_name", "")).partition(",")[0],
+                "osm_type": area.get("osm_type"), "osm_id": area.get("osm_id"), "wikidata_id": area.get("wikidata"),
+                "south": south, "west": west, "north": north, "east": east, "found": counted.get("found"),
+                "geojson_file": "areas.json.gz" if area else None, "geojson_index": ordinal if area else None,
+            })
+    recipe = details.get("recipe")
+    if recipe:
+        insert(db, "recipes", {
+            **key, "type": recipe["type"], "sql": recipe.get("sql"), "from_number": recipe.get("from_version"),
+            "table_number": recipe.get("table"),
+        })
+        for ordinal, item in enumerate(recipe.get("inputs") or []):
+            insert(db, "recipe_inputs", {
+                **key, "ordinal": ordinal, "input_asset_id": item["id"], "input_number": item["version"],
+                "input_title": item["title"],
+            })
+
+
+def write_document_facts(db: sqlite3.Connection, key: dict[str, Any], origin: dict[str, Any], details: dict[str, Any]) -> None:
+    insert(db, "document_versions", {
+        **key, "format": details.get("format", "html"), "pages": details.get("pages"), "texts": details["texts"],
+        "tables": details["tables"],
+    })
+    insert(db, "acquisitions", {
+        "acquisition_id": str(uuid4()), **key, "source_kind": "web" if origin["type"] == "web" else "file",
+        "locator": origin["url"], "final_url": details.get("url"), "original_sha256": details["original_sha256"],
+        "bytes": details["original_bytes"], "retrieved": now(),
+    })
+    insert(db, "conversions", {
+        # The app runs docling-slim; the command-line tools run docling.
+        **key, "converter": "docling", "docling": package_version("docling-slim") or package_version("docling"),
+        "docling_core": package_version("docling-core"), "endpoint": None, "status": "success",
+    })
+
+
+# Reading assets back, in the form that the API and the tools use
+
+def grouped(db: sqlite3.Connection, table: str, ids: str, order: str = "") -> dict[tuple[str, int], list[sqlite3.Row]]:
+    found = defaultdict(list)
+    query = f"SELECT * FROM {table} WHERE asset_id IN (SELECT value FROM json_each(?)) ORDER BY asset_id, number"
+    for row in db.execute(f"{query}{', ' + order if order else ''}", (ids,)):
+        found[row["asset_id"], row["number"]].append(row)
+    return found
+
+
+FACT_TABLES = (
+    ("table_versions", ""), ("table_columns", "ordinal"), ("column_options", "column_ordinal, ordinal"),
+    ("searches", ""), ("search_tags", "ordinal"), ("search_kinds", "ordinal"), ("areas", "ordinal"),
+    ("recipes", ""), ("recipe_inputs", "ordinal"), ("document_versions", ""), ("acquisitions", ""),
+)
+
+
+def wikidata_kind(row: sqlite3.Row) -> dict[str, str]:
+    return {"id": row["wikidata_id"], "label": row["label"], "description": row["description"]}
+
+
+def table_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
+    key = row["asset_id"], row["number"]
+    table = facts["table_versions"][key][0]
+    options = defaultdict(list)
+    for option in facts["column_options"][key]:
+        options[option["column_ordinal"]].append(option["label"])
+    columns = []
+    for column in facts["table_columns"][key]:
+        item = {name: column[name] for name in ("name", "type", "role", "filled", "kind")}
+        if column["ordinal"] in options:
+            item["options"] = options[column["ordinal"]]
+        columns.append(item)
+    version = {
+        "number": row["number"], "created": row["created"], "rows": table["rows"], "bytes": row["bytes"],
+        "columns": columns, "what": table["what"], "source": table["source"], "by_area": [], "extra": {},
+    }
+    if table["found"] is not None:
+        version["found"] = table["found"]
+    if table["years_note"]:
+        version["extra"]["years"] = table["years_note"]
+    if facts["searches"][key]:
+        search = facts["searches"][key][0]
+        version["by_area"] = [
+            {"name": area["name"], "found": area["found"]} for area in facts["areas"][key] if area["found"] is not None
+        ]
+        kinds = facts["search_kinds"][key]
+        if used := [kind for kind in kinds if kind["used"]]:
+            version["extra"]["kind_used"] = wikidata_kind(used[0])
+        if others := [wikidata_kind(kind) for kind in kinds if not kind["used"]]:
+            version["extra"]["other_kinds"] = others
+        version["circle"] = {
+            "lat": search["around_lat"], "lon": search["around_lon"], "radius_km": search["around_km"],
+            "label": search["circle_label"],
+        } if search["circle_label"] is not None else None
+    if facts["recipes"][key]:
+        made = facts["recipes"][key][0]
+        recipe = {"type": made["type"]}
+        if made["sql"] is not None:
+            recipe["sql"] = made["sql"]
+        if made["from_number"] is not None:
+            recipe["from_version"] = made["from_number"]
+        if made["table_number"] is not None:
+            recipe["table"] = made["table_number"]
+        if made["type"] in WITH_INPUTS or facts["recipe_inputs"][key]:
+            recipe["inputs"] = [
+                {"id": item["input_asset_id"], "version": item["input_number"], "title": item["input_title"]}
+                for item in facts["recipe_inputs"][key]
+            ]
+        version["recipe"] = recipe
+    return version
+
+
+def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
+    key = row["asset_id"], row["number"]
+    document, acquisition = facts["document_versions"][key][0], facts["acquisitions"][key][0]
+    version = {
+        "number": row["number"], "created": row["created"], "bytes": row["bytes"], "title": row["title"],
+        "texts": document["texts"], "tables": document["tables"], "url": acquisition["final_url"] or acquisition["locator"],
+    }
+    if document["pages"] is not None:
+        version["pages"] = document["pages"]
+    return version
+
+
+def origin_of(asset: sqlite3.Row, versions: list[sqlite3.Row], facts: dict[str, Any]) -> dict[str, Any]:
+    """Where the asset came from: what its first version that is still here says."""
+    origin = {"type": asset["origin_type"]}
+    first = (asset["asset_id"], versions[0]["number"])
+    if asset["origin_type"] == "search" and facts["searches"][first]:
+        origin.update(key=asset["origin_key"], query=facts["searches"][first][0]["query_text"])
+    elif asset["origin_type"] == "web" and facts["acquisitions"][first]:
+        acquisition = facts["acquisitions"][first][0]
+        origin.update(key=asset["origin_key"], url=acquisition["locator"])
+        if acquisition["final_url"] and acquisition["final_url"] != acquisition["locator"]:
+            origin["final_url"] = acquisition["final_url"]
+    return origin
+
+
+def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    """Assets as the API gives them, with their live versions. A few queries, whatever the number of assets."""
+    if not rows:
+        return []
+    ids = json.dumps([row["asset_id"] for row in rows])
+    versions = defaultdict(list)
+    for row in db.execute(
+        "SELECT * FROM versions WHERE state = 'live' AND asset_id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY asset_id, number", (ids,),
+    ):
+        versions[row["asset_id"]].append(row)
+    facts = {table: grouped(db, table, ids, order) for table, order in FACT_TABLES}
+    assets = []
+    for row in rows:
+        live = versions[row["asset_id"]]
+        if not live:
+            continue
+        build = table_version if row["kind"] == "table" else document_version
+        assets.append({
+            "id": row["asset_id"], "kind": API_KINDS[row["kind"]], "title": row["title"], "created": row["created"],
+            "origin": origin_of(row, live, facts), "license": row["license"], "last_version": row["last_number"],
+            "versions": [build(version, facts) for version in live],
+        })
+    return assets
+
+
+def refresh_asset(db: sqlite3.Connection, asset_id: str) -> None:
+    """The current version of an asset is its latest live one. An asset without one is in the trash."""
+    db.execute("""
+        UPDATE assets SET
+          current_number = (SELECT max(number) FROM versions WHERE asset_id = ?1 AND state = 'live'),
+          updated = coalesce(
+            (SELECT created FROM versions WHERE asset_id = ?1 AND state = 'live' ORDER BY number DESC LIMIT 1), updated),
+          state = CASE WHEN EXISTS (SELECT 1 FROM versions WHERE asset_id = ?1 AND state = 'live') THEN 'live' ELSE 'trash' END
+        WHERE asset_id = ?1""", (asset_id,))
+
+
+def set_state(db: sqlite3.Connection, operation: dict[str, Any], state: str) -> None:
+    db.execute(
+        "UPDATE storage_operations SET state = ?, updated = ? WHERE operation_id = ?",
+        (state, now(), operation["operation_id"]),
+    )
+
+
+def new_operation(
+    db: sqlite3.Connection, action: str, asset_id: str, number: int, source: str | None, target: str,
+) -> dict[str, Any]:
+    identifier = str(uuid4())
+    operation = {
+        "operation_id": identifier, "action": action, "asset_id": asset_id, "number": number,
+        "source_folder": source or f"staging/{identifier}", "target_folder": target, "state": "reserved",
+        "created": now(), "updated": now(),
+    }
+    insert(db, "storage_operations", operation)
+    return operation
+
+
+def new_asset_id(db: sqlite3.Connection) -> str:
+    """An id whose first 8 characters no other asset has, also in the trash or still being written."""
+    while True:
+        identifier = str(uuid4())
+        taken = db.execute(
+            "SELECT 1 FROM assets WHERE substr(asset_id, 1, 8) = ?1 "
+            "UNION ALL SELECT 1 FROM storage_operations WHERE substr(asset_id, 1, 8) = ?1", (identifier[:8],),
+        ).fetchone()
+        if not taken:
+            return identifier
+
+
+def commit_move(db: sqlite3.Connection, operation: dict[str, Any]) -> None:
+    """The rows of a move to or from the trash, once its folder has moved."""
+    asset_id, number = operation["asset_id"], operation["number"]
+    if operation["action"] == "trash":
+        whole = operation["source_folder"] == f"assets/{asset_id}"
+        insert(db, "trash_moves", {
+            "move_id": operation["operation_id"], "asset_id": asset_id, "number": number, "whole_asset": int(whole),
+            "moved": now(), "from_folder": operation["source_folder"], "to_folder": operation["target_folder"],
+            "restored": None,
+        })
+        folder, state = operation["target_folder"] + (f"/v{number}" if whole else ""), "trash"
+    else:
+        move = db.execute(
+            "SELECT * FROM trash_moves WHERE to_folder = ? AND restored IS NULL", (operation["source_folder"],),
+        ).fetchone()
+        db.execute("UPDATE trash_moves SET restored = ? WHERE move_id = ?", (now(), move["move_id"]))
+        folder, state = operation["target_folder"] + (f"/v{number}" if move["whole_asset"] else ""), "live"
+    db.execute("UPDATE versions SET state = ?, folder = ? WHERE asset_id = ? AND number = ?", (state, folder, asset_id, number))
+    refresh_asset(db, asset_id)
+    set_state(db, operation, "committed")
+
+
 class AssetStore:
-    def __init__(self, directory: Path | None = None) -> None:
-        self.directory = directory or paths.assets_dir()
+    def __init__(self) -> None:
+        self.home = paths.prepare()
+        self.directory = paths.assets_dir()
         self.staging = paths.staging_dir()
         self.trash = paths.trash_dir()
         self.lock = RLock()
-
-    @contextmanager
-    def new_folder(self) -> Iterator[Path]:
-        """A folder that gets its final name when it is complete, so that nobody reads half of it."""
-        for directory in (self.directory, self.staging):
-            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        folder = Path(tempfile.mkdtemp(prefix="new-", dir=self.staging))
+        self.catalogue = Catalogue(paths.catalogue_file())
         try:
-            yield folder
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
+            self.recover()
+        except BaseException:
+            self.catalogue.close()
+            raise
+
+    def close(self) -> None:
+        self.catalogue.close()
+
+    # Reading
+
+    def select(self, where: str, values: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        with self.catalogue.reading() as db:
+            rows = db.execute(f"SELECT * FROM assets WHERE {LIVE} AND {where}", values).fetchall()
+            return assemble(db, rows)
 
     def read(self, identifier: str) -> dict[str, Any] | None:
-        try:
-            asset = json.loads((self.directory / identifier / "asset.json").read_text(encoding="utf-8"))
-            return asset if asset["id"] == identifier and asset["versions"] else None
-        except (OSError, ValueError, KeyError, TypeError):
-            return None
+        return next(iter(self.select("asset_id = ?", (identifier,))), None)
 
-    def save(self, asset: dict[str, Any], folder: Path) -> None:
-        temporary = folder / ".asset.json"
-        temporary.write_text(json.dumps(asset, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(temporary, folder / "asset.json")
-
-    def all(self) -> list[dict[str, Any]]:
-        """All assets, with the one that changed last first."""
-        try:
-            names = [path.name for path in self.directory.iterdir() if UUID.fullmatch(path.name)]
-        except FileNotFoundError:
-            return []
-        found = [asset for name in names if (asset := self.read(name))]
-        return sorted(found, key=lambda asset: asset["versions"][-1]["created"], reverse=True)
+    def all(self, kind: str | None = None) -> list[dict[str, Any]]:
+        """All assets, or those of one kind, with the one that changed last first."""
+        condition, values = ("kind = ?", (KINDS[kind],)) if kind else ("1", ())
+        return self.select(f"{condition} ORDER BY updated DESC, asset_id DESC", values)
 
     def find(self, key: str, kind: str = STRUCTURED) -> dict[str, Any] | None:
         """The asset with the results of a search, or the document of a web page."""
-        return next((
-            asset for asset in self.all() if asset["origin"].get("key") == key and asset.get("kind", STRUCTURED) == kind
-        ), None)
+        return next(iter(self.select("kind = ? AND origin_key = ?", (KINDS[kind], key))), None)
+
+    def resolve(self, wanted: str, kind: str = STRUCTURED) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """The asset and version that a reference such as 3f0c1a2b_v1 means: a table, or else a document."""
+        match = REFERENCE.fullmatch(wanted) if isinstance(wanted, str) else None
+        if not match:
+            return None
+        for asset in self.select("substr(asset_id, 1, 8) = ? AND kind = ?", (match[1], KINDS[kind])):
+            for version in asset["versions"]:
+                if version["number"] == int(match[2]):
+                    return asset, version
+        return None
+
+    # Writing a version
+
+    def save(
+        self, existing: dict[str, Any] | None, kind: str, title: str | None, origin: dict[str, Any], license_text: str,
+        stage: Callable[[Path], dict[str, Any]], facts: Callable[[sqlite3.Connection, dict[str, Any], dict[str, Any]], None],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Writes a new version, of the existing asset or of a new one. stage writes the files in a folder."""
+        operation = self.reserve(existing["id"] if existing else None)
+        asset_id, number = operation["asset_id"], operation["number"]
+        key = {"asset_id": asset_id, "number": number}
+        folder = self.home / operation["source_folder"]
+        try:
+            folder.mkdir(mode=0o700)
+            measured = stage(folder)
+            files = fingerprint(folder)
+            created = now()
+
+            def record(db: sqlite3.Connection) -> None:
+                if not existing:
+                    insert(db, "assets", {
+                        "asset_id": asset_id, "kind": kind, "title": title or measured["title"], "created": created,
+                        "updated": created, "license": license_text, "origin_type": origin["type"],
+                        "origin_key": origin.get("key"), "last_number": number, "current_number": None, "state": "live",
+                    })
+                insert(db, "versions", {
+                    **key, "created": created, "title": measured.get("title") if kind == "document" else None,
+                    "folder": operation["target_folder"], "bytes": sum(file["bytes"] for file in files), "state": "pending",
+                })
+                for file in files:
+                    insert(db, "files", {**key, **file})
+                facts(db, key, measured)
+                set_state(db, operation, "staged")
+
+            self.catalogue.write(record)
+        except Exception:
+            self.abandon(operation)
+            raise
+        try:
+            self.place(operation)
+        except OSError as error:
+            self.quarantine(operation)
+            raise AppError("The new version could not be saved.") from error
+        self.publish(operation)
+        asset = self.read(asset_id)
+        return asset, next(version for version in asset["versions"] if version["number"] == number)
+
+    def reserve(self, asset_id: str | None) -> dict[str, Any]:
+        def change(db: sqlite3.Connection) -> dict[str, Any]:
+            if asset_id:
+                number = db.execute(
+                    "UPDATE assets SET last_number = last_number + 1 WHERE asset_id = ? RETURNING last_number", (asset_id,),
+                ).fetchone()[0]
+                identifier = asset_id
+            else:
+                identifier, number = new_asset_id(db), 1
+            return new_operation(db, "publish", identifier, number, None, f"assets/{identifier}/v{number}")
+
+        return self.catalogue.write(change)
+
+    def place(self, operation: dict[str, Any]) -> None:
+        source, target = self.home / operation["source_folder"], self.home / operation["target_folder"]
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if target.exists():
+            # Not from this catalogue, such as a copy by hand. Kept, in the trash.
+            target.rename(self.trash_folder(f"{operation['asset_id']}_{target.name}"))
+        source.rename(target)
+        sync(target.parent)
+
+    def publish(self, operation: dict[str, Any]) -> None:
+        def change(db: sqlite3.Connection) -> None:
+            key = (operation["asset_id"], operation["number"])
+            db.execute("UPDATE versions SET state = 'live' WHERE asset_id = ? AND number = ?", key)
+            # A document has the title of its latest version.
+            db.execute(
+                "UPDATE assets SET title = coalesce((SELECT title FROM versions WHERE asset_id = ?1 AND number = ?2), title) "
+                "WHERE asset_id = ?1", key,
+            )
+            refresh_asset(db, operation["asset_id"])
+            set_state(db, operation, "committed")
+
+        self.catalogue.write(change)
+
+    def abandon(self, operation: dict[str, Any]) -> None:
+        """Stops an operation before anything is in the catalogue. Its staged files, if any, go to the trash."""
+        folder = self.home / operation["source_folder"]
+        if operation["action"] == "publish" and folder.is_dir():
+            if any(folder.iterdir()):
+                folder.rename(self.trash_folder(f"unfinished_{operation['asset_id']}_v{operation['number']}"))
+            else:
+                folder.rmdir()
+        self.catalogue.write(lambda db: set_state(db, operation, "abandoned"))
+
+    def quarantine(self, operation: dict[str, Any]) -> None:
+        """A version whose files are missing or changed: what there is goes to the trash, and it is not shown."""
+        moved = None
+        for name in ("target_folder", "source_folder"):
+            folder = self.home / operation[name]
+            if folder.is_dir():
+                moved = self.trash_folder(f"damaged_{operation['asset_id']}_v{operation['number']}")
+                folder.rename(moved)
+                break
+
+        def change(db: sqlite3.Connection) -> None:
+            db.execute(
+                "UPDATE versions SET state = 'quarantined', folder = ? WHERE asset_id = ? AND number = ?",
+                (str(moved.relative_to(self.home)) if moved else operation["target_folder"], operation["asset_id"],
+                 operation["number"]),
+            )
+            refresh_asset(db, operation["asset_id"])
+            set_state(db, operation, "quarantined")
+
+        self.catalogue.write(change)
+
+    def recover(self) -> None:
+        """Finishes the operations that a crash stopped, or puts their files in the trash. Reads no other folder."""
+        with self.catalogue.reading() as db:
+            operations = [dict(row) for row in db.execute(
+                "SELECT * FROM storage_operations WHERE state IN ('reserved', 'staged') ORDER BY created")]
+        for operation in operations:
+            with self.lock:
+                self.recover_operation(operation)
+
+    def recover_operation(self, operation: dict[str, Any]) -> None:
+        source, target = self.home / operation["source_folder"], self.home / operation["target_folder"]
+        if operation["action"] != "publish":
+            # The rename is the only change of files: it happened, or it didn't.
+            if target.exists() and not source.exists():
+                self.catalogue.write(lambda db: commit_move(db, operation))
+            else:
+                self.catalogue.write(lambda db: set_state(db, operation, "abandoned"))
+            return
+        if operation["state"] == "reserved":
+            self.abandon(operation)
+            return
+        with self.catalogue.reading() as db:
+            files = [dict(row) for row in db.execute(
+                "SELECT name, bytes, sha256 FROM files WHERE asset_id = ? AND number = ?",
+                (operation["asset_id"], operation["number"]))]
+        if not source.exists() and matches(target, files):
+            self.publish(operation)
+        elif not target.exists() and matches(source, files):
+            self.place(operation)
+            self.publish(operation)
+        else:
+            self.quarantine(operation)
+
+    # The trash
+
+    def trash_folder(self, name: str) -> Path:
+        """A new folder in the trash. Nothing in the trash is ever deleted by the app."""
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        for number in count(1):
+            folder = self.trash / f"{stamp}{f'_{number}' if number > 1 else ''}" / name
+            if not folder.parent.exists():
+                folder.parent.mkdir(parents=True, mode=0o700)
+                return folder
+        raise AssertionError
+
+    def move(self, action: str, asset_id: str, number: int, source: str, target: str) -> None:
+        operation = self.catalogue.write(lambda db: new_operation(db, action, asset_id, number, source, target))
+        try:
+            (self.home / target).parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            (self.home / source).rename(self.home / target)
+            sync((self.home / target).parent)
+        except OSError:
+            self.catalogue.write(lambda db: set_state(db, operation, "abandoned"))
+            raise
+        self.catalogue.write(lambda db: commit_move(db, operation))
+
+    def move_to_trash(self, identifier: Any, number: Any) -> None:
+        """Moves one version to the trash, or the whole asset folder with its last version."""
+        with self.lock:
+            asset = self.read(identifier) if isinstance(identifier, str) and UUID.fullmatch(identifier) else None
+            numbers = [version["number"] for version in asset["versions"]] if asset else []
+            if type(number) is not int or number not in numbers:
+                raise AppError("This dataset no longer exists.")
+            folder = self.trash_folder(identifier)
+            whole = len(numbers) == 1
+            source = f"assets/{identifier}" if whole else f"assets/{identifier}/v{number}"
+            target = folder if whole else folder / f"v{number}"
+            try:
+                self.move("trash", identifier, number, source, str(target.relative_to(self.home)))
+            except OSError as error:
+                raise AppError("This dataset could not be moved to the trash.") from error
+
+    def in_trash(self) -> list[dict[str, Any]]:
+        """What was moved to the trash and not restored, latest first."""
+        with self.catalogue.reading() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT m.move_id, m.asset_id, m.number, m.whole_asset, m.moved, m.to_folder, a.kind, a.title
+                FROM trash_moves m JOIN assets a USING (asset_id)
+                WHERE m.restored IS NULL ORDER BY m.moved DESC""")]
+
+    def restore(self, move_id: str) -> dict[str, Any]:
+        """Puts a version back from the trash, where it was."""
+        with self.lock:
+            with self.catalogue.reading() as db:
+                move = db.execute("""
+                    SELECT m.*, a.kind, a.origin_key, a.state FROM trash_moves m JOIN assets a USING (asset_id)
+                    WHERE m.move_id = ? AND m.restored IS NULL""", (move_id,)).fetchone()
+                other = move and move["state"] == "trash" and move["origin_key"] and db.execute(
+                    f"SELECT title FROM assets WHERE {LIVE} AND kind = ? AND origin_key = ?",
+                    (move["kind"], move["origin_key"])).fetchone()
+            if not move:
+                raise AppError(f"The trash has nothing called {move_id}.")
+            if other:
+                raise AppError(f"“{other['title']}” has the same origin. Move it to the trash first.")
+            if (self.home / move["from_folder"]).exists():
+                raise AppError(f"{move['from_folder']} exists already.")
+            if not (self.home / move["to_folder"]).is_dir():
+                raise AppError(f"{move['to_folder']} is no longer in the trash.")
+            self.move("restore", move["asset_id"], move["number"], move["to_folder"], move["from_folder"])
+            return self.read(move["asset_id"])
+
+    # Tables
 
     def add(
         self, title: str, origin: dict[str, Any], license_text: str, write: Callable[[Path], Any], *,
@@ -118,52 +704,23 @@ class AssetStore:
 
         That is the asset to replace, or else the one with the results of the same search.
         The schema has the kinds of column that the Parquet file can't tell, such as a choice and its options.
+        A search has its request and query in origin.
         """
-        with self.lock, self.new_folder() as temporary:
+        with self.lock:
             asset = self.read(replaces) if replaces else self.find(origin["key"]) if "key" in origin else None
-            number = asset["last_version"] + 1 if asset else 1
-            created = timestamp()
-            folder = temporary / f"v{number}"
-            folder.mkdir()
-            write(folder / "data.parquet")
-            rows, columns = describe_table(folder / "data.parquet")
-            described(columns, schema or [])
-            (folder / "areas.json.gz").write_bytes(gzip.compress(json.dumps(areas).encode()))
-            version = {
-                "number": number, "created": created, "rows": rows,
-                "bytes": sum(path.stat().st_size for path in folder.iterdir()), "columns": columns, **details,
-            }
-            if asset:
-                target = self.directory / asset["id"] / folder.name
-                if target.exists():
-                    # Left behind when the app stopped before asset.json was saved.
-                    target.rename(self.trash_folder(f"{asset['id']}_{folder.name}"))
-                folder.rename(target)
-                asset.update(last_version=number, versions=[*asset["versions"], version])
-                self.save(asset, self.directory / asset["id"])
-                return asset, version
-            identifier = str(uuid4())
-            while any(self.directory.glob(f"{identifier[:8]}*")):
-                identifier = str(uuid4())
-            asset = {
-                "id": identifier, "kind": "structured", "title": title, "created": created,
-                "origin": origin, "license": license_text, "last_version": number, "versions": [version],
-            }
-            self.save(asset, temporary)
-            temporary.rename(self.directory / identifier)
-            return asset, version
 
-    def resolve(self, wanted: str, kind: str = STRUCTURED) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        """The asset and version that a reference such as 3f0c1a2b_v1 means: a table, or else a document."""
-        match = REFERENCE.fullmatch(wanted) if isinstance(wanted, str) else None
-        for folder in self.directory.glob(f"{match[1]}-*") if match else ():
-            asset = self.read(folder.name)
-            if asset and asset.get("kind", STRUCTURED) != kind:
-                continue
-            for version in asset["versions"] if asset else ():
-                if version["number"] == int(match[2]):
-                    return asset, version
-        return None
+            def stage(folder: Path) -> dict[str, Any]:
+                write(folder / "data.parquet")
+                rows, columns = describe_table(folder / "data.parquet")
+                described(columns, schema or [])
+                (folder / "areas.json.gz").write_bytes(gzip.compress(json.dumps(areas).encode()))
+                return {"rows": rows, "columns": columns}
+
+            search = origin if origin["type"] == "search" else None
+            return self.save(
+                asset, "table", title, origin, license_text, stage,
+                lambda db, key, measured: write_table_facts(db, key, measured, details, search, areas),
+            )
 
     def table_path(self, asset: dict[str, Any], version: dict[str, Any]) -> Path:
         return self.directory / asset["id"] / f"v{version['number']}" / "data.parquet"
@@ -193,40 +750,6 @@ class AssetStore:
         except (OSError, duckdb.Error) as error:
             raise AppError(f"The dataset “{asset['title']}” could not be read.") from error
         return {"columns": version["columns"], "rows": rows, "total": version["rows"]}
-
-    def trash_folder(self, name: str) -> Path:
-        """A new folder in the trash. Nothing in the trash is ever deleted by the app."""
-        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-        for number in count(1):
-            folder = self.trash / f"{stamp}{f'_{number}' if number > 1 else ''}" / name
-            if not folder.parent.exists():
-                folder.parent.mkdir(parents=True, mode=0o700)
-                return folder
-        raise AssertionError
-
-    def move_to_trash(self, identifier: Any, number: Any) -> None:
-        """Moves one version to the trash, or the whole asset with its last version.
-
-        Either way, the trash gets a complete asset folder, which can be moved back.
-        """
-        with self.lock:
-            asset = self.read(identifier) if isinstance(identifier, str) and UUID.fullmatch(identifier) else None
-            left = [version for version in asset["versions"] if version["number"] != number] if asset else []
-            if not asset or len(left) == len(asset["versions"]):
-                raise AppError("This dataset no longer exists.")
-            folder = self.directory / identifier
-            try:
-                target = self.trash_folder(identifier)
-                if left:
-                    target.mkdir()
-                    moved = [version for version in asset["versions"] if version["number"] == number]
-                    self.save({**asset, "versions": moved}, target)
-                    self.save({**asset, "versions": left}, folder)
-                    (folder / f"v{number}").rename(target / f"v{number}")
-                else:
-                    folder.rename(target)
-            except OSError as error:
-                raise AppError("This dataset could not be moved to the trash.") from error
 
     # Tables that people make and change
 
@@ -297,40 +820,19 @@ class AssetStore:
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Saves a document, as a new version if the same source was saved before.
 
-        convert writes the DCLX file, and returns its title and what else the version remembers.
+        convert writes the DCLX file, and returns its title, its counts, the address after redirects, the format of
+        the original and the size and SHA-256 of the original.
         """
-        with self.lock, self.new_folder() as temporary:
+        with self.lock:
             asset = self.find(origin["key"], UNSTRUCTURED)
-            number = asset["last_version"] + 1 if asset else 1
-            folder = temporary / f"v{number}"
-            folder.mkdir()
-            details = convert(folder / "document.dclx")
-            version = {
-                "number": number, "created": timestamp(),
-                "bytes": sum(path.stat().st_size for path in folder.iterdir()), **details,
-            }
-            if asset:
-                target = self.directory / asset["id"] / folder.name
-                if target.exists():
-                    target.rename(self.trash_folder(f"{asset['id']}_{folder.name}"))
-                folder.rename(target)
-                asset.update(last_version=number, title=details["title"], versions=[*asset["versions"], version])
-                self.save(asset, self.directory / asset["id"])
-                return asset, version
-            identifier = str(uuid4())
-            while any(self.directory.glob(f"{identifier[:8]}*")):
-                identifier = str(uuid4())
-            asset = {
-                "id": identifier, "kind": UNSTRUCTURED, "title": details["title"], "created": version["created"],
-                "origin": origin, "license": license_text, "last_version": number, "versions": [version],
-            }
-            self.save(asset, temporary)
-            temporary.rename(self.directory / identifier)
-            return asset, version
+            return self.save(
+                asset, "document", None, origin, license_text, lambda folder: convert(folder / "document.dclx"),
+                lambda db, key, details: write_document_facts(db, key, origin, details),
+            )
 
     def overview(self, kind: str = STRUCTURED) -> dict[str, Any]:
         assets = [
             {**asset, "versions": [{**version, "reference": reference(asset, version)} for version in asset["versions"]]}
-            for asset in self.all() if asset.get("kind", STRUCTURED) == kind
+            for asset in self.all(kind)
         ]
         return {"directory": str(self.directory), "assets": assets}
