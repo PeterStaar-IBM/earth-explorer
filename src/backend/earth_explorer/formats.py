@@ -97,6 +97,33 @@ def detect(path: Path) -> Found:
     return Found(name)
 
 
+# Types that say nothing of the format: the name or the first bytes decide.
+GENERIC_TYPES = {"", "application/octet-stream", "binary/octet-stream", "application/download",
+                 "application/x-download", "application/force-download", "text/plain"}
+
+
+def download_suffix(content_type: str, name: str) -> tuple[str | None, str | None]:
+    """The extension to save a download with, so that detect() reads it as the site meant: from its content type,
+    else from its name. Returns (suffix, None), or (None, why) when the type and the name disagree."""
+    from docling.datamodel.base_models import FormatToExtensions, MimeTypeToFormat
+
+    named = suffix_of(Path(name))
+    by_name = set(extensions().get(named, ()))
+    by_type = [] if content_type in GENERIC_TYPES else [
+        found.value for found in MimeTypeToFormat.get(content_type, []) if found.value in GROUP_OF]
+    if not by_type:
+        return named or None, None
+    if by_name & set(by_type):
+        return named, None
+    if by_name:
+        return None, f"the site says {content_type}, but the name ends in .{named}"
+    # The first extension of the type's format, such as .html for text/html.
+    for docling_format, names in FormatToExtensions.items():
+        if docling_format.value == by_type[0]:
+            return names[0], None
+    return None, None
+
+
 def detect_without_extension(path: Path) -> Found:
     """Without an extension, only a format that the first bytes show for sure, such as %PDF-."""
     import filetype

@@ -25,9 +25,11 @@ const COMMANDS = [
       { name: "list", description: "Show the saved documents" },
       {
         name: "add",
-        argument: "<files or folders> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run] [--collection <name>]",
-        description: "Add files and folders: an overview first, then Start",
+        argument: "<files, folders or addresses> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run] [--collection <name>]",
+        description: "Add files, folders and addresses: an overview first, then Start",
       },
+      { name: "delete", argument: "<ids> [--version N]", description: "Move documents, or one version, to the trash" },
+      { name: "reconvert", argument: "<ids> [--version N] [--via app]", description: "Convert the originals again, into new versions" },
       { name: "jobs", description: "Show the jobs that add documents" },
     ],
   },
@@ -253,6 +255,38 @@ function libraryRequest(text) {
   return request;
 }
 
+// The request of /library delete and /library reconvert: ids such as 08ea0d35 or 08ea0d35_v2, --version N, and
+// for reconvert --via app|service.
+function documentRequest(text, withVia = false) {
+  const request = { ids: [] };
+  const words = splitWords(text);
+  for (let index = 0; index < words.length; index += 1) {
+    const [name, inline] = words[index].split(/=(.*)/s);
+    if (name === "--version" || (withVia && name === "--via")) {
+      const value = inline ?? words[(index += 1)];
+      if (name === "--version") {
+        if (!/^\d{1,6}$/.test(value ?? "")) {
+          throw new Error("--version needs the number of a version, such as --version 2.");
+        }
+        request.version = Number(value);
+      } else {
+        if (!["app", "service"].includes(value)) {
+          throw new Error("--via is app or service.");
+        }
+        request.via = value;
+      }
+    } else if (name.startsWith("--")) {
+      throw new Error(`Unknown option ${name}. Use --version${withVia ? " or --via" : ""}.`);
+    } else {
+      request.ids.push(words[index]);
+    }
+  }
+  if (!request.ids.length) {
+    throw new Error("Give the id of a document, such as 08ea0d35. A card in the Library shows it.");
+  }
+  return request;
+}
+
 // The words of a /collections subcommand: the name first, then the rest. A name of more than one word is quoted:
 // /collections add "Tarim Basin" 08ea0d35. Returns { name, rest, topics } for describe, and { name, words } else.
 function collectionRequest(subcommand, text) {
@@ -293,5 +327,7 @@ function collectionRequest(subcommand, text) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { COMMANDS, parseInput, suggestCommands, helpText, splitWords, libraryRequest, collectionRequest };
+  module.exports = {
+    COMMANDS, parseInput, suggestCommands, helpText, splitWords, libraryRequest, collectionRequest, documentRequest,
+  };
 }

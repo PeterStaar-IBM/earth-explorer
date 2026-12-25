@@ -1,0 +1,231 @@
+"""Addresses in /library add, /library delete and /library reconvert (library_add.py, assets.py)."""
+
+import http.server
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import samples
+from earth_explorer.assets import AssetStore
+from earth_explorer.collection_store import CollectionStore
+from earth_explorer.editing import checked_columns
+from earth_explorer.jobs import Jobs
+from earth_explorer.library_add import LibraryAdd, LibraryReconvert
+from earth_explorer.settings import AppError
+from earth_explorer.workers import Worker
+
+# What the test site serves: a path, its content type, and the sample or the bytes.
+SITE = {
+    "/basins.html": ("text/html; charset=utf-8", b"<html><head><title>Basins</title></head><body><nav>Menu</nav>"
+                                                 b"<main><h1>Tarim Basin</h1><p>An endorheic basin.</p></main></body></html>"),
+    "/files/get?id=7": ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
+    "/notes": ("text/markdown", "md"),
+    "/report.pdf": ("text/html", b"<html><body>Not a PDF</body></html>"),
+    "/moved": ("redirect", b"/basins.html"),
+}
+
+
+class Site(http.server.BaseHTTPRequestHandler):
+    files: dict[str, tuple[str, bytes]] = {}
+
+    def do_GET(self):  # noqa: N802 (the name that http.server calls)
+        found = self.files.get(self.path)
+        if not found:
+            self.send_error(404)
+            return
+        kind, body = found
+        if kind == "redirect":
+            self.send_response(302)
+            self.send_header("Location", body.decode())
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+class LibraryMoreTest(unittest.TestCase):
+    worker: Worker
+
+    @classmethod
+    def setUpClass(cls):
+        cls.worker = Worker()
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.site = f"http://127.0.0.1:{cls.server.server_port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.worker.close()
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.user = self.root / "user"
+        self.papers = self.user / "papers"
+        self.papers.mkdir(parents=True)
+        environment = mock.patch.dict(os.environ, {
+            "EARTH_EXPLORER_HOME": str(self.root / "home"), "HOME": str(self.user),
+            "EARTH_EXPLORER_TEST_LOCAL_PAGES": "1",
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+        made = self.root / "made"
+        made.mkdir()
+        files = {}
+        for path, (kind, content) in SITE.items():
+            files[path] = (kind, content if isinstance(content, bytes) else samples.make(made, content).read_bytes())
+        site = mock.patch.dict(Site.files, files, clear=True)
+        site.start()
+        self.addCleanup(site.stop)
+        self.assets = AssetStore()
+        self.addCleanup(self.assets.close)
+        self.collections = CollectionStore(self.assets)
+        self.adding = LibraryAdd(self.assets, self.worker, self.collections)
+        self.reconverting = LibraryReconvert(self.adding)
+        self.jobs = Jobs(self.assets.catalogue, [self.adding.kind, self.reconverting.kind])
+        self.jobs.start_runner()
+        self.addCleanup(self.jobs.close)
+
+    def add(self, *given, **options):
+        job_no = self.adding.create(self.jobs, {"sources": list(given), **options}, "session-1")
+        self.jobs.wait(job_no)
+        return job_no
+
+    def run_job(self, job_no):
+        job = self.jobs.read(job_no)
+        self.jobs.start(job_no, job["revision"])
+        self.jobs.wait(job_no, seconds=120)
+        return self.jobs.read(job_no)
+
+    def items(self, job_no, describe=None):
+        return {item["label"]: item for item in self.jobs.items_page(
+            job_no, limit=100, describe=describe or self.adding.describe_items)["items"]}
+
+    def downloads(self):
+        return sorted(path.name for path in (self.root / "home" / "staging").glob("download_*"))
+
+    def test_addresses(self):
+        page, word, notes, wrong = (f"{self.site}{path}" for path in ("/basins.html", "/files/get?id=7", "/notes", "/report.pdf"))
+        job_no = self.add(page, word, notes, wrong, f"{self.site}/gone", f"{self.site}/moved")
+        items = self.items(job_no)
+        self.assertEqual({label: item["state"] for label, item in items.items()}, {
+            page: "planned", word: "planned", notes: "planned", wrong: "skipped", f"{self.site}/gone": "skipped",
+            f"{self.site}/moved": "planned"})
+        self.assertIn("the site says text/html, but the name ends in .pdf", items[wrong]["reason"])
+        self.assertIn("error 404", items[f"{self.site}/gone"]["reason"])
+        self.assertEqual([items[label]["detail"].split(" · ")[0] for label in (page, word, notes)], ["HTML", "DOCX", "Markdown"])
+        # The redirect gives the same page: it is linked to it.
+        self.assertIn("already in the library from another place", " ".join(self.jobs.read(job_no)["overview"]["lines"]))
+        self.assertEqual(len(self.downloads()), 6)
+        job = self.run_job(job_no)
+        self.assertEqual(job["state"], "done")
+        self.assertEqual(job["overview"]["outcomes"], {"new": 3, "link": 1})
+        documents = {asset["origin"]["url"]: asset for asset in self.assets.all("unstructured")}
+        self.assertEqual(set(documents), {page, word, notes})
+        # The page is read as read_webpage reads it: only its content, with its title, and the same key.
+        self.assertEqual(documents[page]["title"], "Basins")
+        self.assertEqual(self.assets.find(f"web:{page}", "unstructured")["id"], documents[page]["id"])
+        self.assertEqual(documents[word]["versions"][0]["format"], "docx")
+        # The same addresses again: unchanged. A changed page is a new version of the same document.
+        self.assertEqual(self.jobs.read(self.add(page, word))["message"], "Nothing to do.")
+        Site.files["/basins.html"] = ("text/html", Site.files["/basins.html"][1].replace(b"endorheic", b"closed"))
+        job = self.run_job(self.add(page))
+        self.assertEqual(job["overview"]["outcomes"], {"version": 1})
+        self.assertEqual(len(self.assets.read(documents[page]["id"])["versions"]), 2)
+        # The downloads of finished jobs go to the trash when something is added next.
+        self.adding.tidy(self.jobs)
+        self.assertEqual(self.downloads(), [])
+        with mock.patch("earth_explorer.services.is_enabled", return_value=False), \
+                self.assertRaisesRegex(AppError, "Web pages"):
+            self.add(page)
+
+    def library_file(self, name):
+        samples.make(self.papers, name)
+        job = self.run_job(self.add(f"~/papers/{samples.MAKERS[name][0]}"))
+        self.assertEqual(job["state"], "done")
+        return next(asset for asset in self.assets.all("unstructured")
+                    if asset["origin"].get("path", "").endswith(samples.MAKERS[name][0]))
+
+    def test_delete(self):
+        notes = self.library_file("md")
+        (self.papers / "notes.md").write_text("# Notes\n\nChanged.\n")
+        self.run_job(self.add("~/papers/notes.md"))
+        self.collections.create("Tarim")
+        self.collections.add("Tarim", [notes["id"]])
+        found = self.assets.named_documents([notes["id"][:8]])
+        self.assertEqual([(asset["id"], numbers) for asset, numbers in found], [(notes["id"], [1, 2])])
+        self.assertEqual(self.assets.named_documents([f"{notes['id'][:8]}_v1"])[0][1], [1])
+        self.assertEqual(self.assets.delete_documents([notes["id"][:8]], 2), 1)
+        self.assertEqual([version["number"] for version in self.assets.read(notes["id"])["versions"]], [1])
+        self.assertEqual(self.assets.delete_documents([notes["id"]]), 1)
+        self.assertIsNone(self.assets.read(notes["id"]))
+        # The collection keeps it, shown as in the trash; the file on the disk is still there.
+        self.assertEqual(self.collections.read("Tarim")["in_trash"], 1)
+        self.assertTrue((self.papers / "notes.md").exists())
+        table, _ = self.assets.add_table("Basins", checked_columns([{"name": "basin", "kind": "text"}]), [["Tarim"]],
+                                         {"type": "app"}, "")
+        description = self.collections.read("Tarim")["description_document"]
+        for wrong, message in ((table["id"][:8], "is a table"), (description, "description of a collection"),
+                               ("12345678", "no document"), (notes["id"][:8], "no document")):
+            with self.assertRaisesRegex(AppError, message):
+                self.assets.named_documents([wrong])
+
+    def test_a_document_that_a_job_writes_to_is_not_deleted(self):
+        notes = self.library_file("md")
+        job_no = self.reconverting.create(self.jobs, {"ids": [notes["id"][:8]]})
+        self.jobs.wait(job_no)
+        with self.assertRaisesRegex(AppError, f"Job #{job_no} writes to"):
+            self.assets.delete_documents([notes["id"][:8]])
+        self.jobs.cancel(job_no)
+        self.assertEqual(self.assets.delete_documents([notes["id"][:8]]), 1)
+
+    def test_reconvert(self):
+        notes = self.library_file("md")
+        before = self.assets.read(notes["id"])
+        job_no = self.reconverting.create(self.jobs, {"ids": [f"{notes['id'][:8]}_v1"]})
+        self.jobs.wait(job_no)
+        # The overview is read also during the scan, when the items have no route yet.
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(self.reconverting.overview(db, job_no)["lines"][0],
+                             "1 document to convert again, each into a new version:")
+            db.execute("SAVEPOINT scanning")
+            db.execute("UPDATE library_reconvert_items SET route = NULL WHERE job_no = ?", (job_no,))
+            self.assertEqual(self.reconverting.overview(db, job_no)["lines"], [])
+            db.execute("ROLLBACK TO scanning")
+        job = self.jobs.read(job_no)
+        self.assertEqual(job["overview"]["lines"], ["1 document to convert again, each into a new version:",
+                                                   "· 1 document in the app"])
+        job = self.run_job(job_no)
+        self.assertEqual((job["state"], job["overview"]["outcomes"]), ("done", {"version": 1}))
+        after = self.assets.read(notes["id"])
+        self.assertEqual([version["number"] for version in after["versions"]], [1, 2])
+        self.assertEqual(after["origin"], before["origin"])
+        item = next(iter(self.items(job_no, self.reconverting.describe_items).values()))
+        self.assertEqual((item["asset"], item["detail"]), (f"{notes['id'][:8]}_v2", "Markdown · version 1 · in the app"))
+        # A document that was added as a DCLX has nothing to convert again.
+        kept = self.root / "kept"
+        kept.mkdir()
+        dclx = next(self.assets.directory.glob(f"{notes['id']}/v1/*.dclx"))
+        (self.papers / "kept.dclx").write_bytes(dclx.read_bytes())
+        job = self.run_job(self.add("~/papers/kept.dclx", again=True))
+        self.assertEqual(job["state"], "done")
+        imported = next(asset for asset in self.assets.all("unstructured") if asset["origin"].get("path", "").endswith("kept.dclx"))
+        job_no = self.reconverting.create(self.jobs, {"ids": [imported["id"][:8]]})
+        self.jobs.wait(job_no)
+        self.assertEqual(self.jobs.read(job_no)["message"], "Nothing to do.")
+
+
+if __name__ == "__main__":
+    unittest.main()

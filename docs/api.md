@@ -58,10 +58,12 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | --- | --- | --- |
 | `GET /api/library` | `cursor`, `limit`, `collection` | A page of documents, as `GET /api/assets`. The description documents of collections are not in it |
 | `POST /api/library/add` | `{"url": …}` | Reads and converts a web page. Answers with its `reference` and the first page |
-| `POST /api/library/add` | `{"sources": [<path>, …], "only": [<format>, …], "skip": […], "flat": …, "via": …, "again": …, "collection": …, "dry_run": …, "session": …}` | Files and folders: makes a `library_add` job, which scans them and waits for Start. Answers with `{"job": <number>}`. The backend resolves each path itself: `~` and relative paths start in the home folder |
+| `POST /api/library/add` | `{"sources": [<path or address>, …], "only": [<format>, …], "skip": […], "flat": …, "via": …, "again": …, "collection": …, "dry_run": …, "session": …}` | Files and folders: makes a `library_add` job, which scans them and waits for Start. Answers with `{"job": <number>}`. The backend resolves each path itself: `~` and relative paths start in the home folder |
 | `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, and its tables |
 | `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
 | `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page |
+| `POST /api/library/delete` | `{"ids": [<id>, …], "version": …, "check": …}` | `/library delete`: ids are full ids, their first 8 characters, or references. With `"check": true`, only `{"documents": [...]}`: each with its `title`, the `versions` that would move, `all`, `bytes`, `sessions`, `collections` and `busy` (a job that writes to it). Without, moves them and answers `{"moved": <versions>}`. Refused for tables, descriptions of collections, and while a job writes to a document |
+| `POST /api/library/reconvert` | `{"ids": [...], "version": …, "via": …, "session": …}` | Makes a `library_reconvert` job, which takes the originals out of the DCLX files and waits for Start. Answers with `{"job": <number>}` |
 
 ### Jobs
 
@@ -136,6 +138,8 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `library:add` | `addDocument(url)` | `POST /api/library/add` |
 | `library:delete` | `deleteDocument(id, version)` | `POST /api/library/delete` |
 | `library:addFiles` | `addFiles(request)` | `POST /api/library/add` with `sources` |
+| `library:deleteDocuments` | `deleteDocuments(body)` | `POST /api/library/delete` with `ids` |
+| `library:reconvert` | `reconvert(body)` | `POST /api/library/reconvert` |
 | `library:pickFiles` | `pickFiles()` | – (the dialog to choose files and folders; on Windows and Linux, folders only) |
 | `library:showSource` | `showSource(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured`, then shows the file in its folder. The window names a document, never a path |
 | `session:new` | `newSession()` | Opens a new session. Answers its id |

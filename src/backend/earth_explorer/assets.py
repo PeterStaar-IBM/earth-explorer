@@ -746,6 +746,71 @@ class AssetStore:
             except OSError as error:
                 raise AppError("This dataset could not be moved to the trash.") from error
 
+    def named_documents(self, ids: Any, number: Any = None) -> list[tuple[dict[str, Any], list[int]]]:
+        """The documents that /library delete or /library reconvert names: full ids, their first 8 characters, or
+        references such as 08ea0d35_v2. Returns each with the numbers of its versions that are meant: number, the
+        version in a reference, or all. Tables and descriptions of collections are refused."""
+        if isinstance(ids, str):
+            ids = [ids]
+        if not isinstance(ids, list) or not 0 < len(ids) <= 100 or not all(isinstance(item, str) for item in ids):
+            raise AppError("Give 1 to 100 documents, such as 08ea0d35.")
+        if number is not None and (type(number) is not int or number < 1):
+            raise AppError("--version is the number of a version, such as 2.")
+        found: list[tuple[dict[str, Any], list[int]]] = []
+        for wanted in ids:
+            base, _, given = wanted.strip().lower().partition("_v")
+            if given and not given.isdigit():
+                base = ""
+            with self.catalogue.reading() as db:
+                row = db.execute(f"SELECT * FROM assets WHERE {LIVE} AND substr(asset_id, 1, 8) = ? "
+                                 "AND (length(?) = 8 OR asset_id = ?)", (base[:8], base, base)).fetchone() \
+                    if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f-]{27})?", base) else None
+                asset = with_references(assemble(db, [row])[0]) if row else None
+            if not asset:
+                raise AppError(f"There is no document {wanted} in the library. It may be in the trash.")
+            if asset["kind"] == STRUCTURED:
+                raise AppError(f"{wanted} is a table: delete it in /assets.")
+            if asset["origin"]["type"] == "collection":
+                raise AppError(f"{wanted} is the description of a collection: use /collections.")
+            numbers = [version["number"] for version in asset["versions"]]
+            chosen = number if number is not None else int(given) if given else None
+            if chosen is not None and chosen not in numbers:
+                raise AppError(f"“{asset['title']}” has no version {chosen}. Its versions: "
+                               f"{', '.join(str(item) for item in numbers)}.")
+            if asset["id"] not in [item["id"] for item, _ in found]:
+                found.append((asset, [chosen] if chosen is not None else numbers))
+        return found
+
+    def busy_with(self, asset_id: str) -> str | None:
+        """The job that writes to a document now, such as “#12”, or None."""
+        with self.catalogue.reading() as db:
+            row = db.execute("""
+                SELECT i.job_no FROM library_add_items i
+                JOIN job_items j ON j.job_no = i.job_no AND j.ordinal = i.ordinal JOIN jobs b ON b.job_no = i.job_no
+                WHERE i.expected_asset = ? AND b.state = 'running' AND j.state IN ('waiting', 'running')
+                UNION
+                SELECT r.job_no FROM library_reconvert_items r
+                JOIN job_items j ON j.job_no = r.job_no AND j.ordinal = r.ordinal JOIN jobs b ON b.job_no = r.job_no
+                WHERE r.asset_id = ? AND b.state IN ('scanning', 'waiting_for_start', 'running')
+                  AND j.state IN ('planned', 'waiting', 'running')
+                LIMIT 1""", (asset_id, asset_id)).fetchone()
+            return f"#{row[0]}" if row else None
+
+    def delete_documents(self, ids: Any, number: Any = None) -> int:
+        """/library delete: moves the versions to the trash, all of a document or one. Refused while a job writes
+        to one of them. Returns how many versions moved."""
+        found = self.named_documents(ids, number)
+        for asset, _ in found:
+            job = self.busy_with(asset["id"])
+            if job:
+                raise AppError(f"Job {job} writes to “{asset['title']}”. Wait for it, or stop it, and delete then.")
+        moved = 0
+        for asset, numbers in found:
+            for version_number in numbers:
+                self.move_to_trash(asset["id"], version_number)
+                moved += 1
+        return moved
+
     def in_trash(self) -> list[dict[str, Any]]:
         """What was moved to the trash and not restored, latest first."""
         with self.catalogue.reading() as db:
@@ -956,10 +1021,11 @@ class AssetStore:
                 self.discard_staged(staged, "failed_")
             raise
 
-    def publish_file(
-        self, locator: str, staged: Path, details: dict[str, Any], job_item: str, again: bool,
+    def publish_source(
+        self, kind: str, locator: str, staged: Path, details: dict[str, Any], job_item: str, again: bool,
     ) -> tuple[sources.Decision, dict[str, Any] | None, dict[str, Any] | None]:
-        """Saves a document that a job converted from a file, as plan §6.2 decides inside the lock.
+        """Saves a document that a job converted from a file or an address (kind file or web), as plan §6.2 decides
+        inside the lock. An address keeps the key web:<address>, so read_webpage finds the same document.
 
         Returns what was done, and the asset and version. When nothing is saved (the same content is in the library,
         or this job item was saved before), the staged folder goes to the trash.
@@ -970,11 +1036,11 @@ class AssetStore:
             staged.rmdir()
             return details
 
-        origin = {"type": "file", "path": locator}
+        origin = {"type": "web", "key": f"web:{locator}", "url": locator} if kind == "web" else {"type": "file", "path": locator}
 
         def facts(db: sqlite3.Connection, key: dict[str, Any], measured: dict[str, Any]) -> None:
             write_document_facts(db, key, origin, measured)
-            sources.bind(db, "file", locator, key["asset_id"])
+            sources.bind(db, kind, locator, key["asset_id"])
 
         try:
             with self.lock:
@@ -983,11 +1049,11 @@ class AssetStore:
                     self.discard_staged(staged, "again_")
                     return sources.Decision("new" if saved[1]["number"] == 1 else "version", saved[0]["id"]), *saved
                 with self.catalogue.reading() as db:
-                    decision = sources.decide(db, "file", locator, details["original_sha256"], again)
+                    decision = sources.decide(db, kind, locator, details["original_sha256"], again)
                 if decision.expected in ("unchanged", "link", "trash"):
                     self.discard_staged(staged, "same_")
                     if decision.expected == "link":
-                        self.catalogue.write(lambda db: sources.bind(db, "file", locator, decision.asset_id))
+                        self.catalogue.write(lambda db: sources.bind(db, kind, locator, decision.asset_id))
                     found = self.read(decision.asset_id)
                     return decision, found, found["versions"][-1] if found else None
                 existing = {"id": decision.asset_id} if decision.expected == "version" else None
@@ -998,13 +1064,43 @@ class AssetStore:
                 self.discard_staged(staged, "failed_")
             raise
 
-    def link_file(self, locator: str, sha256: str, again: bool) -> sources.Decision:
-        """Before a conversion: a file whose content is in the library only gets bound to it, without converting."""
+    def publish_reconverted(
+        self, asset_id: str, staged: Path, details: dict[str, Any], job_item: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Saves a new conversion of a document's original as its new version (/library reconvert). The source and
+        the original stay the same."""
+        def move_in(folder: Path) -> dict[str, Any]:
+            for path in staged.iterdir():
+                path.rename(folder / path.name)
+            staged.rmdir()
+            return details
+
+        try:
+            with self.lock:
+                saved = self.saved_by(job_item)
+                if saved:
+                    self.discard_staged(staged, "again_")
+                    return saved
+                asset = self.read(asset_id)
+                if not asset:
+                    raise AppError("The document went to the trash after the scan.")
+                origin = asset["origin"]
+                return self.save(
+                    {"id": asset_id}, "document", None, origin, asset["license"], move_in,
+                    lambda db, key, facts: write_document_facts(db, key, origin, facts), job_item,
+                )
+        except BaseException:
+            if staged.exists():
+                self.discard_staged(staged, "failed_")
+            raise
+
+    def link_source(self, kind: str, locator: str, sha256: str, again: bool) -> sources.Decision:
+        """Before a conversion: a source whose content is in the library only gets bound to it, without converting."""
         with self.lock:
             def change(db: sqlite3.Connection) -> sources.Decision:
-                decision = sources.decide(db, "file", locator, sha256, again)
+                decision = sources.decide(db, kind, locator, sha256, again)
                 if decision.expected == "link":
-                    sources.bind(db, "file", locator, decision.asset_id)
+                    sources.bind(db, kind, locator, decision.asset_id)
                 return decision
 
             return self.catalogue.write(change)

@@ -144,8 +144,8 @@
           <p class="model-detail page-intro">Documents, such as web pages that you or a model read, and files that you add. Docling converts them, and they are saved as DocLang archives (DCLX) with the original inside. Their tables can become tables of their own. Drop files or folders here to add them.</p>
           <form id="add-document-form" class="server-form" autocomplete="off" hidden>
             <h3>Add web page</h3>
-            <label>Address <input name="url" type="url" placeholder="https://en.wikipedia.org/wiki/Geologic_time_scale" maxlength="2000" required /></label>
-            <p class="model-detail">The page is downloaded once and converted with Docling. PDFs are not supported yet.</p>
+            <label>Addresses <textarea name="url" rows="2" placeholder="https://en.wikipedia.org/wiki/Geologic_time_scale" maxlength="20000" required></textarea></label>
+            <p class="model-detail">One web page is read at once. Several addresses, one on each line, become a job with an overview and Start, like Add files; each address can then also be a DOCX or another file that Docling reads.</p>
             <div class="form-actions">
               <button type="button" class="secondary" id="cancel-add-document">Cancel</button>
               <button type="submit">Add</button>

@@ -48,6 +48,9 @@ contextBridge.exposeInMainWorld("earthExplorer", {
     ipcRenderer.invoke("backend:changeJob", action, job, revision, kind, selection),
   // Files and folders for the library: { sources, only, skip, flat, via, again, collection, dry_run, session }.
   addFiles: (body) => ipcRenderer.invoke("library:addFiles", body),
+  // { ids, version, check } and { ids, version, via, session }.
+  deleteDocuments: (body) => ipcRenderer.invoke("library:deleteDocuments", body),
+  reconvert: (body) => ipcRenderer.invoke("library:reconvert", body),
   pickFiles: () => ipcRenderer.invoke("library:pickFiles"),
   showSource: (reference) => ipcRenderer.invoke("library:showSource", reference),
   // The path of a file that was dropped on the window.

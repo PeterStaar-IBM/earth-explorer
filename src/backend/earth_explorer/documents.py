@@ -5,17 +5,19 @@ the outline and the tables are all read from it.
 """
 
 import asyncio
+import hashlib
 import html
 import ipaddress
 import os
 import re
 import socket
 from collections import OrderedDict
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
@@ -96,6 +98,69 @@ async def fetch_page(client: httpx.AsyncClient, url: str) -> tuple[str, bytes, s
         except (httpx.HTTPError, httpx.InvalidURL) as error:
             raise DocumentError("The site is not reachable.") from error
     raise DocumentError("The page redirects too often.")
+
+
+# /library add downloads more than web pages (plan §3.4): one document from each address, and no links on it.
+MAX_DOWNLOAD_BYTES = 200_000_000
+DOWNLOAD_TIMEOUT_SECONDS = 300.0
+
+
+@dataclass(frozen=True)
+class Download:
+    final_url: str
+    # The content type without its parameters, and the file name that the site gives or the address ends with.
+    content_type: str
+    name: str
+    path: Path
+    bytes: int
+    sha256: str
+
+
+def download_name(url: str, disposition: str) -> str:
+    """The file name from Content-Disposition, or the last part of the address, without folders."""
+    found = re.search(r"filename\*\s*=\s*[\w-]+'[^']*'([^;]+)", disposition, re.IGNORECASE) or re.search(
+        r'filename\s*=\s*"?([^";]+)"?', disposition, re.IGNORECASE)
+    name = unquote(found[1]).strip() if found else unquote(urlsplit(url).path.rstrip("/").rpartition("/")[2])
+    name = re.sub(r"[^\w.-]+", "_", name.replace("\\", "/").rpartition("/")[2]).strip("._")
+    return name[:120] or "download"
+
+
+async def download(client: httpx.AsyncClient, url: str, target: Path) -> Download:
+    """Downloads what is at a public address to target, as fetch_page does, but of any type: at most 15 MB of HTML,
+    or 200 MB of anything else. Each redirect is checked again."""
+    for _ in range(MAX_REDIRECTS + 1):
+        await check_public(url)
+        try:
+            async with client.stream(
+                "GET", url, follow_redirects=False, timeout=httpx.Timeout(FETCH_TIMEOUT_SECONDS, read=DOWNLOAD_TIMEOUT_SECONDS),
+                headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
+            ) as response:
+                if response.is_redirect and "location" in response.headers:
+                    url = urljoin(url, response.headers["location"])
+                    continue
+                if not response.is_success:
+                    raise DocumentError(f"The site answered with error {response.status_code}.")
+                kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                limit = MAX_PAGE_BYTES if kind in PAGE_TYPES else MAX_DOWNLOAD_BYTES
+                declared = response.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > limit:
+                    raise DocumentError(f"It is larger than {limit // 1_000_000} MB.")
+                sha, size = hashlib.sha256(), 0
+                with target.open("wb") as file:
+                    async for chunk in response.aiter_bytes():
+                        size += len(chunk)
+                        if size > limit:
+                            raise DocumentError(f"It is larger than {limit // 1_000_000} MB.")
+                        sha.update(chunk)
+                        file.write(chunk)
+                final = str(response.url)
+                return Download(final, kind, download_name(final, response.headers.get("content-disposition", "")),
+                                target, size, sha.hexdigest())
+        except httpx.TimeoutException as error:
+            raise DocumentError("The site took too long to answer.") from error
+        except (httpx.HTTPError, httpx.InvalidURL) as error:
+            raise DocumentError("The site is not reachable.") from error
+    raise DocumentError("The address redirects too often.")
 
 
 def name_for(url: str) -> str:

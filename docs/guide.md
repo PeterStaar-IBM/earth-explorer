@@ -92,7 +92,13 @@ Type `/library add ~/papers`, click **Add files…** in the Library, or drop fil
 - The chat shows the progress, and a line at the end. The documents are in the session in which you added them. A card in the Library shows the path of the file, with **Show in folder**.
 - `~` and paths that don't start with `/` start in your home folder.
 
+- **Addresses** work too, such as `/library add https://example.org/report.docx`, or several addresses in **Add web page**, one on each line. Each address is one document: the app downloads what is there (at most 15 MB of HTML, or 200 MB of anything else) and follows no links. The service **Web pages** must be on. The format comes from what the site says, else from the name, else from the first bytes; when the site and the name disagree, the address is skipped. A web page keeps only its content, as when a model reads it, and the same address is the same document: a changed page is a new version. The downloads wait in `staging/` until Start, and go to the trash after the job.
 - `--collection "Tarim Basin"` puts the documents in a collection, with their paths below the folder. A file that didn't change is then put in the collection without converting it again. The overview in the Jobs view can change the collection before **Start**.
+
+### Delete and convert again
+
+- `/library delete 08ea0d35` moves a document, with all its versions, to the trash; `--version 2` moves only that version. The chat first shows what moves, the sessions that used it and its collections, and waits for **Move to the trash**. A document that a job writes to now can't be deleted. Collections keep it, shown as in the trash. The file on your disk stays as it is.
+- `/library reconvert 08ea0d35` converts the original inside the document again, such as after an update of Docling, into a new version. It is a job with an overview and **Start**. A document that was added as a DCLX has nothing to convert again.
 
 ## Collections
 

@@ -6,6 +6,7 @@ file is converted in the worker process, checked against the SHA-256 of the scan
 again inside its lock (store/sources.py), because the library can change after the scan.
 """
 
+import asyncio
 import hashlib
 import os
 import re
@@ -19,9 +20,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from earth_explorer import formats, paths
+import httpx
+
+from earth_explorer import formats, paths, services
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore, checked_name
+from earth_explorer.documents import DocumentError, download
 from earth_explorer.jobs import Item, ItemFailed, Jobs, Kind, add_item, change_job
 from earth_explorer.settings import AppError
 from earth_explorer.store import sources
@@ -51,7 +55,14 @@ SKIPPED = {
     "hidden": "hidden", "too_large": "over 500 MB", "excluded": "left out by --only or --skip", "not_selected": "not selected",
     "partial": "being written", "not_regular": "not a regular file", "unreadable": "can't be read",
     "too_many": "over the limit of 50,000 files", "data_home": "the data of Earth Explorer",
+    "download_failed": "could not be downloaded", "unclear_format": "format not clear",
 }
+# Downloads at the same time, and the folders in staging/ where they wait for Start.
+MAX_DOWNLOADS = 4
+DOWNLOADS = "download_"
+# The states after which a job's downloads are not needed any more. A stopped job, or one with failed items,
+# can run again.
+FINISHED = ("done", "failed", "cancelled", "dry_run")
 
 
 @dataclass
@@ -101,13 +112,16 @@ def inside(path: Path, folder: Path) -> bool:
     return path == folder or folder in path.parents
 
 
-def resolve(given: str) -> tuple[Path, str]:
-    """The absolute path of a file or folder that was given: ~ and relative paths start in your home folder."""
+def resolve(given: str) -> tuple[Path | str, str]:
+    """The absolute path of a file or folder that was given: ~ and relative paths start in your home folder. An
+    address that starts with http:// or https:// stays as it is, with the kind web."""
     text = given
     if SCHEME.match(text):
         parts = urlsplit(text)
         if parts.scheme.lower() in ("http", "https"):
-            raise AppError(f"{given}: adding addresses with /library add comes later. Use Add web page for a web page.")
+            if not parts.hostname or parts.username or parts.password:
+                raise AppError(f"{given}: this address can't be read.")
+            return given, "web"
         if parts.scheme.lower() != "file" or parts.netloc not in ("", "localhost"):
             raise AppError(f"{given}: this kind of address is not supported.")
         text = unquote(parts.path)
@@ -184,6 +198,10 @@ class Found:
     route: str | None = None
     expected: str | None = None
     expected_asset: str | None = None
+    # For an address: the address as given, and what the download gave. locator is then the downloaded file.
+    address: str | None = None
+    final_url: str | None = None
+    content_type: str | None = None
 
     def skip(self, code: str, reason: str) -> "Found":
         self.state, self.code, self.reason = "skipped", code, reason
@@ -217,7 +235,10 @@ class LibraryAdd:
         if request.collection:
             request.collection = checked_name(request.collection)
         roots = [(given, *resolve(given)) for given in request.sources]
-        shown = [shown_path(path) for _, path, _ in roots]
+        if any(kind == "web" for _, _, kind in roots) and not services.is_enabled("web_pages"):
+            raise AppError("Addresses need the service Web pages. Turn it on in /services.")
+        self.tidy(jobs)
+        shown = [str(path) if kind == "web" else shown_path(path) for _, path, kind in roots]
         title = shown[0] if len(shown) == 1 else f"{shown[0]} and {plural(len(shown) - 1, 'more')}"
 
         def setup(db: sqlite3.Connection, job_no: int) -> None:
@@ -263,10 +284,16 @@ class LibraryAdd:
 
         for root in roots:
             path = Path(root["locator"])
-            if root["kind"] == "file":
+            if root["kind"] == "web":
+                found.append(Found(root["ordinal"], Path(), root["locator"], address=root["locator"]))
+            elif root["kind"] == "file":
                 found.append(Found(root["ordinal"], path, path.name))
             elif not self.walk(root["ordinal"], path, bool(options["flat"]), found, progress, report):
                 return
+        if any(item.address for item in found):
+            if not report():
+                return
+            self.download_all(job_no, [item for item in found if item.address])
         seen: dict[str, Found] = {}
         progress["files"] = 0
         for item in found:
@@ -284,12 +311,55 @@ class LibraryAdd:
                 add_item(db, job_no, ordinal, item.state, item.reason, item.code)
                 db.execute(
                     "INSERT INTO library_add_items (job_no, ordinal, root, locator, relative_path, bytes, modified, "
-                    "sha256, format, route, expected_asset, expected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (job_no, ordinal, item.root, str(item.locator), item.relative, item.bytes, item.modified,
-                     item.sha256, item.format, item.route, item.expected_asset, item.expected))
+                    "sha256, format, route, expected_asset, expected, download, final_url, content_type) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (job_no, ordinal, item.root, item.address or str(item.locator), item.relative, item.bytes,
+                     item.modified, item.sha256, item.format, item.route, item.expected_asset, item.expected,
+                     str(item.locator) if item.address and item.locator != Path() else None, item.final_url,
+                     item.content_type))
             change_job(db, job_no, message=None)
 
         jobs.catalogue.write(write)
+
+    def download_all(self, job_no: int, items: list[Found]) -> None:
+        """Downloads the addresses, at most 4 at a time, each into a folder of staging/ that waits for Start. The
+        file gets the extension of its format: by the content type, else by its name, else by its first bytes."""
+        async def fetch(client: httpx.AsyncClient, limit: asyncio.Semaphore, item: Found) -> None:
+            folder = self.assets.staging / f"{DOWNLOADS}{job_no}_{item.root}"
+            folder.mkdir(parents=True, exist_ok=True)
+            async with limit:
+                try:
+                    got = await download(client, item.address, folder / "download")
+                except DocumentError as error:
+                    item.skip("download_failed", f"Could not be downloaded: {error}")
+                    return
+            item.final_url, item.content_type = got.final_url, got.content_type
+            suffix, why = formats.download_suffix(got.content_type, got.name)
+            if why:
+                item.locator = got.path
+                item.skip("unclear_format", f"The format is not clear: {why}.")
+                return
+            name = got.name if not suffix or got.name.lower().endswith(f".{suffix}") else f"{Path(got.name).stem}.{suffix}"
+            item.locator = got.path.rename(folder / name)
+
+        async def fetch_all() -> None:
+            limit = asyncio.Semaphore(MAX_DOWNLOADS)
+            async with httpx.AsyncClient() as client:
+                await asyncio.gather(*(fetch(client, limit, item) for item in items))
+
+        asyncio.run(fetch_all())
+
+    def tidy(self, jobs: Jobs) -> None:
+        """Moves the downloads and the originals of finished jobs (library_add and library_reconvert) to the trash.
+        Runs when something is added, and when the app starts."""
+        with jobs.catalogue.reading() as db:
+            finished = {row[0] for row in db.execute(
+                f"SELECT job_no FROM jobs WHERE state IN ({', '.join('?' for _ in FINISHED)})", FINISHED)}
+        for prefix in (DOWNLOADS, "reconvert_"):
+            for folder in self.assets.staging.glob(f"{prefix}*"):
+                number = folder.name.removeprefix(prefix).partition("_")[0]
+                if number.isdigit() and int(number) in finished:
+                    self.assets.discard_staged(folder, "")
 
     def walk(self, root: int, folder: Path, flat: bool, found: list[Found], progress: dict[str, int], report: Any) -> bool:
         """Adds the files below a folder, in name order. False when the job was cancelled."""
@@ -391,7 +461,8 @@ class LibraryAdd:
             for item in found:
                 if item.state != "planned" or item.expected == "link":
                     continue
-                decision = sources.decide(db, "file", str(item.locator), item.sha256, again)
+                decision = sources.decide(db, "web" if item.address else "file", item.address or str(item.locator),
+                                          item.sha256, again)
                 item.expected, item.expected_asset = decision.expected, decision.asset_id
                 title = decision.title or "a document"
                 if decision.expected == "unchanged" and collection:
@@ -578,9 +649,11 @@ class LibraryAdd:
         with jobs.catalogue.reading() as db:
             row = self.item_row(db, item.job_no, item.ordinal)
             again = bool(self.options(db, item.job_no)["again"])
-        locator, path = row["locator"], Path(row["locator"])
+        locator = row["locator"]
+        # An address was downloaded by the scan.
+        kind, path = ("web", Path(row["download"])) if row["download"] else ("file", Path(locator))
         # The same content may be in the library now, such as from an earlier copy in this job: then only link.
-        decision = self.assets.link_file(locator, row["sha256"], again)
+        decision = self.assets.link_source(kind, locator, row["sha256"], again)
         if decision.expected in ("link", "unchanged"):
             found = self.assets.read(decision.asset_id)
             self.record(item, decision.expected, found, found["versions"][-1] if found else None)
@@ -591,6 +664,8 @@ class LibraryAdd:
         try:
             info = path.stat()
         except OSError:
+            if kind == "web":
+                raise ItemFailed("Its download is not there any more. Add the address again.", "gone") from None
             raise ItemFailed("The file is not there any more.", "gone") from None
         if not stat.S_ISREG(info.st_mode) or info.st_size != row["bytes"]:
             raise ItemFailed("The file changed since the scan. Add it again to see it in an overview.", "changed",
@@ -600,7 +675,7 @@ class LibraryAdd:
             self.converting = (item.job_no, item.ordinal)
         try:
             details = self.worker.convert(path, row["format"], folder / "document.dclx",
-                                          TIME_LIMITS.get(row["format"], TIME_LIMIT))
+                                          TIME_LIMITS.get(row["format"], TIME_LIMIT), web_page=kind == "web")
         except WorkerStopped as error:
             self.assets.discard_staged(folder, "failed_")
             if item.stopped.is_set():
@@ -625,8 +700,181 @@ class LibraryAdd:
                              review=True)
         details.update(format=row["format"], converter="import" if row["route"] == "keep" else row["route"],
                        job_no=item.job_no, ordinal=item.ordinal)
-        decision, asset, version = self.assets.publish_file(locator, folder, details, item.operation_id, again)
+        if kind == "web":
+            details["url"] = row["final_url"]
+        decision, asset, version = self.assets.publish_source(kind, locator, folder, details, item.operation_id, again)
         if decision.expected == "trash":
             raise ItemFailed("Its document went to the trash after the scan. Restore it, or add it with --again.",
                              "in_trash", review=True)
         self.record(item, decision.expected, asset, version)
+
+
+RECONVERT = "library_reconvert"
+EXTRACTED = "reconvert_"
+
+
+class LibraryReconvert:
+    """The kind library_reconvert: converts the original inside a document's DCLX again, into a new version. It
+    shares the worker of library_add, so that one Docling runs."""
+
+    def __init__(self, adding: LibraryAdd) -> None:
+        self.adding = adding
+        self.assets = adding.assets
+        self.kind = Kind(
+            RECONVERT, "Convert again", ("document", "documents"), self.plan, self.run,
+            lane=lambda db, job_no, ordinal: "worker", overview=self.overview, stop=adding.stop,
+            worker=self.worker_of, describe_items=self.describe_items,
+        )
+
+    def create(self, jobs: Jobs, payload: dict[str, Any], session_id: str | None = None) -> int:
+        via = payload.get("via")
+        if via not in (None, "app", "service"):
+            raise AppError("--via is app or service.")
+        found = self.assets.named_documents(payload.get("ids"), payload.get("version"))
+        chosen = [(asset, numbers[-1]) for asset, numbers in found]
+        self.adding.tidy(jobs)
+        title = chosen[0][0]["title"] if len(chosen) == 1 else f"{chosen[0][0]['title']} and {plural(len(chosen) - 1, 'more')}"
+
+        def setup(db: sqlite3.Connection, job_no: int) -> None:
+            db.execute("INSERT INTO library_reconvert_options (job_no, via) VALUES (?, ?)", (job_no, via))
+            for ordinal, (asset, number) in enumerate(chosen, 1):
+                add_item(db, job_no, ordinal)
+                db.execute("INSERT INTO library_reconvert_items (job_no, ordinal, asset_id, number) VALUES (?, ?, ?, ?)",
+                           (job_no, ordinal, asset["id"], number))
+
+        return jobs.create(RECONVERT, title[:300], session_id, setup)
+
+    def plan(self, jobs: Jobs, job_no: int) -> None:
+        """Takes each original out of its DCLX, and finds its format and converter."""
+        with jobs.catalogue.reading() as db:
+            via = db.execute("SELECT via FROM library_reconvert_options WHERE job_no = ?", (job_no,)).fetchone()[0]
+            rows = db.execute("SELECT * FROM library_reconvert_items WHERE job_no = ? ORDER BY ordinal",
+                              (job_no,)).fetchall()
+        from earth_explorer.converter import ConversionError, extract_original, file_digest
+
+        results = []
+        for row in rows:
+            asset = self.assets.read(row["asset_id"])
+            version = next((item for item in (asset or {}).get("versions", []) if item["number"] == row["number"]), None)
+            if not version:
+                results.append((row["ordinal"], "skipped", "in_trash", "It went to the trash.", None, None, None))
+                continue
+            folder = self.assets.staging / f"{EXTRACTED}{job_no}_{row['ordinal']}"
+            folder.mkdir(parents=True, exist_ok=True)
+            try:
+                original = extract_original(self.assets.document_path(asset, version), folder)
+                detected = formats.detect(original)
+                sha256, _ = file_digest(original)
+            except (ConversionError, OSError) as error:
+                results.append((row["ordinal"], "skipped", "unreadable", str(error)[:300], None, None, None))
+                continue
+            with jobs.catalogue.reading() as db:
+                acquired = db.execute("SELECT original_sha256 FROM acquisitions WHERE asset_id = ? AND number = ?",
+                                      (row["asset_id"], row["number"])).fetchone()
+            known = acquired[0] if acquired else None
+            if sha256 != known:
+                # Added as a DCLX: the DCLX is the original, and the file inside it is not.
+                results.append((row["ordinal"], "skipped", "no_converter",
+                                "It was added as a DCLX: there is nothing to convert again.", None, None, str(original)))
+                continue
+            if not detected.format:
+                results.append((row["ordinal"], "skipped", "unsupported", f"Not supported: {detected.reason}.",
+                                None, None, str(original)))
+                continue
+            route, reason = route_for(detected.format, via)
+            state, code = ("planned", None) if route else ("skipped", "no_converter")
+            results.append((row["ordinal"], state, code, reason, detected.format, route, str(original)))
+
+        def write(db: sqlite3.Connection) -> None:
+            if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] != "scanning":
+                return
+            for ordinal, state, code, reason, format_name, route, extracted in results:
+                db.execute("UPDATE job_items SET state = ?, error_code = ?, reason = ? WHERE job_no = ? AND ordinal = ?",
+                           (state, code, reason, job_no, ordinal))
+                db.execute("UPDATE library_reconvert_items SET format = ?, route = ?, extracted = ? "
+                           "WHERE job_no = ? AND ordinal = ?", (format_name, route, extracted, job_no, ordinal))
+            change_job(db, job_no, message=None)
+
+        jobs.catalogue.write(write)
+
+    def overview(self, db: sqlite3.Connection, job_no: int) -> dict[str, Any]:
+        rows = db.execute("""
+            SELECT r.format, r.route, r.result_number, j.state, j.error_code FROM library_reconvert_items r
+            JOIN job_items j ON j.job_no = r.job_no AND j.ordinal = r.ordinal WHERE r.job_no = ?""", (job_no,)).fetchall()
+        # During the scan, an item has no route yet.
+        planned = [row for row in rows if row["state"] != "skipped" and row["route"]]
+        by_route = Counter(row["route"] for row in planned)
+        lines = [f"{plural(len(planned), 'document')} to convert again, each into a new version:"] if planned else []
+        lines += [f"· {plural(count, 'document')} {ROUTES[route]}" for route, count in by_route.items()]
+        skipped = Counter(row["error_code"] for row in rows if row["state"] == "skipped")
+        if skipped:
+            lines.append("Skipped: " + ", ".join(f"{count} {SKIPPED.get(code, code)}" for code, count in skipped.items()) + ".")
+        done = sum(1 for row in rows if row["result_number"])
+        return {"lines": lines, "collection": None, "outcomes": {"version": done} if done else {}, "formats": []}
+
+    def describe_items(self, db: sqlite3.Connection, job_no: int, ordinals: list[int]) -> dict[int, dict[str, Any]]:
+        if not ordinals:
+            return {}
+        marks = ", ".join("?" for _ in ordinals)
+        described = {}
+        for row in db.execute(f"""
+                SELECT r.*, a.title FROM library_reconvert_items r JOIN assets a ON a.asset_id = r.asset_id
+                WHERE r.job_no = ? AND r.ordinal IN ({marks})""", (job_no, *ordinals)):
+            parts = [formats.describe(row["format"])["name"] if row["format"] else None, f"version {row['number']}",
+                     ROUTES.get(row["route"]) if row["route"] else None]
+            described[row["ordinal"]] = {
+                "label": row["title"], "name": row["title"], "detail": " · ".join(part for part in parts if part),
+                **({"asset": f"{row['asset_id'][:8]}_v{row['result_number']}", "asset_id": row["asset_id"],
+                    "version": row["result_number"], "outcome": "version"} if row["result_number"] else {}),
+            }
+        return described
+
+    def worker_of(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
+        row = db.execute("SELECT route FROM library_reconvert_items WHERE job_no = ? AND ordinal = ?",
+                         (job_no, ordinal)).fetchone()
+        return row["route"] if row and row["route"] in ("app_models", "service") else "app"
+
+    def run(self, jobs: Jobs, item: Item) -> None:
+        with jobs.catalogue.reading() as db:
+            row = db.execute("SELECT * FROM library_reconvert_items WHERE job_no = ? AND ordinal = ?",
+                             (item.job_no, item.ordinal)).fetchone()
+        asset = self.assets.read(row["asset_id"])
+        if not asset:
+            raise ItemFailed("The document went to the trash after the scan.", "in_trash")
+        source = Path(row["extracted"])
+        if not source.is_file():
+            raise ItemFailed("Its original is not in staging/ any more. Ask for it again.", "gone")
+        web = asset["origin"]["type"] == "web"
+        folder = self.assets.stage_document()
+        with self.adding.lock:
+            self.adding.converting = (item.job_no, item.ordinal)
+        try:
+            details = self.adding.worker.convert(source, row["format"], folder / "document.dclx",
+                                                 TIME_LIMITS.get(row["format"], TIME_LIMIT), web_page=web)
+        except WorkerStopped as error:
+            self.assets.discard_staged(folder, "failed_")
+            if item.stopped.is_set():
+                raise ItemFailed("Stopped.", "stopped") from None
+            raise ItemFailed(str(error), "worker_stopped", worker_stopped=True) from None
+        except ConversionFailed as error:
+            self.assets.discard_staged(folder, "failed_")
+            raise ItemFailed(str(error), "docling") from None
+        except BaseException:
+            self.assets.discard_staged(folder, "failed_")
+            raise
+        finally:
+            with self.adding.lock:
+                self.adding.converting = None
+        if item.stopped.is_set():
+            self.assets.discard_staged(folder, "stopped_")
+            raise ItemFailed("Stopped.", "stopped")
+        details.update(format=row["format"], converter=row["route"], job_no=item.job_no, ordinal=item.ordinal)
+        if web:
+            details["url"] = asset["origin"].get("final_url") or asset["origin"].get("url")
+        try:
+            _, version = self.assets.publish_reconverted(row["asset_id"], folder, details, item.operation_id)
+        except AppError as error:
+            raise ItemFailed(str(error), "in_trash") from None
+        jobs.catalogue.write(lambda db: db.execute(
+            "UPDATE library_reconvert_items SET result_number = ? WHERE job_no = ? AND ordinal = ?",
+            (version["number"], item.job_no, item.ordinal)))

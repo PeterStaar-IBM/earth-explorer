@@ -81,6 +81,22 @@ def original_in(path: Path) -> tuple[str, int]:
         return digest.hexdigest(), originals[0].file_size
 
 
+def extract_original(path: Path, folder: Path) -> Path:
+    """Copies the original document out of a DCLX into folder, with its own file name. For /library reconvert."""
+    with check_archive(path) as archive:
+        originals = [
+            entry for entry in archive.infolist()
+            if entry.filename not in ARCHIVE_PARTS and not entry.filename.startswith(ARCHIVE_FOLDERS) and not entry.is_dir()
+        ]
+        if len(originals) != 1:
+            raise ConversionError("This document has no original inside, so it can't be converted again.")
+        # Only the name: a name in the archive can't write outside the folder.
+        target = folder / (Path(originals[0].filename).name or "original")
+        with archive.open(originals[0]) as part, target.open("wb") as file:
+            shutil.copyfileobj(part, file, 1 << 20)
+        return target
+
+
 def file_digest(path: Path) -> tuple[str, int]:
     digest = hashlib.sha256()
     with path.open("rb") as file:
@@ -106,8 +122,11 @@ def counts(document: Any) -> dict[str, Any]:
     return {"pages": len(document.pages) or None, "texts": len(document.texts), "tables": len(document.tables)}
 
 
-def convert_file(source: Path, name: str, target: Path) -> dict[str, Any]:
-    """Converts one file to a DCLX at target, with the original inside. Returns what the version records."""
+def convert_file(source: Path, name: str, target: Path, web_page: bool = False) -> dict[str, Any]:
+    """Converts one file to a DCLX at target, with the original inside. Returns what the version records.
+
+    web_page: HTML from an address, of which Docling reads only the content, without menus, as read_webpage does.
+    """
     if name == "dclx":
         # Already DocLang: kept as it is, after a check that it opens.
         check_archive(source).close()
@@ -120,8 +139,19 @@ def convert_file(source: Path, name: str, target: Path) -> dict[str, Any]:
         raise ConversionError(f"Docling in the app can't read {name} files yet.")
     from docling.datamodel.base_models import ConversionStatus
 
+    page = source.read_bytes() if web_page and name == "html" else None
     try:
-        result = converter_for(name).convert(source, raises_on_error=False)
+        if page is not None:
+            from io import BytesIO
+
+            from docling.datamodel.base_models import DocumentStream
+
+            from earth_explorer.documents import main_content
+
+            stream = DocumentStream(name=source.name, stream=BytesIO(main_content(page)))
+            result = converter_for(name).convert(stream, raises_on_error=False)
+        else:
+            result = converter_for(name).convert(source, raises_on_error=False)
     except Exception as error:  # Docling has many errors of its own.
         raise ConversionError(f"Docling could not read this file. {str(error)[:300]}") from error
     if result.status not in (ConversionStatus.SUCCESS, ConversionStatus.PARTIAL_SUCCESS):
@@ -130,8 +160,14 @@ def convert_file(source: Path, name: str, target: Path) -> dict[str, Any]:
     document = result.document
     document.save_as_doclang_archive(target, source=source)
     sha256, size = original_in(target)
+    if page is not None:
+        from earth_explorer.documents import page_title
+
+        title = page_title(page) or title_of(document, source)
+    else:
+        title = title_of(document, source)
     return {
-        **counts(document), "title": title_of(document, source),
+        **counts(document), "title": title,
         "status": "success" if result.status == ConversionStatus.SUCCESS else "partial",
         "warnings": [item.error_message[:300] for item in result.errors][:MAX_WARNINGS],
         "original_sha256": sha256, "original_bytes": size, **versions(),
@@ -153,7 +189,8 @@ def versions() -> dict[str, str | None]:
 
 def answer(request: dict[str, Any]) -> dict[str, Any]:
     try:
-        found = convert_file(Path(request["source"]), request["format"], Path(request["target"]))
+        found = convert_file(Path(request["source"]), request["format"], Path(request["target"]),
+                             bool(request.get("web_page")))
     except ConversionError as error:
         return {"ok": False, "error": str(error)}
     except Exception as error:  # Anything else is a failed file, not a stopped worker.

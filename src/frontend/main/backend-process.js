@@ -222,6 +222,8 @@ function startBackend(root, home = dataHome(root)) {
     collectionMembers: (collection, cursor, kind) =>
       request(`/api/collections/members${pageQuery(cursor, { collection, kind })}`),
     changeCollection: (body) => request("/api/collections/change", body),
+    deleteDocuments: (body) => request("/api/library/delete", body),
+    reconvert: (body) => request("/api/library/reconvert", body),
     addDocument: (url) => request("/api/library/add", { url }),
     viewDocument: (reference) => request("/api/library/view", { reference }),
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),

@@ -78,11 +78,13 @@ class Worker:
             )
         return self.process
 
-    def convert(self, source: Path, format_name: str, target: Path, seconds: float) -> dict[str, Any]:
-        """Converts one file. Raises ConversionFailed with a sentence when it can't."""
+    def convert(self, source: Path, format_name: str, target: Path, seconds: float,
+                web_page: bool = False) -> dict[str, Any]:
+        """Converts one file; web_page for HTML from an address. Raises ConversionFailed with a sentence when it
+        can't."""
         with self.lock:
             process = self.start()
-            request = {"source": str(source), "format": format_name, "target": str(target)}
+            request = {"source": str(source), "format": format_name, "target": str(target), "web_page": web_page}
             try:
                 process.stdin.write(json.dumps(request) + "\n")
                 process.stdin.flush()

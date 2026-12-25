@@ -19,7 +19,9 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/sessions switch [part of its name]` | Switch to another session, or show the menu |
 | `/assets` | Show the saved [tables](guide.md#tables) |
 | `/library`, `/library list` | Show the saved [documents](guide.md#library), such as web pages |
-| `/library add <files or folders> [options]` | Add [files and folders](guide.md#add-files-and-folders) to the library: an overview first, then Start |
+| `/library add <files, folders or addresses> [options]` | Add [files, folders and addresses](guide.md#add-files-and-folders) to the library: an overview first, then Start |
+| `/library delete <ids> [--version N]` | Move documents, or one version, to the [trash](guide.md#delete-and-convert-again), after you confirm in the chat |
+| `/library reconvert <ids> [--version N] [--via app]` | Convert the originals inside documents again, each into a new version |
 | `/library jobs` | Show the jobs that add documents |
 | `/collections`, `/collections list [topic]` | Show the [collections](guide.md#collections), or those with a topic (also `/collection`) |
 | `/collections new <name>` | Make a collection |

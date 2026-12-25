@@ -115,7 +115,7 @@ test("/jobs and /library have subcommands", () => {
 test("/library add takes quoted paths and options", () => {
   const { libraryRequest, splitWords } = require("../../src/frontend/renderer/commands.js");
   assert.deepEqual(parseInput('/library add ~/a "b c"'), { name: "library", subcommand: "add", argument: '~/a "b c"' });
-  assert.match(parseInput("/library add").error, /^Usage: \/library add <files or folders>/);
+  assert.match(parseInput("/library add").error, /^Usage: \/library add <files, folders or addresses>/);
   assert.deepEqual(splitWords(`~/a "Field reports/2019 survey.docx" 'x y'z`), ["~/a", "Field reports/2019 survey.docx", "x yz"]);
   assert.throws(() => splitWords('"open'), /A quote " is not closed/);
   assert.deepEqual(
@@ -150,4 +150,16 @@ test("/collections has subcommands, and takes a quoted name first", () => {
   assert.throws(() => collectionRequest("describe", "Tarim text --topics"), /--topics needs topics/);
   assert.equal(collectionLine({ documents: 3, tables: 1, in_trash: 1 }), "3 documents · 1 table · 1 in the trash");
   assert.deepEqual(topicList(" basins, ,Xinjiang "), ["basins", "Xinjiang"]);
+});
+
+test("/library delete and /library reconvert take ids, --version and --via", () => {
+  const { documentRequest } = require("../../src/frontend/renderer/commands.js");
+  assert.deepEqual(parseInput("/library delete 08ea0d35"), { name: "library", subcommand: "delete", argument: "08ea0d35" });
+  assert.match(parseInput("/library reconvert").error, /^Usage: \/library reconvert <ids>/);
+  assert.deepEqual(documentRequest("08ea0d35 3f0c1a2b_v2 --version 2"), { ids: ["08ea0d35", "3f0c1a2b_v2"], version: 2 });
+  assert.deepEqual(documentRequest("08ea0d35 --via=app", true), { ids: ["08ea0d35"], via: "app" });
+  assert.throws(() => documentRequest("08ea0d35 --via app"), /Unknown option --via/);
+  assert.throws(() => documentRequest("08ea0d35 --via cloud", true), /--via is app or service/);
+  assert.throws(() => documentRequest("08ea0d35 --version two"), /--version needs the number/);
+  assert.throws(() => documentRequest("--version 2"), /Give the id of a document/);
 });

@@ -277,8 +277,9 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
       const actions = create("span", "server-actions");
       const open = button("Open", "text-button", () => openDocument(asset, version));
       const remove = button("Delete", "text-button", () => {
-        const warning = users.length
-          ? `${count(users.length, "session")} used it. Move it to the trash?` : "Move it to the trash?";
+        const inCollections = asset.collections.length
+          ? ` It stays in ${count(asset.collections.length, "collection")}, shown as in the trash.` : "";
+        const warning = `${users.length ? `${count(users.length, "session")} used it. ` : ""}Move it to the trash?${inCollections}`;
         const keep = button("Keep", "text-button", () => {
           actions.replaceChildren(open, remove);
           remove.focus();
@@ -387,7 +388,16 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
       event.preventDefault();
       const submit = addForm.querySelector("button[type=submit]");
       submit.disabled = true;
-      const reference = await update("addDocument", addForm.elements.url.value.trim());
+      // Several addresses: a job, as with files.
+      const addresses = addForm.elements.url.value.split(/\s+/).filter(Boolean);
+      if (addresses.length > 1) {
+        submit.disabled = false;
+        addForm.hidden = true;
+        addForm.reset();
+        onAddFiles({ sources: addresses });
+        return;
+      }
+      const reference = await update("addDocument", addresses[0] ?? "");
       submit.disabled = false;
       if (reference) {
         addForm.hidden = true;

@@ -19,7 +19,7 @@ from earth_explorer.collection_store import CollectionStore
 from earth_explorer.documents import archive_for_viewer
 from earth_explorer.geocoding import Geocoder
 from earth_explorer.jobs import Jobs
-from earth_explorer.library_add import LibraryAdd
+from earth_explorer.library_add import LibraryAdd, LibraryReconvert
 from earth_explorer.place_cache import PlaceCache
 from earth_explorer.sessions import SessionStore
 from earth_explorer.settings import AppError
@@ -69,8 +69,11 @@ async def lifespan(app: FastAPI):
         app.state.collections = CollectionStore(app.state.assets)
         app.state.toolbox.collections = app.state.collections
         app.state.library_add = LibraryAdd(app.state.assets, collections=app.state.collections)
-        app.state.jobs = Jobs(catalogue, [app.state.library_add.kind])
+        app.state.library_reconvert = LibraryReconvert(app.state.library_add)
+        app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind])
         app.state.toolbox.jobs = app.state.jobs
+        # Downloads and originals of jobs that ended before this start go to the trash.
+        app.state.library_add.tidy(app.state.jobs)
         app.state.jobs.start_runner()
         try:
             yield
@@ -308,8 +311,35 @@ async def document_table(request: Request, payload: dict[str, Any]) -> dict[str,
 
 @app.post("/api/library/delete")
 def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
-    request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
-    return asset_page(request, "unstructured")
+    """One version from the Library view ({"id", "version"}), or /library delete ({"ids", "version", "check"}):
+    with check, only what the confirmation shows."""
+    store = request.app.state.assets
+    if "ids" not in payload:
+        store.move_to_trash(payload.get("id"), payload.get("version"))
+        return asset_page(request, "unstructured")
+    if payload.get("check") is True:
+        found = store.named_documents(payload.get("ids"), payload.get("version"))
+        # The same order as found, each with the sessions that used it.
+        documents = request.app.state.sessions.attach({"assets": [asset for asset, _ in found]})["assets"]
+        shown = []
+        for asset, (_, numbers) in zip(documents, found, strict=True):
+            shown.append({
+                "id": asset["id"], "title": asset["title"], "sessions": asset["sessions"],
+                "collections": asset["collections"], "versions": numbers, "all": len(numbers) == len(asset["versions"]),
+                "bytes": sum(version["bytes"] for version in asset["versions"] if version["number"] in numbers),
+                "busy": store.busy_with(asset["id"]),
+            })
+        return {"result": {"documents": shown}}
+    return {"result": {"moved": store.delete_documents(payload.get("ids"), payload.get("version"))}}
+
+
+@app.post("/api/library/reconvert")
+async def reconvert_documents(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """Converts the originals of documents again: a library_reconvert job, which waits for Start."""
+    number = await asyncio.to_thread(
+        request.app.state.library_reconvert.create, request.app.state.jobs, payload,
+        payload.get("session") if isinstance(payload.get("session"), str) else None)
+    return {"result": {"job": number}}
 
 
 # Collections of documents and tables (collection_store.py). A collection is named by its name or short id.

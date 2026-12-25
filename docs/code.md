@@ -44,7 +44,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
 | `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, and what a restart does |
 | `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
-| `src/backend/earth_explorer/library_add.py` | `/library add`: the kind of job that scans files and folders, makes the overview, and converts each file |
+| `src/backend/earth_explorer/library_add.py` | `/library add` and `/library reconvert`: the kinds of job that scan files, folders and addresses, make the overview, and convert each file |
 | `src/backend/earth_explorer/workers.py` | Starts the worker process, and ends it when it stops, takes too long or uses too much memory |
 | `src/backend/earth_explorer/sessions.py` | Writes the session logs, and keeps their index in the catalogue |
 | `src/backend/earth_explorer/store/__init__.py` | Makes `store` a package |
@@ -57,6 +57,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0003_jobs.sql` | Jobs, their items and attempts, and a revision counter for each list |
 | `src/backend/earth_explorer/store/migrations/0004_library_add.sql` | Files in the library: sources, the requests and items of `/library add`, and the warnings of conversions |
 | `src/backend/earth_explorer/store/migrations/0005_collections.sql` | Collections, their members and their topics |
+| `src/backend/earth_explorer/store/migrations/0006_addresses_and_reconvert.sql` | Downloads of addresses in `/library add`, and the jobs of `/library reconvert` |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 | `src/backend/scripts/extract_locations_gliner2.py` | Finds place names in Docling JSON with GLiNER2 |
 | `src/backend/scripts/extract_locations_nuextract2.py` | The same with NuExtract 2.0 |

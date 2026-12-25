@@ -171,6 +171,15 @@ function registerHandlers(backend) {
     }
     return backend.addFiles(body);
   });
+  // /library delete (with check: only what the confirmation shows) and /library reconvert.
+  const documentsIn = (body) => {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new Error("Give the documents.");
+    }
+    return body;
+  };
+  handle("library:deleteDocuments", ([body]) => backend.deleteDocuments(documentsIn(body)));
+  handle("library:reconvert", ([body]) => backend.reconvert(documentsIn(body)));
   // On Windows and Linux the dialog chooses folders only, as it can't choose both there.
   handle("library:pickFiles", async (_args, page) => {
     const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(page), {

@@ -634,6 +634,69 @@ async function boot() {
     });
   }
 
+  // /library reconvert: a job that waits for Start, with its card in the chat.
+  async function reconvert(text) {
+    const conversation = active;
+    const { job } = await call("reconvert", { ...documentRequest(text, true), session: conversation.id });
+    conversation.started = true;
+    createJobCard({
+      bubble: conversation.addBubble("", "bot"), call, number: job,
+      record: (entry) => conversation.record(entry),
+      onShow: (number) => {
+        layout.showView("jobs");
+        jobPanel.open(number).catch(showError);
+      },
+    });
+  }
+
+  // /library delete: what would move to the trash, and a confirmation in the chat.
+  async function deleteDocuments(text) {
+    const request = documentRequest(text);
+    const { documents } = await call("deleteDocuments", { ...request, check: true });
+    const lines = documents.map((item) => {
+      const what = item.all ? `${item.versions.length === 1 ? "1 version" : `all ${item.versions.length} versions`}`
+        : `version ${item.versions.join(", ")}`;
+      const used = item.sessions.length
+        ? ` Used in ${item.sessions.length === 1 ? "1 session" : `${item.sessions.length} sessions`}: ${item.sessions.map((session) => `“${session.summary ?? session.started}”`).join(", ")}.` : "";
+      const collections = item.collections.length
+        ? ` In ${item.collections.length === 1 ? "1 collection" : `${item.collections.length} collections`}: ${item.collections.map(({ name }) => `“${name}”`).join(", ")}.` : "";
+      const busy = item.busy ? ` Job ${item.busy} writes to it now.` : "";
+      return `“${item.title}” (${item.id.slice(0, 8)}), ${what}, ${formatSize(item.bytes)}.${used}${collections}${busy}`;
+    });
+    const busy = documents.find((item) => item.busy)?.busy;
+    if (busy) {
+      // The backend refuses it: say what to do first.
+      active.addMessage([...lines, `Wait for job ${busy}, or end it with /jobs stop ${busy.slice(1)} or /jobs cancel ${busy.slice(1)}, and delete then.`].join("\n"));
+      return;
+    }
+    const bubble = active.addBubble(["Move to the trash:", ...lines, "The files on your disk stay as they are."].join("\n"), "bot");
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "text-button";
+    keep.textContent = "Cancel";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "text-button danger";
+    remove.textContent = "Move to the trash";
+    const actions = document.createElement("p");
+    actions.append(remove, " ", keep);
+    bubble.append(actions);
+    keep.addEventListener("click", () => actions.replaceChildren("Nothing was moved."));
+    remove.addEventListener("click", async () => {
+      remove.disabled = true;
+      try {
+        const { moved } = await call("deleteDocuments", request);
+        actions.replaceChildren(`Moved ${moved === 1 ? "1 version" : `${moved} versions`} to the trash.`);
+        if (!libraryView.classList.contains("hidden-view")) {
+          await libraryPanel.load();
+        }
+      } catch (error) {
+        remove.disabled = false;
+        actions.append(` ${error.message}`);
+      }
+    });
+  }
+
   // "12" or "#12".
   function jobNumber(text) {
     const match = /^#?(\d{1,9})$/.exec(text.trim());
@@ -859,6 +922,8 @@ async function boot() {
         await jobPanel.load("library_add");
       },
       add: (text) => addToLibrary(libraryRequest(text)),
+      delete: (text) => deleteDocuments(text),
+      reconvert: (text) => reconvert(text),
     },
     collections: {
       async list(topic) {

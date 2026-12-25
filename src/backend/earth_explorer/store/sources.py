@@ -30,9 +30,13 @@ def source_id(db: sqlite3.Connection, kind: str, locator: str, create: bool = Fa
 
 
 def bound_to(db: sqlite3.Connection, kind: str, locator: str) -> str | None:
+    """The document of a source. A web page that read_webpage saved has no binding: its address is its key."""
     row = db.execute("""
         SELECT b.asset_id FROM source_bindings b JOIN sources s ON s.source_id = b.source_id
         WHERE s.kind = ? AND s.locator = ? AND b.unbound IS NULL""", (kind, locator)).fetchone()
+    if not row and kind == "web" and source_id(db, kind, locator) is None:
+        row = db.execute("SELECT asset_id FROM assets WHERE kind = 'document' AND origin_key = ? "
+                         "ORDER BY state = 'live' DESC, updated DESC LIMIT 1", (f"web:{locator}",)).fetchone()
     return row[0] if row else None
 
 
@@ -83,7 +87,8 @@ def decide(db: sqlite3.Connection, kind: str, locator: str, sha256: str, again: 
             return Decision("version" if again else "trash", bound, row["title"])
         if current_digest(db, bound) == sha256:
             return Decision("version" if again else "unchanged", bound, row["title"])
-        others = len(sources_of(db, bound)) - 1
+        # A changed copy splits off. An address is its document's identity: a change is always a new version.
+        others = len(sources_of(db, bound)) - 1 if kind == "file" else 0
         return Decision("split" if others else "version", None if others else bound, row["title"])
     found = with_digest(db, sha256)
     if found:

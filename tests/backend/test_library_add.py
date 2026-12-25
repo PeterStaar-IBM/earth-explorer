@@ -249,7 +249,7 @@ class LibraryAddTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT locator FROM library_add_roots WHERE job_no = ?",
                                             (job_no,)).fetchone()[0], str(notes))
         refused = {
-            "~/nothing": "is not there", "https://example.org/a.pdf": "comes later",
+            "~/nothing": "is not there", "https://me:secret@example.org/a.pdf": "can't be read", "https:///a.pdf": "can't be read",
             "ftp://example.org/a.pdf": "not supported", "file://server/share/a.pdf": "not supported",
             str(self.root / "home"): "data of Earth Explorer",
         }
