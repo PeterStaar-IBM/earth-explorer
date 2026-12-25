@@ -40,6 +40,9 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/editing.py` | The kinds of column, the values that fit them, and edits |
 | `src/backend/earth_explorer/charts.py` | Calculates the numbers behind a chart |
 | `src/backend/earth_explorer/documents.py` | Reads web pages safely, converts them with Docling, and reads documents |
+| `src/backend/earth_explorer/formats.py` | The formats of documents that the library reads, and how the format of a file is found |
+| `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
+| `src/backend/earth_explorer/workers.py` | Starts the worker process, and ends it when it stops, takes too long or uses too much memory |
 | `src/backend/earth_explorer/sessions.py` | Writes the session logs, and keeps their index in the catalogue |
 | `src/backend/earth_explorer/store/__init__.py` | Makes `store` a package |
 | `src/backend/earth_explorer/store/database.py` | The catalogue: its connections, its one writer, its migrations and backups |
