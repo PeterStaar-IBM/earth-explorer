@@ -42,6 +42,8 @@ from earth_explorer.store.database import Catalogue, now
 from earth_explorer.tables import describe_table, read_items, read_rows
 
 MAX_PAGE_ROWS = 500
+# The text that a list is filtered by.
+MAX_QUERY_LENGTH = 200
 STRUCTURED = "structured"
 UNSTRUCTURED = "unstructured"
 # The API says structured and unstructured, the catalogue says table and document.
@@ -1133,19 +1135,33 @@ class AssetStore:
     # Lists in pages, and one item by its reference
 
     def list_page(self, kind: str = STRUCTURED, cursor: Any = None, limit: Any = None,
-                  collection: str | None = None) -> dict[str, Any]:
+                  collection: str | None = None, query: Any = None) -> dict[str, Any]:
         """The assets of one kind, latest first, a page at a time. The first page also has the total count and size.
 
         The descriptions of collections are left out: they show with their collection. collection: only the members
-        of the collection with this id.
+        of the collection with this id. query: only the assets with this text in their title, their path or address,
+        or the name of a collection that they are in (case is ignored for A to Z).
         """
-        size, name, key = pages.page_size(limit), f"assets:{kind}{':' + collection if collection else ''}", ("updated", "asset_id")
+        query = query.strip()[:MAX_QUERY_LENGTH] if isinstance(query, str) else ""
+        name = f"assets:{kind}{':' + collection if collection else ''}"
+        if query:
+            name += f":q{hashlib.sha256(query.encode()).hexdigest()[:16]}"
+        size, key = pages.page_size(limit), ("updated", "asset_id")
         after = pages.decode(cursor, name, key)
         # Which assets: the same for the page and for the total.
         chosen, values = "kind = ? AND origin_type != 'collection'", [KINDS[kind]]
         if collection:
             chosen += " AND asset_id IN (SELECT asset_id FROM collection_members WHERE collection_id = ?)"
             values.append(collection)
+        if query:
+            pattern = "%" + re.sub(r"([\\%_])", r"\\\1", query) + "%"
+            chosen += (
+                " AND (title LIKE ? ESCAPE '\\'"
+                " OR asset_id IN (SELECT asset_id FROM acquisitions WHERE locator LIKE ? ESCAPE '\\')"
+                " OR asset_id IN (SELECT m.asset_id FROM collection_members m JOIN collections c USING (collection_id)"
+                " WHERE c.state = 'live' AND c.name LIKE ? ESCAPE '\\'))"
+            )
+            values += [pattern] * 3
         condition, page_values = chosen, list(values)
         if after:
             condition += " AND (updated, asset_id) < (?, ?)"

@@ -470,7 +470,7 @@ One row for each log.
 | --- | --- |
 | `session_id` | The id in the first line of the log. Primary key. A log from before sessions had an id gets `file:<name>`, and the API shows its id as empty |
 | `file` | The name of the log in `sessions/`. Unique |
-| `title` | The first question, or else the first `/go`, or else the commands that were used |
+| `title` | The first question, or else the first `/go`, or else the commands that were used. Commands that only open a view, such as `/library` or `/jobs list`, are left out, and paths in the home folder start with `~` (migration 9 made the index again for this) |
 | `title_source` | `question`, `go` or `commands`: a better source replaces the title |
 | `created`, `updated` | The time of the first and of the last entry |
 | `model` | The model of the last answer |

@@ -194,10 +194,11 @@ async def save_tool(request: Request, payload: dict[str, Any]) -> dict[str, Any]
 
 
 def asset_page(request: Request, kind: str, cursor: str | None = None, limit: int | None = None,
-               collection: str | None = None) -> dict[str, Any]:
-    """A page of a list, with the sessions that used each asset on it; or only the members of a collection."""
+               collection: str | None = None, query: str | None = None) -> dict[str, Any]:
+    """A page of a list, with the sessions that used each asset on it; or only the members of a collection, or only
+    the assets that have a text in their title, path or collection."""
     chosen = request.app.state.collections.read(collection) if collection else None
-    found = request.app.state.assets.list_page(kind, cursor, limit, chosen["id"] if chosen else None)
+    found = request.app.state.assets.list_page(kind, cursor, limit, chosen["id"] if chosen else None, query)
     if chosen:
         found["collection"] = chosen
     return {"result": request.app.state.sessions.attach(found)}
@@ -265,8 +266,8 @@ def found_document(request: Request, reference: Any) -> tuple[dict[str, Any], di
 
 @app.get("/api/library")
 def list_library(request: Request, cursor: str | None = None, limit: int | None = None,
-                 collection: str | None = None) -> dict[str, Any]:
-    return asset_page(request, "unstructured", cursor, limit, collection)
+                 collection: str | None = None, query: str | None = None) -> dict[str, Any]:
+    return asset_page(request, "unstructured", cursor, limit, collection, query)
 
 
 @app.post("/api/library/add")

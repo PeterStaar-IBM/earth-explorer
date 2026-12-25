@@ -84,6 +84,19 @@ class CollectionTest(unittest.TestCase):
                          [{"id": made["id"], "name": "Tarim Basin", "path": "2019/tarim.html"}])
         self.assertEqual(len(self.assets.list_page("unstructured", collection=made["id"])["assets"]), 2)
         self.assertEqual(self.assets.list_page("structured", collection=made["id"])["total"], 1)
+        # The filter of the list: a title, an address, or the name of a collection; % and _ are plain text.
+        listed = lambda query: sorted(asset["title"] for asset in self.assets.list_page("unstructured", query=query)["assets"])
+        self.assertEqual(listed("JUNG"), ["Junggar"])
+        self.assertEqual(listed("example.org/tarim"), ["Tarim"])
+        self.assertEqual(listed("tarim basin"), ["Junggar", "Tarim"])
+        self.assertEqual(listed("%"), [])
+        self.assertEqual(listed("  "), ["Junggar", "Tarim"])
+        self.assertEqual(self.assets.list_page("unstructured", query="example.org")["total"], 2)
+        self.assertEqual(self.assets.list_page("unstructured", collection=made["id"], query="jung")["total"], 1)
+        first = self.assets.list_page("unstructured", limit=1, query="a")
+        with self.assertRaises(AppError):
+            self.assets.list_page("unstructured", cursor=first["next_cursor"], limit=1, query="r")
+        self.assertEqual(len(self.assets.list_page("unstructured", cursor=first["next_cursor"], limit=1, query="a")["assets"]), 1)
         # An item can be in several collections.
         self.collections.create("Basins")
         self.collections.add("Basins", [page["id"]])
