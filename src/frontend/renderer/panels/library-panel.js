@@ -303,7 +303,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
         tableBox.querySelector("summary").textContent = `${count(tables.length, "table")}: save one as a table to query it, chart it or edit it`;
         tableBox.querySelector(".document-table-list").replaceChildren(...tables.map((table) => drawTable(asset, version, table)));
         // Each document opens on its pages. One without page images has only its text, so there is no choice.
-        opened = { name, data, pages };
+        opened = { name, data, pages, reference: version.reference };
         show = "pages";
         showGroup.hidden = !pages;
         startViewer();
@@ -598,7 +598,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       return listDocuments();
     }
 
-    return { load, open, refresh };
+    // The reference of the open document, for the chat, or null.
+    return { load, open, refresh, get shown() { return opened?.reference ?? null; } };
   }
 
   return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel };

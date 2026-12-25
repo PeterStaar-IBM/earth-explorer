@@ -457,7 +457,9 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
 @app.post("/api/chat")
 async def chat(request: Request, payload: dict[str, Any]) -> StreamingResponse:
     name = str(payload.get("model") or "")
-    events = models.chat(request.app.state.client, request.app.state.toolbox, name, payload.get("messages"))
+    events = models.chat(
+        request.app.state.client, request.app.state.toolbox, name, payload.get("messages"), payload.get("screen"),
+    )
     return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
 
 

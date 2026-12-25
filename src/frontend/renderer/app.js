@@ -398,7 +398,7 @@ async function boot() {
   function addSession(options) {
     const session = createConversation({
       ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
-      onCollection: (wanted) => openCollection(wanted), home: () => homeFolder,
+      onCollection: (wanted) => openCollection(wanted), home: () => homeFolder, screen: whatIsOnScreen,
     });
     open.set(session.id, session);
     chats.append(session.element);
@@ -620,6 +620,17 @@ async function boot() {
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
     onAddFiles: (request) => addToLibrary(request).catch(showError),
   });
+  // The document or table that is open left of the chat, so that the model knows what "this document" means.
+  function whatIsOnScreen() {
+    if (!libraryView.classList.contains("hidden-view") && libraryPanel.shown) {
+      return { document: libraryPanel.shown };
+    }
+    if (!assetsView.classList.contains("hidden-view") && assetPanel.shown) {
+      return { table: assetPanel.shown };
+    }
+    return null;
+  }
+
   function showLibrary() {
     layout.showView("library");
     libraryPanel.load().catch(showError);

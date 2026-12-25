@@ -18,6 +18,7 @@ Good to know:
 - **A faster first answer with Ollama:** when the app starts or you choose a model, it loads the model and lets it read the system prompt. You can already ask questions while the chat says "getting ready". The model stays in memory for 30 minutes after its last use. To free memory sooner, add for example `keep_loaded_minutes: 10` to `.local/config/models.yaml`.
 - Ollama and LM Studio report what their models can do. For other servers, the panel says that this isn't known.
 - While a model is in use, plain text goes to the model. `/go <place>` still searches directly.
+- **The model knows what is open left of the chat:** a document in the Library or a table in Assets. Ask "who are the authors of this document?" or "how many rows does this table have?" The app sends only its id. The model reads the document or table with its tools.
 - The line above the input shows what the app is waiting for and how long: loading the model, the model's reply, or a service such as Overpass.
 - You can follow the model's thinking as it happens. It stays open afterwards; click its title to fold it away.
 - A new message stops the reply that is being written.

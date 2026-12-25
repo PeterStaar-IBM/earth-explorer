@@ -28,7 +28,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/models/use` | `{"name": <model or null>}` | Uses a model, or none |
 | `POST /api/models/thinking` | `{"name": …, "level": …}` | Sets how much a model thinks |
 | `POST /api/models/prepare` | `{"name": …}` | Loads the model and lets it read the system prompt. Streams JSON lines |
-| `POST /api/chat` | `{"model": …, "messages": [...]}` | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
+| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"document": "3f0c1a2b_v1"}}` (`screen` is optional: the document or table open left of the chat) | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
 
 ### Services and tools
 
@@ -115,7 +115,7 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `backend:saveService` | `saveService(id, changes)` | `POST /api/services/save` |
 | `backend:tools` | `tools()` | `GET /api/tools` |
 | `backend:saveTool` | `saveTool(name, enabled)` | `POST /api/tools/save` |
-| `backend:chat` | `chat(session, model, messages, onEvent)` | `POST /api/chat`. Each event comes to `onEvent` on the `chat-event` channel, and is written to the session log |
+| `backend:chat` | `chat(session, model, messages, screen, onEvent)` | `POST /api/chat`. Each event comes to `onEvent` on the `chat-event` channel, and is written to the session log |
 | `backend:stopChat` | `stopChat(session)` | Stops the answer of a session |
 | `backend:assetMarkers` | `assetMarkers(assets, selection)` | `POST /api/assets/markers` |
 | `backend:assetRows` | `assetRows(page)` | `POST /api/assets/rows` |

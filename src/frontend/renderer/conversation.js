@@ -2,7 +2,7 @@
 // Sessions that aren't on screen keep working, and are up to date when they are shown again.
 function createConversation({
   id, title = null, started = false, call, debug, onChange, onMap, onTable, onDocument, onChart, onCollection,
-  home = () => "",
+  home = () => "", screen = () => null,
 }) {
   const element = document.createElement("section");
   element.className = "chat-log";
@@ -321,7 +321,7 @@ function createConversation({
     conversation.answering = true;
     setStatus(loading ? `Loading ${model} into memory…` : `Waiting for ${model}…`);
     try {
-      const { messages } = await call("chat", id, model, [...turns.flat(), question], (event) => {
+      const { messages } = await call("chat", id, model, [...turns.flat(), question], screen(), (event) => {
         if (current === latestAnswer) {
           handle(event);
         }

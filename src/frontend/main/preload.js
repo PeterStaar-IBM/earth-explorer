@@ -56,8 +56,8 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   homeFolder: () => ipcRenderer.invoke("app:homeFolder"),
   // The path of a file that was dropped on the window.
   pathForFile: (file) => webUtils.getPathForFile(file),
-  // Calls onEvent while the model works. The result has the new messages.
-  chat: async (session, model, messages, onEvent) => {
+  // Calls onEvent while the model works. The result has the new messages. screen: what is open left of the chat.
+  chat: async (session, model, messages, screen, onEvent) => {
     const id = (chats += 1);
     const listener = (_event, eventId, data) => {
       if (eventId === id) {
@@ -66,7 +66,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
     };
     ipcRenderer.on("chat-event", listener);
     try {
-      return await ipcRenderer.invoke("backend:chat", id, session, model, messages);
+      return await ipcRenderer.invoke("backend:chat", id, session, model, messages, screen);
     } finally {
       ipcRenderer.removeListener("chat-event", listener);
     }

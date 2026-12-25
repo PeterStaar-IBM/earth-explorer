@@ -226,6 +226,21 @@ test("Wikidata queries, web search and web pages become tables and documents", {
   const system = chats.at(-1).messages[0].content;
   assert.match(system, /query_wikidata/);
   assert.match(system, /search_web/);
+  assert.doesNotMatch(system, /On screen now/);
+
+  // The document or table open left of the chat: "this document" means it. The title comes from the library.
+  const told = async (screen) => {
+    await backend.chat("Test", [{ role: "user", content: "who wrote this?" }], () => {}, null, undefined, screen);
+    return chats.at(-1).messages[0].content;
+  };
+  const shown = `${left.assets[0].id.slice(0, 8)}_v1`;
+  assert.match(await told({ document: shown }),
+    new RegExp(`reading the document "${left.assets[0].title}" \\(document_id ${shown}\\)\\. .*read_document`));
+  assert.match(await told({ table: ages.asset_id }), new RegExp(`the table ".*" \\(asset_id ${ages.asset_id}, \\d+ rows\\)`));
+  // A reference that is not there, or of the other kind, says nothing.
+  for (const screen of [{ document: document }, { document: ages.asset_id }, { table: shown }, { document: 7 }, "x"]) {
+    assert.doesNotMatch(await told(screen), /On screen now/);
+  }
   // /services checks a search with "earth".
   assert.deepEqual(searches.filter((query) => query !== "earth"), ["geologic time scale", "ages"]);
 });

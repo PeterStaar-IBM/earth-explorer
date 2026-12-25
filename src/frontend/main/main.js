@@ -96,7 +96,7 @@ function registerHandlers(backend) {
   for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "thumbnail", "documentTable", "jobs", "job", "jobItems", "changeJob", "collections", "collectionMembers", "changeCollection"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }
-  handle("backend:chat", async ([chatId, id, model, messages], page) => {
+  handle("backend:chat", async ([chatId, id, model, messages, screen], page) => {
     const session = findSession(id, page);
     stopAnswer(session);
     const answer = session.recorder.startAnswer(model);
@@ -117,7 +117,7 @@ function registerHandlers(backend) {
         if (entry.type === "api_request" || entry.type === "api_response") {
           send({ service: { name: entry.service, waiting: entry.type === "api_request" } });
         }
-      }, controller.signal);
+      }, controller.signal, screen);
       answer.finish("complete");
       return result;
     } catch (error) {

@@ -96,9 +96,13 @@ const { createAssetPanel } = (() => {
       }
     }
 
+    // The reference of the open table, for the chat.
+    let shown = null;
+
     function closeTable() {
       details.hidden = true;
       list.hidden = false;
+      shown = null;
     }
 
     function openTable(asset, version, chart = null, options = {}) {
@@ -129,6 +133,7 @@ const { createAssetPanel } = (() => {
       }
       const newest = version.number === asset.versions.at(-1).number;
       const searched = asset.origin?.type === "search";
+      shown = version.reference;
       return table.open(version.reference, { editable: newest && !searched, copyable: searched || !newest }, options);
     }
 
@@ -256,7 +261,7 @@ const { createAssetPanel } = (() => {
       return listAssets();
     }
 
-    return { load, open, get unsaved() { return table.unsaved; } };
+    return { load, open, get unsaved() { return table.unsaved; }, get shown() { return shown; } };
   }
 
   return { createAssetPanel };
