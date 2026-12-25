@@ -1,0 +1,122 @@
+# Using Earth Explorer
+
+Type a place name to fly there, or `/` for the [commands](commands.md). This page is about the rest: chat models, tables, documents and sessions.
+
+## Chat models
+
+Connect a model to ask questions such as *"What is the highest mountain in Switzerland? Show it to me."* The model answers, and can use [tools](tools.md) to search and to change the map.
+
+Type `/model` to open the Models panel:
+
+- **Choose a model** by clicking it, or type `/model` with its number or part of its name. Ollama and LM Studio appear by themselves when they are running.
+- **Add any other OpenAI-compatible API** with **Add server**. You can edit and remove servers there too.
+- **See what each model can do,** such as using tools or reading images, and **set how much it thinks**. Less thinking gives faster answers.
+
+Good to know:
+
+- Choose a model with **Tools**, or it can't search or use the globe.
+- **A faster first answer with Ollama:** when the app starts or you choose a model, it loads the model and lets it read the system prompt. You can already ask questions while the chat says "getting ready". The model stays in memory for 30 minutes after its last use. To free memory sooner, add for example `keep_loaded_minutes: 10` to `.local/config/models.yaml`.
+- Ollama and LM Studio report what their models can do. For other servers, the panel says that this isn't known.
+- While a model is in use, plain text goes to the model. `/go <place>` still searches directly.
+- The line above the input shows what the app is waiting for and how long: loading the model, the model's reply, or a service such as Overpass.
+- You can follow the model's thinking as it happens. It stays open afterwards; click its title to fold it away.
+- A new message stops the reply that is being written.
+- Your conversation is sent to the server you choose.
+
+<details>
+<summary><b>Edit the settings file by hand</b></summary>
+
+The app saves servers, thinking levels and the model in use in `.local/config/models.yaml`. Git ignores `.local/`. It can contain API keys, so to keep them out of it, refer to an environment variable instead. See [`config/models.example.yaml`](config/models.example.yaml).
+
+```yaml
+default: Gateway                  # the model in use
+
+models:
+  - name: Gateway
+    url: https://gateway.example.com/v1
+    model: my-model               # leave out to list every model on the server
+    api_key: ${GATEWAY_API_KEY}   # read from an environment variable
+
+thinking:                         # off, on, minimal, low, medium, high, xhigh or max
+  Gateway: low
+```
+
+Type `/model` again after changing the file.
+
+</details>
+
+## Tables
+
+Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved as a table. Type `/assets` to see the tables, 50 at a time and the latest first, with the sessions that use them. **Show more** shows the next 50; if a table was saved in the meantime, **Refresh** shows it at the top.
+
+- **Open table** shows the rows, also from the chat. Click a column to sort by it.
+- **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table of properties with name, date, address, coordinate, price, type: apartment|house|ground and url". A table with the columns `latitude` and `longitude`, or a `coordinate` column, can be shown on the globe.
+- **Make your own tables with New table,** then add columns and rows. Columns can hold text, numbers, whole numbers, yes or no, dates, dates with a time, links, coordinates such as `46.54, 10.13`, or a choice of fixed options such as `rent, buy`. Values that don't fit are refused when you save, with the row and the column.
+- **Edit** changes the cells, adds and deletes rows, and renames, adds, deletes or changes columns. **Save** makes a new version; **Cancel** throws the changes away. In the app you can edit tables of up to 5,000 rows; in the chat ("raise the price of Casa Rossa to 450,000", "delete the rentals") up to 50,000.
+- **Search results don't change.** **Edit a copy** makes a table of them that you can change. Older versions can be copied the same way.
+- **How it was made** shows the SQL of a calculated table, and the tables it came from.
+- **Ask for charts in the chat,** such as "make a histogram of their distances" or "a bar chart of how many are in each town". The chart appears in the chat, with how many rows have no value. Point at a bar to see its numbers. **Open larger** shows it above its table.
+- **Click a bar or column of a chart to see its rows on the globe.** Click it again to see all rows. This works for histograms and bar charts of tables with a position.
+- **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
+- **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
+- **Delete moves a version to `.local/trash/`.** The app never empties this folder. To put a version back, see [data.md](data.md#the-trash).
+- **Any session can use a table:** click **Show on the globe**.
+- **If a new search fails,** the model gets the older results, and is told so.
+
+Each version of a table is a folder in `.local/assets/<id>/v<n>/` with a `data.parquet`, and `areas.json.gz` for the shapes of the areas of a search. Python, R and DuckDB can read Parquet files. Each search result has its position, area and link. OpenStreetMap results also have all their tags, with a column for each common one. What is known of each table, such as its title, its columns and the search that made it, is in the catalogue (see [database.md](database.md)).
+
+OpenStreetMap data has a [license](https://www.openstreetmap.org/copyright) that also applies when you share a table.
+
+## Library
+
+Web pages that you or a model read are saved as documents. Type `/library` to see them, 50 at a time and the latest first.
+
+- **Add web page** reads a page by its address. A model does the same with `read_webpage`, such as "read https://en.wikipedia.org/wiki/Geologic_time_scale and make a table of its periods".
+- [Docling](https://github.com/docling-project/docling) converts the page. Menus, sidebars and footers are left out.
+- **Open** shows the document in the [DocLang viewer](https://github.com/doclang-project/viewer). A document with page images, such as a converted PDF, opens beside its pages; one without, such as a web page, opens for reading. The viewer remembers it when you change its panes.
+- Above the viewer are the tables of the document. **Save as table** makes one of them a table, which you can query, chart, edit and show on the globe.
+- **The same page is read again after a day,** as a new version. Ask the model to read it again sooner.
+- Only public web pages are read: not pages on your computer or local network, and not PDFs yet.
+
+Each document is a folder in `.local/assets/` with a `document.dclx` for each version: a DocLang archive with the converted document and the original page.
+
+## Sessions
+
+Each session has its own chat, memory and map. The name above the chat is the first question.
+
+- **Start one** with **+**, `/new` or ⌘N (Ctrl+N).
+- **Switch** by clicking the name, with `/switch`, or with ⌘K (Ctrl+K). The map returns to where you left it. What you were typing stays too.
+- **Sessions keep working in the background.** The header shows how many are answering or have a new answer.
+- **Saved sessions continue where they stopped,** also after a restart. The model remembers the last 10 questions. Results that it found before the restart are still on the map, and it can use them again.
+- All sessions use the same model. Local servers such as Ollama often write one answer at a time, so another session may have to wait for its turn. Searches do run at the same time.
+
+Each session is saved as its own file in `.local/sessions/`. Type `/sessions` to see them, latest first and 50 at a time, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches. See [sessions.md](sessions.md) for the format.
+
+## Find places in PDFs
+
+These tools run separately from the app. The first run installs large machine-learning libraries and downloads models.
+
+**1. Convert a PDF to JSON** with [Docling](https://github.com/docling-project/docling):
+
+```bash
+uv run --project src/backend --locked --group documents \
+  python src/backend/scripts/process_pdf_docling.py --input /path/to/report.pdf
+```
+
+This writes `src/backend/output/report.docling.json`.
+
+**2. Extract the locations to CSV** with one of three scripts:
+
+| Script | Model | Needs |
+| --- | --- | --- |
+| `extract_locations_gliner2.py` | `fastino/gliner2-base-v1` | Nothing extra |
+| `extract_locations_nuextract2.py` | `numind/NuExtract-2.0-2B` | Nothing extra; runs code from the model repository |
+| `extract_locations_gpt_oss_lmstudio.py` | `openai/gpt-oss-20b` | [LM Studio](https://lmstudio.ai/) server running with the model loaded |
+
+```bash
+uv run --project src/backend --locked --group documents \
+  python src/backend/scripts/extract_locations_gliner2.py \
+  --input-json src/backend/output/report.docling.json
+```
+
+The CSV is saved next to the input file. Run any script with `--help` for its options.

@@ -1,0 +1,66 @@
+# Session logs
+
+Each session is saved as its own file in `.local/sessions/`, such as `2026-12-17_06-11-31.jsonl`. The name is the local time of its first entry. Type `/sessions` to see them, latest first and 50 at a time, and click one to see what happened, step by step. **Continue** opens the session again, without repeating its searches.
+
+The files stay on your computer, and Git ignores them. The app never deletes them. A session without a question or a place doesn't get a file.
+
+## How a line is written
+
+The Electron app sends each entry to the backend (`src/frontend/main/session-log.js`, one queue for each session). The backend (`src/backend/earth_explorer/sessions.py`) writes, in this order:
+
+1. **The data file** of the entry, if it has large data: a new file in `<name>.data/`, never over an old one.
+2. **The line**, then `fsync`: the entry is on the disk before the app goes on.
+3. **The index** in the catalogue, in one transaction (see [database.md](database.md#sessions)).
+
+The answer goes back to the app only after the index. Each request has an id; a request that is sent again (after a time-out) is written once.
+
+The index reads the log from the end of what it has read before (`indexed_bytes`), so it always agrees with the file, also when a transaction failed. At start, it catches up with each log. If the app stopped in the middle of a line, that cut-off line is moved to a file such as `2026-12-17_06-11-31.jsonl.damaged-1`, and the log ends at the last whole line.
+
+**Held entries.** What happens by itself at the start of a session, such as the system prompt or loading the model, is held in memory. It is written before the first entry of your own, so a session that you never use gets no file.
+
+At quit, the app waits for the writes of its sessions, for at most 3 seconds, before it stops the backend.
+
+## Entries
+
+Each line is one JSON object with `time` (UTC, ISO 8601) and `type`:
+
+| Type | Contents |
+| --- | --- |
+| `session` | The session's UUID in `id`. Always the first entry. Logs from before December 2026 don't have it |
+| `user` | What you typed, in `text` |
+| `system` | The system prompt and the tools that the model gets. Saved when a model is chosen or the app starts, and again only when they change |
+| `model_load`, `warm_up` | Ollama loaded the model, and the model read the prompt before the first question |
+| `model_request` | A request to the model. The complete request is in `data` |
+| `thinking`, `answer` | What the model thought and wrote, as separate entries in the order they arrived |
+| `model_response` | The end of the model's reply: the reason, the duration and, if the server says so, the tokens used |
+| `tool_call` | A tool that the model used, with its parameters |
+| `api_request`, `api_response` | A request to a service such as Overpass, and the response exactly as it arrived, also for failed attempts |
+| `api_cached` | A place that was already looked up, so no request was needed |
+| `tool_result` | The result that the model got from the tool |
+| `finished` | The end of the answer: complete, stopped or failed, with the duration |
+| `place` | A place shown on the globe, with its coordinates |
+| `asset` | A table or document that was created, updated, reused or shown, with its `id`, `version` and `action` |
+| `circle` | A circle drawn on the globe |
+| `markers` | Results shown on the globe, with their source and number, and the assets they are in |
+| `clear` | The map was cleared |
+| `app` | Other messages from the app |
+
+A question can take several steps, so `model_request` to `tool_result` can repeat. `model` and `tool` entries are from older sessions, which have less detail.
+
+For example:
+
+```json
+{"time":"2026-12-25T09:47:16.522Z","type":"session","id":"71b936b4-5794-4f02-ab38-3ffb7fd51da9"}
+{"time":"2026-12-25T09:47:28.101Z","type":"user","text":"/go Livigno"}
+{"time":"2026-12-25T09:47:29.160Z","type":"place","name":"Livigno, Sondrio, Lombardy, Italy","lat":46.5381734,"lon":10.1359928,"data":"2.json.gz"}
+```
+
+## Large data
+
+Large data is saved next to the log, in a folder such as `2026-12-17_06-11-31.data/`, as `<n>.json.gz`: complete model requests, API responses over 10,000 bytes, and the shapes of highlighted places. The `data` field of the entry has the file name. The map of a saved session needs this folder, and the assets that it used.
+
+A search with many results can take several megabytes.
+
+## What is not saved
+
+API keys are not saved. Map tiles and the status checks in `/services` are not logged.

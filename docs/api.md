@@ -1,0 +1,123 @@
+# API
+
+The window talks to the Electron main process over **IPC**; the main process talks to the backend over **HTTP** on `127.0.0.1`. The window never calls the backend itself. See [architecture.md](architecture.md).
+
+Tests check that every route of the backend and every IPC channel of `main.js` is in this document (`tests/backend/test_docs.py`, `tests/frontend/docs.test.js`).
+
+## HTTP
+
+The backend listens on a random port of `127.0.0.1`. Every request needs the header `Authorization: Bearer <token>`; the main process makes a new token at each start and gives it to the backend in `EARTH_EXPLORER_BACKEND_TOKEN`. A backend that you start by hand without that variable needs no token (see [development.md](development.md#run-the-backend-on-its-own)).
+
+Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"detail": "<a sentence for the user>"}`: status 400 for a wrong request, 401 for a wrong token, and 502 when the work failed, such as a service that didn't answer. A 502 also has `trace`: the requests to services, for the session log.
+
+### General
+
+| Route | Body or parameters | Answer |
+| --- | --- | --- |
+| `GET /health` | – | `{"status": "ok"}` |
+| `GET /api/geocode` | `q`: a place name | The best match, with its coordinates, name, and GeoJSON shape if there is one |
+| `POST /api/query` | `{"action": "geocode", "q": …}` | The same as `GET /api/geocode`. For scripts |
+
+### Models
+
+| Route | Body or parameters | Answer |
+| --- | --- | --- |
+| `GET /api/models` | – | The servers, their models, what each can do, the thinking levels and the model in use |
+| `POST /api/models/save` | `{"original": <name or null>, "server": {…}}` | Adds or changes a server |
+| `POST /api/models/remove` | `{"name": …}` | Removes a server |
+| `POST /api/models/use` | `{"name": <model or null>}` | Uses a model, or none |
+| `POST /api/models/thinking` | `{"name": …, "level": …}` | Sets how much a model thinks |
+| `POST /api/models/prepare` | `{"name": …}` | Loads the model and lets it read the system prompt. Streams JSON lines |
+| `POST /api/chat` | `{"model": …, "messages": [...]}` | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
+
+### Services and tools
+
+| Route | Body or parameters | Answer |
+| --- | --- | --- |
+| `GET /api/services` | – | The services, their addresses, whether they work, and whether a key is set (never the key) |
+| `POST /api/services/save` | `{"id": …, "enabled": …, "url": …, "key": …}` | Changes a service |
+| `GET /api/tools` | – | The tools, whether they are on, and the services they need |
+| `POST /api/tools/save` | `{"name": …, "enabled": …}` | Turns a tool on or off |
+
+### Assets (tables)
+
+| Route | Body or parameters | Answer |
+| --- | --- | --- |
+| `GET /api/assets` | `cursor`, `limit` (both optional) | A page of tables: `directory`, `assets`, `has_more`, `next_cursor`, `changed`; the first page also `total` and `bytes`. See [Pages](database.md#pages) |
+| `GET /api/assets/by-reference/{reference}` | `kind`: `structured` (default) or `unstructured` | `{"asset": …, "version": …}` for a reference such as `3f0c1a2b_v1` |
+| `POST /api/assets/rows` | `{"asset": <reference>, "offset", "limit", "sort", "descending"}` | A page of rows of a table |
+| `POST /api/assets/markers` | `{"assets": [<reference>], "selection": …}` | The rows of tables as markers for the globe |
+| `POST /api/assets/create` | `{"title": …, "columns": [...]}` | Makes an empty table |
+| `POST /api/assets/edit` | `{"asset": <reference>, "columns": [...], "rows": [...]}` | Saves an edit as a new version |
+| `POST /api/assets/copy` | `{"asset": <reference>}` | Makes a table that you can edit from a version |
+| `POST /api/assets/delete` | `{"id": <asset_id>, "version": <number>}` | Moves the version to the trash. Answers with the first page of tables |
+
+### Library (documents)
+
+| Route | Body or parameters | Answer |
+| --- | --- | --- |
+| `GET /api/library` | `cursor`, `limit` | A page of documents, as `GET /api/assets` |
+| `POST /api/library/add` | `{"url": …}` | Reads and converts a web page. Answers with its `reference` and the first page |
+| `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, and its tables |
+| `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
+| `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page |
+
+### Sessions
+
+| Route | Body or parameters | Answer |
+| --- | --- | --- |
+| `POST /api/sessions/append` | `{"id": <uuid>, "file": <name or null>, "entry": {…}, "data"?, "data_gzip"?, "request_id"?}` | Writes one entry (see [sessions.md](sessions.md)). Answers with the file name |
+| `POST /api/sessions/hold` | `{"id", "file", "entry"}` | Holds an entry until the session has a file |
+| `POST /api/sessions/close` | `{"id": …}` | Forgets an open session |
+| `GET /api/sessions` | `cursor`, `limit` | A page of sessions: `directory`, `sessions`, `has_more`, `next_cursor`, `changed`; the first page also `total` |
+| `POST /api/sessions/read` | `{"file": …}` | All entries of a log |
+| `POST /api/sessions/data` | `{"file": …, "name": …}` | The large data of an entry, as text |
+| `POST /api/sessions/show` | `{"file": …, "name": …}` | The large data of an entry, for the globe |
+
+## IPC
+
+`src/frontend/main/preload.js` gives the window `window.earthExplorer`, with one function for each channel. Each call answers `{"result": …}` or `{"error": "<sentence>"}`, and the preload turns an error into an exception. `main.js` answers only the app's own page in its top frame.
+
+| Channel | `window.earthExplorer` | What it does |
+| --- | --- | --- |
+| `backend:status` | `backendStatus()` | Whether the backend runs, or why it stopped |
+| `backend:geocode` | `geocode(session, query)` | `GET /api/geocode`, written to the session log |
+| `backend:models` | `models()` | `GET /api/models` |
+| `backend:saveServer` | `saveServer(original, server)` | `POST /api/models/save` |
+| `backend:removeServer` | `removeServer(name)` | `POST /api/models/remove` |
+| `backend:useModel` | `useModel(name)` | `POST /api/models/use` |
+| `backend:setThinking` | `setThinking(name, level)` | `POST /api/models/thinking` |
+| `backend:prepare` | `prepare(session, name)` | `POST /api/models/prepare`, written to the session log |
+| `backend:services` | `services()` | `GET /api/services` |
+| `backend:saveService` | `saveService(id, changes)` | `POST /api/services/save` |
+| `backend:tools` | `tools()` | `GET /api/tools` |
+| `backend:saveTool` | `saveTool(name, enabled)` | `POST /api/tools/save` |
+| `backend:chat` | `chat(session, model, messages, onEvent)` | `POST /api/chat`. Each event comes to `onEvent` on the `chat-event` channel, and is written to the session log |
+| `backend:stopChat` | `stopChat(session)` | Stops the answer of a session |
+| `backend:assetMarkers` | `assetMarkers(assets, selection)` | `POST /api/assets/markers` |
+| `backend:assetRows` | `assetRows(page)` | `POST /api/assets/rows` |
+| `backend:createAsset` | `createAsset(title, columns)` | `POST /api/assets/create` |
+| `backend:editAsset` | `editAsset(asset, columns, rows)` | `POST /api/assets/edit` |
+| `backend:copyAsset` | `copyAsset(asset)` | `POST /api/assets/copy` |
+| `backend:viewDocument` | `viewDocument(reference)` | `POST /api/library/view` |
+| `backend:documentTable` | `documentTable(reference, table, title)` | `POST /api/library/table` |
+| `assets:list` | `assets(cursor)` | `GET /api/assets`, with the sessions that use each table |
+| `assets:byReference` | `assetByReference(reference)` | `GET /api/assets/by-reference/{reference}` |
+| `assets:delete` | `deleteAsset(id, version)` | `POST /api/assets/delete` |
+| `library:list` | `library(cursor)` | `GET /api/library` |
+| `library:byReference` | `documentByReference(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured` |
+| `library:add` | `addDocument(url)` | `POST /api/library/add` |
+| `library:delete` | `deleteDocument(id, version)` | `POST /api/library/delete` |
+| `session:new` | `newSession()` | Opens a new session. Answers its id |
+| `session:open` | `openSession(file)` | Opens a saved session to continue it |
+| `session:log` | `logEntry(session, entry, data)` | `POST /api/sessions/append` |
+| `session:hold` | `holdEntry(session, entry)` | `POST /api/sessions/hold` |
+| `session:list` | `sessions(cursor)` | `GET /api/sessions` |
+| `session:read` | `session(file)` | `POST /api/sessions/read` |
+| `session:data` | `sessionData(file, name)` | `POST /api/sessions/data` |
+| `session:show` | `showSessionData(file, name)` | `POST /api/sessions/show` |
+| `app:quit` | `quit()` | Closes the app and its backend |
+
+## The DocLang viewer
+
+The viewer is served by the main process at `doclang-viewer://viewer/`, from `vendor/doclang-viewer/` only, with a Content-Security-Policy that reaches nothing outside that folder (`src/frontend/main/viewer-protocol.js`). The Library view loads it in a frame and gives it the document with `postMessage`.

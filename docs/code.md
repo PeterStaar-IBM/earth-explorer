@@ -1,0 +1,101 @@
+# The code
+
+A test checks that every file of `src/` that Git knows is in this document (`tests/backend/test_docs.py`).
+
+```
+src/
+  backend/     the Python backend (FastAPI), and the PDF tools
+  frontend/
+    main/      the Electron main process
+    renderer/  the window: globe, chat and views
+  scripts/     setup and maintenance scripts
+tests/
+  backend/     Python tests of the backend
+  frontend/    tests of the window code, without Electron
+  integration/ tests that start the real backend against local stand-ins for the services
+docs/          this documentation
+vendor/        the DocLang viewer, fetched by setup (Git ignores it)
+.tools/        Node.js and uv for launch.sh, if you put them there (Git ignores it)
+```
+
+## Backend: `src/backend/`
+
+| File | What it does |
+| --- | --- |
+| `src/backend/pyproject.toml` | The Python package, its dependencies and the optional groups (`documents` for the PDF tools) |
+| `src/backend/.python-version` | The Python version that uv uses |
+| `src/backend/uv.lock` | The exact versions of all Python packages |
+| `src/backend/earth_explorer/__init__.py` | Makes `earth_explorer` a package |
+| `src/backend/earth_explorer/main.py` | The HTTP API: its routes, the token check, and the start and stop of the backend |
+| `src/backend/earth_explorer/settings.py` | Reads and saves the settings files, and `AppError`, the errors that the user sees |
+| `src/backend/earth_explorer/paths.py` | The folders of the data home, and its lock |
+| `src/backend/earth_explorer/geocoding.py` | Finds places by name, with Nominatim, Open-Meteo and Wikidata |
+| `src/backend/earth_explorer/place_cache.py` | Remembers places and their borders for 30 days, in `cache.sqlite` |
+| `src/backend/earth_explorer/models.py` | The chat models, `models.yaml`, and an answer with its tool steps |
+| `src/backend/earth_explorer/services.py` | The online services and `services.yaml` |
+| `src/backend/earth_explorer/tools.py` | The tools for chat models |
+| `src/backend/earth_explorer/trace.py` | Reports the requests to services, for the session log |
+| `src/backend/earth_explorer/assets.py` | Saves and reads tables and documents, so that a crash never leaves half a version; the trash |
+| `src/backend/earth_explorer/tables.py` | Reads and writes tables, and runs SQL on them in isolation (DuckDB) |
+| `src/backend/earth_explorer/editing.py` | The kinds of column, the values that fit them, and edits |
+| `src/backend/earth_explorer/charts.py` | Calculates the numbers behind a chart |
+| `src/backend/earth_explorer/documents.py` | Reads web pages safely, converts them with Docling, and reads documents |
+| `src/backend/earth_explorer/sessions.py` | Writes the session logs, and keeps their index in the catalogue |
+| `src/backend/earth_explorer/store/__init__.py` | Makes `store` a package |
+| `src/backend/earth_explorer/store/database.py` | The catalogue: its connections, its one writer, its migrations and backups |
+| `src/backend/earth_explorer/store/pages.py` | Pages of a list, and their cursors |
+| `src/backend/earth_explorer/store/__main__.py` | The trash command: `python -m earth_explorer.store trash` and `restore <move_id>` |
+| `src/backend/earth_explorer/store/migrations/0001_catalogue.sql` | The tables of assets, tables and documents |
+| `src/backend/earth_explorer/store/migrations/0002_sessions.sql` | The index of the session logs |
+| `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
+| `src/backend/scripts/extract_locations_gliner2.py` | Finds place names in Docling JSON with GLiNER2 |
+| `src/backend/scripts/extract_locations_nuextract2.py` | The same with NuExtract 2.0 |
+| `src/backend/scripts/extract_locations_gpt_oss_lmstudio.py` | The same with gpt-oss in LM Studio |
+
+## Main process: `src/frontend/main/`
+
+| File | What it does |
+| --- | --- |
+| `src/frontend/main/main.js` | Opens the window with its security rules, answers the IPC calls, keeps the open sessions, and quits |
+| `src/frontend/main/preload.js` | Gives the window `window.earthExplorer` |
+| `src/frontend/main/backend-process.js` | Starts, watches and calls the backend, and finds the data home |
+| `src/frontend/main/session-log.js` | Sends the entries of a session to the backend, one after the other |
+| `src/frontend/main/session-recorder.js` | Turns the steps of an answer into session log entries |
+| `src/frontend/main/viewer-protocol.js` | Serves the DocLang viewer at `doclang-viewer://viewer/`, from `vendor/doclang-viewer/` only |
+
+## Window: `src/frontend/renderer/`
+
+| File | What it does |
+| --- | --- |
+| `src/frontend/renderer/index.html` | The page, its Content-Security-Policy, and the order of the scripts |
+| `src/frontend/renderer/styles.css` | All styles |
+| `src/frontend/renderer/boot.js` | Loads the app, and shows the diagnostics log and errors at start |
+| `src/frontend/renderer/app.js` | The globe, the chat input, the commands and the views |
+| `src/frontend/renderer/commands.js` | The list of commands and the input parser |
+| `src/frontend/renderer/layout.js` | The views and the chat divider |
+| `src/frontend/renderer/conversation.js` | One session: its chat, answers and memory |
+| `src/frontend/renderer/session-menu.js` | The menu to switch between sessions |
+| `src/frontend/renderer/session-restore.js` | Rebuilds a session from its log |
+| `src/frontend/renderer/results.js` | The results on the globe and the list beside it |
+| `src/frontend/renderer/hexagons.js` | Groups many results into hexagons |
+| `src/frontend/renderer/map-view.js` | Changes between the globe and the flat map, and keeps the map sharp |
+| `src/frontend/renderer/framing.js` | Decides what the camera shows for each place |
+| `src/frontend/renderer/chart-view.js` | Draws charts |
+| `src/frontend/renderer/table-view.js` | Shows and edits the rows of a table |
+| `src/frontend/renderer/list-pager.js` | "Show more" below a list, and "New items · Refresh" when it changed |
+| `src/frontend/renderer/panels/model-panel.js` | The Models view |
+| `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views |
+| `src/frontend/renderer/panels/asset-panel.js` | The Assets view |
+| `src/frontend/renderer/panels/library-panel.js` | The Library view, with the DocLang viewer in it |
+| `src/frontend/renderer/panels/session-panel.js` | The Sessions view |
+| `src/frontend/renderer/viewer/doclang-viewer-config.js` | The settings of the DocLang viewer. Setup copies it over the viewer's own `config.js` |
+
+## Scripts: `src/scripts/`
+
+| File | What it does |
+| --- | --- |
+| `src/scripts/setup.sh` | `npm run setup`: installs everything from the lockfiles |
+| `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |
+| `src/scripts/move-legacy-data.sh` | Moves data from before 25 December 2026 aside (see [data.md](data.md)) |
+
+`launch.sh` at the top starts the app with the Node.js and uv in `.tools/` if they are there.

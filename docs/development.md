@@ -1,0 +1,95 @@
+# Development
+
+## Tests
+
+```bash
+npm test
+```
+
+This runs all tests with `node --test`:
+
+| Folder | What it tests |
+| --- | --- |
+| `tests/frontend/` | The window code (commands, charts, tables, the session log adapter, …), without Electron |
+| `tests/integration/` | The real backend, against local stand-ins for the map services, the web and the chat models. No internet needed |
+| `tests/backend/` | The backend in Python (`unittest`): the catalogue, crashes at each step of a save, the session logs, the pages, and these documents. `python.test.js` runs them |
+
+To run only the Python tests:
+
+```bash
+uv run --project src/backend --no-sync python -B -m unittest discover -s tests/backend
+```
+
+The tests use a new data home in a temporary folder; they never touch `.local/`.
+
+### The documentation tests
+
+`tests/backend/test_docs.py` and `tests/frontend/docs.test.js` fail when the code has something that the documents don't have:
+
+| Code | Must be in |
+| --- | --- |
+| Every table and column of the catalogue and the cache | [database.md](database.md) |
+| Every HTTP route, and every IPC channel of `main.js` | [api.md](api.md) |
+| Every command of `commands.js` | [commands.md](commands.md) |
+| Every tool of `tools.py` | [tools.md](tools.md) |
+| Every service, and every `EARTH_EXPLORER_…` variable | [services.md](services.md) (the test variables here) |
+| Every file of `src/` | [code.md](code.md) |
+
+They check names, not meanings: the reasons and the recovery steps are written by hand.
+
+## Run the backend on its own
+
+```bash
+cd src/backend
+uv run --locked uvicorn earth_explorer.main:app --host 127.0.0.1 --port 8000
+
+curl -X POST http://127.0.0.1:8000/api/query \
+  -H 'Content-Type: application/json' \
+  -d '{"action": "geocode", "q": "France"}'
+```
+
+Without `EARTH_EXPLORER_BACKEND_TOKEN`, it needs no token. It uses the same data home as the app, so close the app first, or set `EARTH_EXPLORER_HOME` to another folder.
+
+| Variable | For |
+| --- | --- |
+| `EARTH_EXPLORER_BACKEND_TOKEN` | The token that every request must send. The app sets it |
+| `EARTH_EXPLORER_TEST_LOCAL_PAGES` | `1` lets the backend read web pages on `127.0.0.1`. Only for the tests |
+
+## Look inside the app
+
+Start it with a debugging port, and connect Chrome DevTools to `http://127.0.0.1:9333`:
+
+```bash
+./launch.sh --remote-debugging-port=9333 --remote-allow-origins=http://127.0.0.1
+```
+
+With `EARTH_EXPLORER_HOME` set to a test folder, it runs beside your normal app.
+
+## Add a migration
+
+1. Add a file `src/backend/earth_explorer/store/migrations/NNNN_name.sql`, with the next number. Use `STRICT` tables, and comment each column whose meaning isn't clear from its name.
+2. **Never change a migration that is in a release.** The backend stops if an applied file changed. Fix a mistake with a new migration.
+3. Add the new tables and columns to [database.md](database.md). The documentation test fails until you do.
+4. Add a test in `tests/backend/` that uses the new tables.
+
+The backend applies the new file at start, after a backup of the catalogue (see [database.md](database.md#migrations)).
+
+## Add a command
+
+1. Add it to `COMMANDS` in `src/frontend/renderer/commands.js`, with its argument and description. `/help` and the suggestions use this list.
+2. Add what it does to `actions` in `src/frontend/renderer/app.js`.
+3. Add it to [commands.md](commands.md), and a test to `tests/frontend/commands.test.js` if it has an argument.
+
+## Add a tool
+
+1. Add a `Tool(...)` to `TOOLS` in `src/backend/earth_explorer/tools.py`: its name, title, summary for `/tools`, description and parameters for the model, the services it needs, and the function that runs it.
+2. A tool that fails in a way that the model can fix raises `ToolError` with a sentence for the model.
+3. A tool that saves rows uses `AssetStore.add_table`, or `AssetStore.add` for a search, so that the table is in the catalogue. Its result has the reference of the table, so that the chat can link to it and the session log has it.
+4. Add it to [tools.md](tools.md), and a test to `tests/integration/tools.test.js` with a stand-in for its service.
+
+## Rules for the data
+
+- Only `paths.py` knows the folders of the data home.
+- Only the backend writes the data home. Change the catalogue only with `Catalogue.write`, in one transaction.
+- Never write into a version folder after it is published. A change is a new version.
+- Never delete: move to the trash.

@@ -61,6 +61,16 @@
 
 **Measured on this Mac** (median of 20): first page 1.3 ms with 1,000 assets and 16.5 ms with 20,000; any later page under 1 ms; lookup by reference 0.3 ms.
 
+## Changes while building step 6
+
+| Change | Why |
+| --- | --- |
+| A new `docs/guide.md` has the use of the app: chat models, tables, the library, sessions and the PDF tools. | The short README had no place for them, and §6 had no document for them. |
+| The model settings are in `guide.md` (chat models), not in `services.md`. | You change them in `/model`, next to the rest of the chat model text. |
+| The doc tests also check every index (`database.md`), service and `EARTH_EXPLORER_…` variable (`services.md` or `development.md`), every file of `src/` (`code.md`), every IPC channel of `preload.js`, and the links and anchors between the documents. | The same kind of drift as the tables and routes. The index test found one index that was missing. |
+| The tests are `tests/backend/test_docs.py` and `tests/frontend/docs.test.js`. | Tables, routes, tools and services are read from Python; commands and channels from JavaScript. |
+| The old README text "each dataset is a folder with an `asset.json`" is corrected. | There is no `asset.json` since step 3. |
+
 ## 1. What there is now
 
 (Inventory of 25 December 2026; version 1 §1 has the details.)
@@ -285,7 +295,7 @@ docs/
 | **3. Catalogue** (done 25 Dec) | §4: migrations, write connection, `storage_operations`, `AssetStore` on SQL, no `asset.json`, `places` to `cache.sqlite`, fixtures of all 8 origins | Crash tests on both sides of rename and commit; two saves of the same search at the same time; all tool tests |
 | **4. Sessions** (done 25 Dec) | §5 | Replay and crash tests; an old-format session file in a test |
 | **5. Pages** (done 25 Dec) | §4.4 in API, IPC, panels and `list_assets` | Link to item 51 opens; 1,000 and 20,000 fake assets: backend page < 100 ms (measured on this Mac) |
-| **6. Docs** | §6 | Doc tests pass |
+| **6. Docs** (done 25 Dec) | §6 | Doc tests pass |
 | **7. Release check** | Start with an empty home; search and save tables; read a web page; trash and restore; stop the backend during a save, start again; resume a conversation; open a link outside the first page; copy `.local/` to another folder and open it with `EARTH_EXPLORER_HOME` | All pass |
 
 The old data moves to `_legacy` in step 2. After step 7, the library plan (jobs and imports) and the ontology plan build on this.
