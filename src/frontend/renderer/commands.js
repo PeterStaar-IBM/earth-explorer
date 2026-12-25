@@ -326,8 +326,52 @@ function collectionRequest(subcommand, text) {
   return { name, words: rest };
 }
 
+// The commands that only open a view, with the name of the view. The chat shows them as one quiet line.
+const VIEW_COMMANDS = {
+  services: "Services", tools: "Tools", assets: "Assets", globe: "Globe", diagnostics: "Diagnostics",
+  "library list": "Library", "library jobs": "Jobs", "collections list": "Collections", "jobs list": "Jobs",
+  "sessions list": "Sessions",
+};
+
+// The view that a command only opens, such as "Library" for /library. Null for every other text.
+function openedView(raw) {
+  const command = typeof raw === "string" && raw.trim().startsWith("/") ? parseInput(raw) : null;
+  if (!command || command.error || command.argument) {
+    return null;
+  }
+  return VIEW_COMMANDS[command.subcommand ? `${command.name} ${command.subcommand}` : command.name] ?? null;
+}
+
+// A path as the chat shows it: ~ for the home folder, and only the last three folders of a long one, such as
+// ~/…/GeoArabia/1996/Vol_1.
+function shortPath(path, home) {
+  const shown = home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path;
+  if (!/^~?\//.test(shown)) {
+    return path;
+  }
+  const parts = shown.split("/");
+  return parts.length > 5 ? [parts[0], "…", ...parts.slice(-3)].join("/") : shown;
+}
+
+// A command with its paths made short. Quoted paths keep their quotes.
+function shortCommand(text, home) {
+  return text.replace(/"[^"]*"|'[^']*'|\S+/g, (word) => {
+    const quote = word.length > 1 && (word[0] === '"' || word[0] === "'") && word.at(-1) === word[0] ? word[0] : "";
+    return `${quote}${shortPath(quote ? word.slice(1, -1) : word, home)}${quote}`;
+  });
+}
+
+// A path for the message box, such as from a drop: in quotes if it has a space or a quote, as splitWords reads it.
+function quotePath(path) {
+  if (!/[\s"']/.test(path)) {
+    return path;
+  }
+  return path.includes('"') ? `'${path}'` : `"${path}"`;
+}
+
 if (typeof module !== "undefined") {
   module.exports = {
     COMMANDS, parseInput, suggestCommands, helpText, splitWords, libraryRequest, collectionRequest, documentRequest,
+    openedView, shortPath, shortCommand, quotePath,
   };
 }

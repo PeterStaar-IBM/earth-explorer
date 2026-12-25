@@ -391,12 +391,14 @@ async function boot() {
   // The sessions that are open, by ID. One of them is on screen.
   const open = new Map();
   let active = null;
+  // The home folder: the chat shows the paths in it as ~/….
+  let homeFolder = "";
   let latestOpening = 0;
 
   function addSession(options) {
     const session = createConversation({
       ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
-      onCollection: (wanted) => openCollection(wanted),
+      onCollection: (wanted) => openCollection(wanted), home: () => homeFolder,
     });
     open.set(session.id, session);
     chats.append(session.element);
@@ -613,11 +615,17 @@ async function boot() {
   const libraryPanel = createLibraryPanel({
     element: libraryView,
     call,
+    home: () => homeFolder,
     onOpenCollection: (collection) => openCollection(collection.id.slice(0, 8)),
     onOpenTable: (reference) => openTable(reference),
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
     onAddFiles: (request) => addToLibrary(request).catch(showError),
   });
+  function showLibrary() {
+    layout.showView("library");
+    libraryPanel.load().catch(showError);
+  }
+
   // A job or a delete changed the library: the Library view shows it, if it is open.
   function refreshLibrary() {
     if (!libraryView.classList.contains("hidden-view")) {
@@ -638,6 +646,7 @@ async function boot() {
         layout.showView("jobs");
         jobPanel.open(number).catch(showError);
       },
+      onLibrary: showLibrary,
       onEnd: refreshLibrary,
     });
   }
@@ -654,6 +663,7 @@ async function boot() {
         layout.showView("jobs");
         jobPanel.open(number).catch(showError);
       },
+      onLibrary: showLibrary,
       onEnd: refreshLibrary,
     });
   }
@@ -1069,6 +1079,36 @@ async function boot() {
     }
   });
 
+  // Files and folders dropped on the message box: their paths are typed where the cursor is, as in a terminal.
+  const hasFiles = (event) => [...(event.dataTransfer?.types ?? [])].includes("Files");
+  chatInput.addEventListener("dragover", (event) => {
+    if (hasFiles(event) && !chatInput.disabled) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      chatInput.classList.add("dropping");
+    }
+  });
+  chatInput.addEventListener("dragleave", () => chatInput.classList.remove("dropping"));
+  chatInput.addEventListener("drop", (event) => {
+    chatInput.classList.remove("dropping");
+    if (!hasFiles(event) || chatInput.disabled) {
+      return;
+    }
+    event.preventDefault();
+    const paths = [...event.dataTransfer.files].map((file) => window.earthExplorer?.pathForFile(file)).filter(Boolean);
+    if (!paths.length) {
+      return;
+    }
+    const { value, selectionStart: start = value.length, selectionEnd: end = value.length } = chatInput;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const text = `${before && !/\s$/.test(before) ? " " : ""}${paths.map(quotePath).join(" ")}${after && !/^\s/.test(after) ? " " : ""}`;
+    chatInput.value = `${before}${text}${after}`;
+    chatInput.focus();
+    chatInput.setSelectionRange(start + text.length, start + text.length);
+    chatInput.dispatchEvent(new Event("input"));
+  });
+
   chatForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const raw = chatInput.value;
@@ -1115,6 +1155,7 @@ async function boot() {
     status.textContent = "Launch Earth Explorer with npm start to use place search.";
     return;
   }
+  homeFolder = await call("homeFolder").catch(() => "");
   await newSession();
   // Commands work without the backend; place searches wait until it is ready.
   chatInput.disabled = false;

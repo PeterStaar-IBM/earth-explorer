@@ -1,7 +1,8 @@
 const { existsSync } = require("node:fs");
-const { app, BrowserWindow, dialog, ipcMain, protocol, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, protocol, shell } = require("electron");
 const { randomUUID } = require("node:crypto");
 const { readFile } = require("node:fs/promises");
+const { homedir } = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { dataHome, startBackend } = require("./backend-process");
@@ -161,7 +162,7 @@ function registerHandlers(backend) {
   handle("assets:byReference", ([reference]) => backend.byReference(reference, "structured"));
   handle("library:byReference", ([reference]) => backend.byReference(reference, "unstructured"));
   handle("assets:delete", ([id, version]) => backend.deleteAsset(id, version));
-  handle("library:list", ([cursor, collection]) => backend.library(cursor, collection));
+  handle("library:list", ([cursor, collection, query]) => backend.library(cursor, collection, query));
   handle("library:add", ([url]) => backend.addDocument(url));
   handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
   // Files and folders: the backend resolves and checks each path itself.
@@ -180,13 +181,8 @@ function registerHandlers(backend) {
   };
   handle("library:deleteDocuments", ([body]) => backend.deleteDocuments(documentsIn(body)));
   handle("library:reconvert", ([body]) => backend.reconvert(documentsIn(body)));
-  // On Windows and Linux the dialog chooses folders only, as it can't choose both there.
-  handle("library:pickFiles", async (_args, page) => {
-    const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(page), {
-      title: "Add to the library", buttonLabel: "Add", properties: ["openFile", "openDirectory", "multiSelections"],
-    });
-    return canceled ? [] : filePaths;
-  });
+  // The chat shows paths in the home folder as ~/….
+  handle("app:homeFolder", () => homedir());
   // The window names a document, never a path: the path comes from the catalogue.
   handle("library:showSource", async ([reference]) => {
     const { asset, version } = await backend.byReference(reference, "unstructured");

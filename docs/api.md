@@ -56,7 +56,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/library` | `cursor`, `limit`, `collection` | A page of documents, as `GET /api/assets`. The description documents of collections are not in it |
+| `GET /api/library` | `cursor`, `limit`, `collection`, `query` | A page of documents, as `GET /api/assets`. The description documents of collections are not in it. `query` keeps the documents with that text in their title, their path or address, or the name of one of their collections (at most 200 characters; `%` and `_` are plain text) |
 | `POST /api/library/add` | `{"url": …}` | Reads and converts a web page. Answers with its `reference` and the first page |
 | `POST /api/library/add` | `{"sources": [<path or address>, …], "only": [<format>, …], "skip": […], "flat": …, "via": …, "again": …, "collection": …, "dry_run": …, "session": …}` | Files and folders: makes a `library_add` job, which scans them and waits for Start. Answers with `{"job": <number>}`. The backend resolves each path itself: `~` and relative paths start in the home folder |
 | `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, and its tables |
@@ -133,14 +133,13 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `backend:collections` | `collections(cursor, topic)` | `GET /api/collections` |
 | `backend:collectionMembers` | `collectionMembers(collection, cursor, kind)` | `GET /api/collections/members` |
 | `backend:changeCollection` | `changeCollection(body)` | `POST /api/collections/change` |
-| `library:list` | `library(cursor, collection)` | `GET /api/library` |
+| `library:list` | `library(cursor, collection, query)` | `GET /api/library` |
 | `library:byReference` | `documentByReference(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured` |
 | `library:add` | `addDocument(url)` | `POST /api/library/add` |
 | `library:delete` | `deleteDocument(id, version)` | `POST /api/library/delete` |
 | `library:addFiles` | `addFiles(request)` | `POST /api/library/add` with `sources` |
 | `library:deleteDocuments` | `deleteDocuments(body)` | `POST /api/library/delete` with `ids` |
 | `library:reconvert` | `reconvert(body)` | `POST /api/library/reconvert` |
-| `library:pickFiles` | `pickFiles()` | – (the dialog to choose files and folders; on Windows and Linux, folders only) |
 | `library:showSource` | `showSource(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured`, then shows the file in its folder. The window names a document, never a path |
 | `session:new` | `newSession()` | Opens a new session. Answers its id |
 | `session:open` | `openSession(file)` | Opens a saved session to continue it |
@@ -150,6 +149,7 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `session:read` | `session(file)` | `POST /api/sessions/read` |
 | `session:data` | `sessionData(file, name)` | `POST /api/sessions/data` |
 | `session:show` | `showSessionData(file, name)` | `POST /api/sessions/show` |
+| `app:homeFolder` | `homeFolder()` | – (your home folder: the chat shows the paths in it as `~/…`) |
 | `app:quit` | `quit()` | Closes the app and its backend |
 
 ## The DocLang viewer

@@ -28,7 +28,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   editAsset: (asset, columns, rows) => ipcRenderer.invoke("backend:editAsset", asset, columns, rows),
   copyAsset: (asset) => ipcRenderer.invoke("backend:copyAsset", asset),
   // The library: documents such as web pages, converted with Docling.
-  library: (cursor, collection) => ipcRenderer.invoke("library:list", cursor, collection),
+  library: (cursor, collection, query) => ipcRenderer.invoke("library:list", cursor, collection, query),
   // Collections of documents and tables. changeCollection takes { action, collection, name, description, topics, ids }.
   collections: (cursor, topic) => ipcRenderer.invoke("backend:collections", cursor, topic),
   collectionMembers: (collection, cursor, kind) => ipcRenderer.invoke("backend:collectionMembers", collection, cursor, kind),
@@ -51,7 +51,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   // { ids, version, check } and { ids, version, via, session }.
   deleteDocuments: (body) => ipcRenderer.invoke("library:deleteDocuments", body),
   reconvert: (body) => ipcRenderer.invoke("library:reconvert", body),
-  pickFiles: () => ipcRenderer.invoke("library:pickFiles"),
+  homeFolder: () => ipcRenderer.invoke("app:homeFolder"),
   showSource: (reference) => ipcRenderer.invoke("library:showSource", reference),
   // The path of a file that was dropped on the window.
   pathForFile: (file) => webUtils.getPathForFile(file),

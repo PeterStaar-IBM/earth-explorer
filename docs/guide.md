@@ -69,9 +69,12 @@ OpenStreetMap data has a [license](https://www.openstreetmap.org/copyright) that
 
 ## Library
 
-Web pages that you or a model read are saved as documents. Type `/library` to see them, 50 at a time and the latest first.
+Web pages that you or a model read, and files that you add, are saved as documents. Type `/library` to see them, 50 at a time and the latest first.
 
-- **Add web page** reads a page by its address. A model does the same with `read_webpage`, such as "read https://en.wikipedia.org/wiki/Geologic_time_scale and make a table of its periods".
+- **The list has a heading for each folder,** with the documents from it below: Web pages and Other documents have their own headings. Click a heading to close it; it stays closed. Each document is one row: its title, then its file, pages, tables and size, and its collections. `v2` shows that it has more than one version.
+- **Click a row to open the document.** Its **⋯** menu has the rest: **Show in folder**, **Add to a collection…**, its **Versions**, the sessions that used it, **Copy the ID** for commands such as `/library delete`, and **Move to the trash…**.
+- **The filter** above the list keeps the documents with a text in their title, their path or address, or the name of one of their collections. Escape empties it.
+- `/library add https://…` reads a web page. A model does the same with `read_webpage`, such as "read https://en.wikipedia.org/wiki/Geologic_time_scale and make a table of its periods".
 - [Docling](https://github.com/docling-project/docling) converts the page. Menus, sidebars and footers are left out.
 - **Open** shows the document in the [DocLang viewer](https://github.com/doclang-project/viewer). A document with page images, such as a converted PDF, opens beside its pages; one without, such as a web page, opens for reading. The viewer remembers it when you change its panes.
 - Above the viewer are the tables of the document. **Save as table** makes one of them a table, which you can query, chart, edit and show on the globe.
@@ -82,7 +85,7 @@ Each document is a folder in `.local/assets/` with a `document.dclx` for each ve
 
 ### Add files and folders
 
-Type `/library add ~/papers`, click **Add files…** in the Library, or drop files and folders on it.
+Type `/library add ~/papers`, or drop files and folders on the Library. **Drop them on the message box** to type their paths there, as in a terminal: a path with a space comes in quotes, and you can add options such as `--collection` before you send it.
 
 - **An overview comes first:** how many files will be converted, in which formats, how many are new documents or new versions, and what is skipped and why. Nothing is converted before you click **Start**. **Show the files** opens the job, where a check box for each format chooses what is converted.
 - Docling in the app reads DOCX, PPTX, XLSX, OpenDocument, HTML, Markdown, AsciiDoc, CSV, LaTeX, e-mail, EPUB, JATS, USPTO, MediaWiki, WebVTT and iCalendar files, and keeps DCLX files as they are.
@@ -90,10 +93,10 @@ Type `/library add ~/papers`, click **Add files…** in the Library, or drop fil
 - A folder is read with its subfolders. Hidden files and folders, `node_modules`, files that another program is writing, links to folders and files over 500 MB are skipped. A scan stops at 50,000 files.
 - **The same file is never converted twice.** A file that didn't change is skipped. A file that changed becomes a new version. A copy of a file that is in the library, in another place, becomes a second source of the same document; when one copy changes later, it becomes a document of its own.
 - Each file is converted in a separate process, with a time limit, so a damaged file fails alone. The original file is kept inside the DCLX; the file on your disk is never changed.
-- The chat shows the progress, and a line at the end. The documents are in the session in which you added them. A card in the Library shows the path of the file, with **Show in folder**.
+- The chat shows the progress, and a line at the end with **Show in Library** and **Details**. An open Library shows the new documents at once. The documents are in the session in which you added them.
 - `~` and paths that don't start with `/` start in your home folder.
 
-- **Addresses** work too, such as `/library add https://example.org/report.docx`, or several addresses in **Add web page**, one on each line. Each address is one document: the app downloads what is there (at most 15 MB of HTML, or 200 MB of anything else) and follows no links. The service **Web pages** must be on. The format comes from what the site says, else from the name, else from the first bytes; when the site and the name disagree, the address is skipped. A web page keeps only its content, as when a model reads it, and the same address is the same document: a changed page is a new version. The downloads wait in `staging/` until Start, and go to the trash after the job.
+- **Addresses** work too, such as `/library add https://example.org/report.docx`, also several in one command. Each address is one document: the app downloads what is there (at most 15 MB of HTML, or 200 MB of anything else) and follows no links. The service **Web pages** must be on. The format comes from what the site says, else from the name, else from the first bytes; when the site and the name disagree, the address is skipped. A web page keeps only its content, as when a model reads it, and the same address is the same document: a changed page is a new version. The downloads wait in `staging/` until Start, and go to the trash after the job.
 - `--collection "Tarim Basin"` puts the documents in a collection, with their paths below the folder. A file that didn't change is then put in the collection without converting it again. The overview in the Jobs view can change the collection before **Start**.
 
 ### Delete and convert again
@@ -125,7 +128,7 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 
 ## Sessions
 
-Each session has its own chat, memory and map. The name above the chat is the first question.
+Each session has its own chat, memory and map. The name above the chat is the first question. In the chat, a command that only opens a view, such as `/library`, is one grey line, and long paths are short (`~/…/GeoArabia/1996/Vol_1`): point at a command to see all of it.
 
 - **Start one** with **+**, `/sessions new` or ⌘N (Ctrl+N).
 - **Switch** by clicking the name, with `/sessions switch`, or with ⌘K (Ctrl+K). The map returns to where you left it. What you were typing stays too.

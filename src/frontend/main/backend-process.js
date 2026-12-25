@@ -216,7 +216,7 @@ function startBackend(root, home = dataHome(root)) {
     editAsset: (asset, columns, rows) => request("/api/assets/edit", { asset, columns, rows }),
     copyAsset: (asset) => request("/api/assets/copy", { asset }),
     deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
-    library: (cursor, collection) => request(`/api/library${pageQuery(cursor, { collection })}`),
+    library: (cursor, collection, query) => request(`/api/library${pageQuery(cursor, { collection, query })}`),
     // Collections of documents and tables, named by their name or short id.
     collections: (cursor, topic) => request(`/api/collections${pageQuery(cursor, { topic })}`),
     collectionMembers: (collection, cursor, kind) =>

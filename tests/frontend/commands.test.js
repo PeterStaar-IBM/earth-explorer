@@ -163,3 +163,31 @@ test("/library delete and /library reconvert take ids, --version and --via", () 
   assert.throws(() => documentRequest("08ea0d35 --version two"), /--version needs the number/);
   assert.throws(() => documentRequest("--version 2"), /Give the id of a document/);
 });
+
+test("the chat shows a command that only opens a view as one quiet line, and other commands with short paths", () => {
+  const { openedView, shortCommand, shortPath } = require("../../src/frontend/renderer/commands.js");
+  assert.equal(openedView("/library"), "Library");
+  assert.equal(openedView("  /docs  "), "Library");
+  assert.equal(openedView("/library jobs"), "Jobs");
+  assert.equal(openedView("/collections"), "Collections");
+  for (const text of ["/library add ~/x", "/collections Tarim", "/jobs show 3", "/go Paris", "Paris", "/nothing", "/model"]) {
+    assert.equal(openedView(text), null, text);
+  }
+  const home = "/Users/ann";
+  assert.equal(shortCommand("/library add /Users/ann/data/curated/GeoArabia/1996/Vol_1 --only pdf", home),
+    "/library add ~/…/GeoArabia/1996/Vol_1 --only pdf");
+  assert.equal(shortCommand('/library add "/Users/ann/a b/c/d/e/f g" /tmp/x https://x.org/a/b/c/d/e', home),
+    '/library add "~/…/d/e/f g" /tmp/x https://x.org/a/b/c/d/e');
+  // Another user's folder is not the home folder, and a short path stays whole.
+  assert.equal(shortPath("/Users/anna/papers", home), "/Users/anna/papers");
+  assert.equal(shortPath("/Users/ann/papers/1996", home), "~/papers/1996");
+  assert.equal(shortPath("/Users/ann/papers/1996", ""), "/Users/ann/papers/1996");
+});
+
+test("a dropped path goes in quotes when it has a space, so that /library add reads it as one", () => {
+  const { quotePath, libraryRequest } = require("../../src/frontend/renderer/commands.js");
+  const paths = ["/data/1996", "/data/Geo96 Abstracts.pdf", `/data/it's here`, `/data/"quoted" name`];
+  assert.deepEqual(paths.map(quotePath),
+    ["/data/1996", '"/data/Geo96 Abstracts.pdf"', `"/data/it's here"`, `'/data/"quoted" name'`]);
+  assert.deepEqual(libraryRequest(paths.map(quotePath).join(" ")).sources, paths);
+});

@@ -2,6 +2,7 @@
 // Sessions that aren't on screen keep working, and are up to date when they are shown again.
 function createConversation({
   id, title = null, started = false, call, debug, onChange, onMap, onTable, onDocument, onChart, onCollection,
+  home = () => "",
 }) {
   const element = document.createElement("section");
   element.className = "chat-log";
@@ -72,10 +73,29 @@ function createConversation({
     }
   }
 
+  // A command that only opens a view is one quiet line. Other commands show their paths short; the tooltip has
+  // the whole command.
   function addBubble(text, role) {
     const bubble = document.createElement("div");
-    bubble.className = `msg ${role}`;
-    bubble.textContent = text;
+    const view = role === "user" ? openedView(text) : null;
+    if (view && element.lastElementChild?.matches(".msg.quiet") && element.lastElementChild.textContent === `Opened ${view}`) {
+      // The same view again, right after: one line is enough.
+      return element.lastElementChild;
+    }
+    if (view) {
+      bubble.className = "msg quiet";
+      bubble.textContent = `Opened ${view}`;
+      bubble.title = text;
+    } else if (role === "user" && text.trim().startsWith("/")) {
+      bubble.className = "msg user command";
+      bubble.textContent = shortCommand(text, home());
+      if (bubble.textContent !== text) {
+        bubble.title = text;
+      }
+    } else {
+      bubble.className = `msg ${role}`;
+      bubble.textContent = text;
+    }
     element.append(bubble);
     return bubble;
   }

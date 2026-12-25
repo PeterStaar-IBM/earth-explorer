@@ -1,6 +1,6 @@
 // A job in the chat: its overview with Start and Cancel, then one line that follows it, and one line at its end.
 // The card asks the backend once a second while the job scans, and every 2 seconds after that, until it ends.
-const { createJobCard, endText } = (() => {
+const { createJobCard, endText, titleParts, duration } = (() => {
   const SCANNING_MS = 1000;
   const WAITING_MS = 2000;
   const ENDED = new Set(["dry_run", "done", "done_with_errors", "failed", "stopped", "cancelled"]);
@@ -71,11 +71,39 @@ const { createJobCard, endText } = (() => {
     }
   }
 
+  // "~/papers/1996" → the name 1996, in the folder ~/papers. The title of several sources stays whole.
+  function titleParts(title = "") {
+    const at = title.lastIndexOf("/");
+    if (!/^~?\//.test(title) || / and [\d,]+ more$/.test(title) || at === title.length - 1) {
+      return { name: title, parent: "" };
+    }
+    return { name: title.slice(at + 1), parent: title.slice(0, at) || "/" };
+  }
+
+  // How long a job ran: "40 s", "2 min 10 s", "1 h 5 min".
+  function duration(job) {
+    const seconds = Math.round((Date.parse(job.ended) - Date.parse(job.started)) / 1000);
+    if (!Number.isFinite(seconds) || seconds < 0) {
+      return "";
+    }
+    if (seconds < 60) {
+      return `${seconds} s`;
+    }
+    const minutes = Math.floor(seconds / 60);
+    return minutes < 60 ? `${minutes} min${seconds % 60 ? ` ${seconds % 60} s` : ""}`
+      : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+  }
+
+  const STATES = { scanning: "scanning", waiting_for_start: "waits for Start", running: "running" };
+
   // onEnd(job): once, when the job has ended, such as to show its documents in a view that is open.
-  function createJobCard({ bubble, call, number, record, onShow, onEnd = () => {} }) {
+  // onLibrary: shows the Library, from the link at the end of a job that added documents.
+  function createJobCard({ bubble, call, number, record, onShow, onLibrary = null, onEnd = () => {} }) {
     bubble.classList.add("job-card");
     let timer = null;
     let finished = false;
+    // The result line and the links, once the job has ended.
+    let ending = [];
 
     function schedule(delay) {
       clearTimeout(timer);
@@ -111,7 +139,17 @@ const { createJobCard, endText } = (() => {
     function finish(job) {
       finished = true;
       const text = endText(job);
-      bubble.append(create("p", "job-end", text));
+      const failed = job.state === "failed" || (job.counts?.failed ?? 0) + (job.counts?.needs_review ?? 0) > 0;
+      // Documents that the job saved or found: the Library shows them.
+      const added = (job.counts?.done ?? 0) > 0;
+      ending = [
+        create("p", `job-end${failed ? " failed" : job.state === "done" ? " ok" : ""}`,
+          create("span", "job-mark", failed ? "!" : job.state === "done" ? "✓" : "–"), " ", text),
+        create("div", "job-card-links",
+          ...(added && onLibrary ? [button("Show in Library", "text-button", () => onLibrary())] : []),
+          button("Details", "text-button", () => onShow(number))),
+      ];
+      bubble.append(...ending);
       record({ type: "app", text });
       if (!document.hasFocus() && typeof Notification === "function") {
         new Notification("Earth Explorer", { body: text });
@@ -121,8 +159,13 @@ const { createJobCard, endText } = (() => {
     }
 
     function draw(job) {
-      const heading = create("strong", "", `${job.kind_title} · #${job.number} · ${job.title}`);
-      const parts = [heading];
+      const { name, parent } = titleParts(job.title);
+      const parts = [
+        create("div", "job-card-kind", create("span", "", `${job.kind_title} · #${job.number}`),
+          create("span", "", ENDED.has(job.state) ? (job.started && job.ended ? duration(job) : "") : STATES[job.state] ?? "")),
+        create("div", "job-card-title", create("strong", "", name), ...(parent ? [create("span", "job-card-parent", parent)] : [])),
+      ];
+      parts[1].title = job.title;
       if (job.state === "scanning") {
         parts.push(create("p", "model-detail", job.message ?? "Scanning…"));
       } else if (job.state === "waiting_for_start" || (ENDED.has(job.state) && !job.started)) {
@@ -141,7 +184,7 @@ const { createJobCard, endText } = (() => {
           create("div", "form-actions", button("Show", "text-button", () => onShow(number)),
             button("Stop", "text-button", () => act("stop", job))));
       }
-      bubble.replaceChildren(...parts);
+      bubble.replaceChildren(...parts, ...ending);
     }
 
     async function update() {
@@ -166,9 +209,9 @@ const { createJobCard, endText } = (() => {
     return { stop: () => clearTimeout(timer) };
   }
 
-  return { createJobCard, endText };
+  return { createJobCard, endText, titleParts, duration };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { createJobCard, endText };
+  module.exports = { createJobCard, endText, titleParts, duration };
 }

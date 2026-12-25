@@ -77,6 +77,8 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
       ...(chips.length ? ["In: ", ...chips.flatMap((chip, index) => (index ? [" ", chip] : [chip])), " · "] : []), add,
     ];
     line.append(...head());
+    // Opens the form at once, such as from the menu of a document.
+    line.startAdding = () => add.click();
     return line;
   }
 

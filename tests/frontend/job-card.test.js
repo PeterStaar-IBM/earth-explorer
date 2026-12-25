@@ -59,3 +59,14 @@ test("the card says when its job has ended, once, so that an open Library view s
   // The view loads again only after the documents are in the session, and only once.
   assert.deepEqual(events, ["app", "session has a1", "ended done"]);
 });
+
+test("the card shows the folder of a job in bold, with its parent below, and how long it ran", () => {
+  const { titleParts, duration } = require("../../src/frontend/renderer/job-card.js");
+  assert.deepEqual(titleParts("~/data/GeoArabia/1996/Vol_1"), { name: "Vol_1", parent: "~/data/GeoArabia/1996" });
+  assert.deepEqual(titleParts("/papers"), { name: "papers", parent: "/" });
+  assert.deepEqual(titleParts("~/a/report.pdf and 5 more"), { name: "~/a/report.pdf and 5 more", parent: "" });
+  assert.deepEqual(titleParts("https://example.org/a"), { name: "https://example.org/a", parent: "" });
+  const ran = (seconds) => duration({ started: "2026-12-25T10:00:00Z", ended: new Date(Date.parse("2026-12-25T10:00:00Z") + seconds * 1000).toISOString() });
+  assert.deepEqual([ran(40), ran(130), ran(120), ran(3900), ran(3600)], ["40 s", "2 min 10 s", "2 min", "1 h 5 min", "1 h"]);
+  assert.equal(duration({ started: "2026-12-25T10:00:00Z", ended: null }), "");
+});

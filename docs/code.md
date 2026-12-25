@@ -62,6 +62,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0006_addresses_and_reconvert.sql` | Downloads of addresses in `/library add`, and the jobs of `/library reconvert` |
 | `src/backend/earth_explorer/store/migrations/0007_pdf_pages.sql` | The pages of each PDF and image in a job, for the time estimate |
 | `src/backend/earth_explorer/store/migrations/0008_docling_serve.sql` | The task of each file on Docling Serve |
+| `src/backend/earth_explorer/store/migrations/0009_session_titles.sql` | Empties the index of the sessions, so that the next start makes it again with the new titles |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 | `src/backend/scripts/extract_locations_gliner2.py` | Finds place names in Docling JSON with GLiNER2 |
 | `src/backend/scripts/extract_locations_nuextract2.py` | The same with NuExtract 2.0 |
@@ -87,7 +88,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/styles.css` | All styles |
 | `src/frontend/renderer/boot.js` | Loads the app, and shows the diagnostics log and errors at start |
 | `src/frontend/renderer/app.js` | The globe, the chat input, the commands and the views |
-| `src/frontend/renderer/commands.js` | The list of commands and the input parser |
+| `src/frontend/renderer/commands.js` | The list of commands and the input parser, and how the chat shows a command: one line for a command that only opens a view, short paths, and quotes for a dropped path |
 | `src/frontend/renderer/layout.js` | The views and the chat divider |
 | `src/frontend/renderer/conversation.js` | One session: its chat, answers and memory |
 | `src/frontend/renderer/session-menu.js` | The menu to switch between sessions |
@@ -105,7 +106,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
 | `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its items, and Start, Stop, Resume and Retry |
 | `src/frontend/renderer/panels/collection-panel.js` | The Collections view, and the collections and **Add to collection…** of each card |
-| `src/frontend/renderer/panels/library-panel.js` | The Library view, with the DocLang viewer in it |
+| `src/frontend/renderer/panels/library-panel.js` | The Library view: a heading for each folder, one row for each document with a ⋯ menu, the filter, and the DocLang viewer |
 | `src/frontend/renderer/panels/session-panel.js` | The Sessions view |
 | `src/frontend/renderer/viewer/doclang-viewer-config.js` | The settings of the DocLang viewer. Setup copies it over the viewer's own `config.js` |
 

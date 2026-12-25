@@ -134,26 +134,16 @@
         </section>
 
         <section id="library-view" class="view page hidden-view" aria-label="Library">
-          <header class="page-header">
+          <header class="page-header library-header">
             <h2>Library</h2>
-            <span class="server-actions">
-              <button id="add-files" type="button" class="secondary">Add files…</button>
-              <button id="add-document" type="button">Add web page</button>
-            </span>
+            <span class="model-detail library-summary"></span>
+            <input id="library-filter" type="search" placeholder="Filter by title, file or collection"
+              aria-label="Filter the documents by title, file or collection" maxlength="200" autocomplete="off" />
           </header>
-          <p class="model-detail page-intro">Documents, such as web pages that you or a model read, and files that you add. Docling converts them, and they are saved as DocLang archives (DCLX) with the original inside. Their tables can become tables of their own. Drop files or folders here to add them.</p>
-          <form id="add-document-form" class="server-form" autocomplete="off" hidden>
-            <h3>Add web page</h3>
-            <label>Addresses <textarea name="url" rows="2" placeholder="https://en.wikipedia.org/wiki/Geologic_time_scale" maxlength="20000" required></textarea></label>
-            <p class="model-detail">One web page is read at once. Several addresses, one on each line, become a job with an overview and Start, like Add files; each address can then also be a DOCX or another file that Docling reads.</p>
-            <div class="form-actions">
-              <button type="button" class="secondary" id="cancel-add-document">Cancel</button>
-              <button type="submit">Add</button>
-            </div>
-          </form>
+          <p class="model-detail page-intro">Add files, folders and web pages with <code>/library add</code> in the chat, or drop them here. Click a document to read it.</p>
           <p class="page-message" role="status"></p>
           <div id="document-list">
-            <div class="card-list"></div>
+            <div class="card-list document-groups"></div>
             <p class="model-detail page-file"></p>
           </div>
           <div id="document-details" hidden>
