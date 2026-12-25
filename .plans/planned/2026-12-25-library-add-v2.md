@@ -1,0 +1,474 @@
+# Add files, folders and addresses to the library, in collections
+
+25 December 2026 · Plan, version 4 (v2 of this file) · For review
+
+Replaces [version 3](2026-12-25-library-add.md). Takes in [Astra's review of version 3](2026-12-25-library-add-review-by-astra.md) where it still applies after the [clean layout](../completed/2026-12-25-clean-layout.md), and the findings of [Astra's review of the clean layout](../completed/2026-12-25-clean-layout.md#95-results-of-claudes-review) that were left for this plan (S1, S2, S3, S4, R3).
+
+**Goal:** `/library add <file, folder or address>` finds the documents that Docling can read, shows what it will convert, and after your **Start** converts each one to DCLX in the background. Docling runs in the app, or as a Docling Serve service that you set in `/services`. All background work is visible in `/jobs`. Documents and tables can be put in **collections**; each collection has its own description document.
+
+**Summary**
+
+- `/library add` takes files, folders (recursive by default) and `http(s)://` or `file://` addresses, with filters (`--only pdf,docx`, `--skip pptx`), `--collection <name>` and `--dry-run`.
+- It **always** shows an overview first. Nothing is converted before you click **Start**.
+- Each file goes to a **converter**: in the app (text formats), in the app with models (PDFs and images, optional install, used first), or **Docling Serve** (one service with a URL and an API key).
+- A conversion is a **job** with one item for each file, in `catalogue.sqlite`. `/jobs` shows all background work; `/library jobs` only the library adds.
+- Each document is one library item: a DCLX **with the original inside**. The same content is never converted twice; changed content is a new version.
+- **Collections** (new): a named, flat group of documents and tables. An item can be in several collections. Each collection has one description document (DCLX) with a short description and topics. `/collections` manages them. Models can read them, and draft a description that you confirm.
+- `/library delete` moves a library item to the trash, after a confirmation. `/library reconvert` converts the original inside a DCLX again.
+
+---
+
+## Decisions
+
+Decisions 1–12 come from version 3. Decisions 13–24 were made on 25 December 2026 for this version.
+
+| # | Question | Decision |
+| --- | --- | --- |
+| 1 | Keep the original inside the DCLX? | **Yes**, always. |
+| 2 | Ask before starting? | **Always an overview**, with Start and Cancel. Nothing is converted before Start. |
+| 3 | PDFs: models in the app or Docling Serve first? | **In the app first** (if installed), then Docling Serve. |
+| 4 | One Docling Serve or a list? | **One**, with a URL and an API key. |
+| 5 | Model tool for jobs; may a model add local files? | **Yes** to a read-only jobs tool. **No** model adds local files. |
+| 6 | Relative paths | From your **home folder**. |
+| 7 | Commands for jobs | **`/jobs`** for all background work; **`/library jobs`** for the library adds. |
+| 8 | Delete | **`/library delete <id>`**. |
+| 9 | Addresses | `/library add` also takes **URLs and URIs**. |
+| 10 | `read_webpage` and a PDF address | It converts **only the PDF at that address**; no other formats, no links followed. |
+| 11 | `list_jobs` on by default | **Yes.** |
+| 12 | Overview and Start for other kinds of jobs | **Yes, for every kind**, also knowledge compilation. |
+| 13 | What can be in a collection? | **Documents and tables.** |
+| 14 | Does a folder import make a collection? | **Only on request**, with `--collection <name>` (or the field in the overview). |
+| 15 | Structure of collections | **Flat**: no collections in collections. Each member keeps its path inside the collection (`2019/survey.docx`). |
+| 16 | Which version does a collection show? | The **current** version of each member. Pinning can come later. |
+| 17 | The same content at two paths, then one copy changes | Same content is **one item with two sources**. A changed copy **splits off** as a new item; the other source keeps the old item. |
+| 18 | Where are the collection commands? | **`/collections`**, a new command with subcommands. |
+| 19 | May a model use collections? | **Read only** at first. Later, knowledge compilation jobs may add items to collections (after their overview and Start). |
+| 20 | Description of a collection | Each collection is linked to **one DCLX library item** with a short description and topics. |
+| 21 | Who writes the description? | **You**, or a **model on request**: the model drafts, you confirm. Later also knowledge compilation jobs. Each change is a new version. |
+| 22 | Where does the description show? | **With its collection** only, not in the document list of `/library`. |
+| 23 | Topics | **Free text** now; links to ontology entities later. |
+| 24 | Scope of the first pull request | **The whole plan**, in steps of one or more commits each (§13). |
+
+Decisions of this version that did not need a question (change them in the review if needed):
+
+- **Job numbers are integers** (`/jobs show 12`), as Astra proposed: shorter to type than a UUID prefix, and never ambiguous.
+- **`/library reconvert`** (Astra §4) is in this plan: it converts the original inside a DCLX again, for example after a Docling update or with the PDF models.
+- **No JSON in the catalogue**, as in the clean layout: the options, filters, roots and items of a job are typed tables.
+- **A model never sends a file to Docling Serve by itself.** `read_webpage` with a PDF uses Docling Serve only if you have approved that server before (§10).
+
+---
+
+## 1. What is already there, and what changes
+
+The clean layout built much of what version 3 asked for. This plan builds on it.
+
+| Version 3 or Astra asked for | State today | In this plan |
+| --- | --- | --- |
+| One SQLite database, typed tables, migrations | `db/catalogue.sqlite`, migrations `0001` and `0002` with checksums, one writer thread | New migration `0003_library.sql` (§11) |
+| `jobs.sqlite` in `assets/jobs/` | – | Jobs in `catalogue.sqlite` (§5) |
+| Staging, then publish; crash repair | `storage_operations`: reserve → stage → place → publish, repaired at start | Used for every conversion |
+| Convert outside the store lock (v3 §6.3, Astra S1) | `add_document` still holds the lock while Docling runs | **Fixed in step 1** (§6.3) |
+| Lists in pages | Keyset pages of 50 for tables, documents and sessions | Also for jobs, job items, collections and members |
+| Revision of a list (Astra S2) | Counts all committed storage operations: grows with the history | **A revision counter in step 2** (§11) |
+| Size of a page (Astra S3) | Each card has all live versions | **Measured in step 8**, with long histories |
+| `list_assets` can't go past 40 (Astra S4) | Model tool without a cursor | **A cursor in step 4**, with the collection filter |
+| Durable request receipts (Astra R3) | Receipts in memory only | Each job item has an operation id; publishing it twice gives one version (§5.4) |
+| Trash and restore | `move_to_trash`, `restore`, the trash command | `/library delete` uses them; a delete of a whole item (all versions) is added |
+| Acquisitions and conversions | Tables `acquisitions` and `conversions` exist (migration 0001), written for web pages | Written for every conversion; `sources` added for identity (§6.2) |
+| Collections | – | **New** (§7) |
+
+---
+
+## 2. Commands
+
+Commands use the subcommands of `commands.js`. Arguments can be quoted (`"Field reports/2019 survey.docx"`); options start with `--`; `--` alone ends the options, for a file name that starts with a dash.
+
+### 2.1 `/library`
+
+| Command | What it does |
+| --- | --- |
+| `/library`, `/library list` | Opens the Library (as now) |
+| `/library add <file, folder or address> […] [options]` | §2.4 |
+| `/library delete <id> […] [--version N]` | §8 |
+| `/library reconvert <id> [--version N] [--via app\|service]` | Converts the original inside the DCLX again; a new version (§6.2) |
+| `/library jobs` | `/jobs` for the kind `library_add` only |
+
+Options of `/library add`:
+
+| Option | Meaning | Default |
+| --- | --- | --- |
+| `--only pdf,docx` | Only these formats. A name is a format (`pdf`, `docx`, `image`…) or an extension (`.md`). | All formats that a converter can read |
+| `--skip pptx,image` | Not these formats. Applied after `--only`. | Nothing skipped |
+| `--flat` | Only the files in the folder, not in its subfolders | Recursive |
+| `--via app` / `--via service` | Only this converter | Automatic (§4.2) |
+| `--again` | Convert again, also unchanged content | Unchanged content is skipped |
+| `--collection <name>` | Put the new and found items in this collection; made if it doesn't exist | No collection (decision 14) |
+| `--dry-run` | Only the overview, without Start | Off |
+
+Examples:
+
+```
+/library add ~/papers
+/library add ~/papers --only pdf --via service --collection "Tarim Basin"
+/library add "Field reports/2019 survey.docx"
+/library add https://arxiv.org/pdf/2501.17887 https://en.wikipedia.org/wiki/Tarim_Basin
+/library add file:///Users/me/papers/report.pdf
+/library add ~/data --skip image,audio --dry-run
+```
+
+- `~` and a relative path start from your home folder (decision 6).
+- A word that starts with `http://` or `https://` is an address; `file://` is a path (only without a host, or with `localhost`); another scheme is refused: "This kind of address is not supported."
+- Unknown options and unknown formats in `--only` or `--skip` are refused before anything is read.
+
+### 2.2 `/jobs`
+
+| Command | What it does |
+| --- | --- |
+| `/jobs`, `/jobs list` | All jobs: running, waiting for Start, and the last 7 days |
+| `/jobs show <n>` | One job, item by item, failed first, with the reasons |
+| `/jobs start <n>`, `/jobs cancel <n>` | The same as the buttons of the overview |
+| `/jobs stop <n>` | Stops a job. What is done stays. |
+| `/jobs resume <n>` | Runs the stopped items again |
+| `/jobs retry <n>` | Runs the failed items again |
+
+`<n>` is the job number shown in the lists (`#12`). `/job` is an alias.
+
+### 2.3 `/collections`
+
+| Command | What it does |
+| --- | --- |
+| `/collections`, `/collections list` | All collections, with their number of members |
+| `/collections new <name> [--description "…"] [--topics a,b]` | Makes a collection and its description document |
+| `/collections show <name>` | Opens the collection: its description, then its members |
+| `/collections add <name> <id> […]` | Puts documents or tables in it (ids such as `08ea0d35`, or references such as `08ea0d35_v1`) |
+| `/collections remove <name> <id> […]` | Takes them out. Nothing is deleted. |
+| `/collections describe <name> [--description "…"] [--topics a,b]` | Changes the description; a new version of the description document |
+| `/collections rename <name> <new name>` | |
+| `/collections delete <name>` | Moves the collection and its description to the trash, after a confirmation. Its members stay. |
+
+`<name>` is the name of the collection, case not counted, or the first 8 characters of its id. Names with spaces go in quotes. `/collection` is an alias.
+
+### 2.4 What happens after `/library add`
+
+1. **Scan** in the backend, off the event loop. The command returns a job number at once; the chat shows "Scanning ~/papers… 1,240 files". For addresses, the download is part of the scan (§3.4); the chat says before it starts that a dry run downloads too.
+2. **Overview, always**, in the chat and in the Library when it is open:
+
+   > **Add to the library** · #12 · ~/papers, 1 address
+   > 166 to convert:
+   > · 40 DOCX, 12 PPTX, 3 Markdown, 1 web page: in the app
+   > · 110 PDF (about 2,300 pages, about 40 min): in the app with models
+   > Skipped: 10 unchanged, 2 already in the library from another folder, 137 not supported (89 .zip, 48 .py), 4 hidden.
+   > Collection: none [choose]
+   > [Start] [Cancel] [Show the files]
+
+   **Show the files** pages through the items with their format, converter and reason. A check box for each format changes the selection in the backend; the counts are for all pages. When files go to Docling Serve, the overview names the server.
+3. **Start** or **Cancel.** Until then the job is `waiting_for_start`. A job that waits 24 hours is cancelled. A dry run ends as `dry_run`, without buttons. Start fails if the overview changed since you saw it (the job has a revision); the overview is shown again.
+4. **Progress:** one line in the chat that updates ("Converting 34 of 166 · 2 failed · 3 min left"), and the job in the Library and in `/jobs`.
+5. **End:** one line in the chat: "Added 161 documents to the library. 5 failed: /jobs show 12." A system notification when the window is in the background.
+
+---
+
+## 3. Formats and sources
+
+### 3.1 Which converter reads which format
+
+| Group | Formats | In the app | In the app with models | Docling Serve |
+| --- | --- | --- | --- | --- |
+| **Already DocLang or Docling** | `.dclx`, `.dclg`, Docling `.json` | Checked, then kept, no conversion | same | not needed |
+| **Text formats** | DOCX, PPTX, XLSX, ODT/ODS/ODP, HTML, MHTML, Markdown, AsciiDoc, CSV, LaTeX, e-mail, EPUB, JATS, USPTO, MediaWiki, WebVTT, iWork, iCalendar | Yes, with more extras of `docling-slim` | Yes | Yes |
+| **Page formats** | PDF, images | No | Yes: layout model, OCR | Yes |
+| **Needs other programs** | Old Office (`.doc`, `.ppt`, `.xls`, `.rtf`): LibreOffice. XBRL: Arelle. Audio and video: Whisper. | Old Office if `soffice` is found | same | If the server has them |
+
+Each format is enabled only after a test converts a sample of it (step 1). The extras and their size are measured in step 1 **(to measure)**; the start time of the backend must not change, because Docling loads only in the worker.
+
+### 3.2 How the format of a file is found
+
+1. By extension, with Docling's own table, so that the app and Docling agree.
+2. When an extension has more than one format (`.xml`, `.txt`, `.json`), the first 64 KB decide, with Docling's own check. A `.json` that is not a Docling document is "not supported", not an error.
+3. Without an extension: from the first bytes (`%PDF-`, ZIP with `word/`, …). Most will be "not supported".
+4. A DCLX is checked before it is kept: it opens, has `document.xml`, and stays inside the size limits (§10).
+
+### 3.3 What a folder scan skips
+
+Hidden files and folders, `node_modules`, `__pycache__`; links to folders (no loops; links to files are read, and the overview shows where they point); files over 500 MB; Office lock files and partial downloads; anything that is not a regular file; the data home of the app itself. A scan stops at 50,000 files and says so.
+
+### 3.4 Addresses
+
+An address is **one document**: the app downloads what is at that address and follows no links on it.
+
+1. **Download** with the code of `fetch_page`, made general: only public addresses, each redirect checked again, 15 MB for HTML and 200 MB for other types, with a time limit. The service **Web pages** in `/services` must be on.
+2. **Format** from the content type, then the name in the final address or in `Content-Disposition`, then the first bytes. When they disagree, the item is marked "needs review" in the overview.
+3. Then the same as a file. HTML goes through `main_content` first, and the original HTML is kept in the DCLX.
+4. **Identity:** the address as typed (`web:<address>`), as for web pages today, so `/library add <url>` and `read_webpage` find the same item. The same SHA-256 is "unchanged". The address after redirects is kept for each acquisition.
+5. At most 4 downloads at the same time. Downloads wait in `staging/` until Start; Cancel and the end of a dry run move them to the trash.
+
+Not in this plan: a file with a list of addresses, sites with a login, and letting Docling Serve download the address.
+
+---
+
+## 4. Converters and `/services`
+
+### 4.1 Two new entries in `/services`
+
+| Entry | Kind | On by default | Status line |
+| --- | --- | --- | --- |
+| **Docling in the app** | In the app | Yes | "Web and office formats", or "Web, office, PDF and images (with models)" |
+| **Docling Serve** | Service: URL (default `http://localhost:5001`) and API key | **No** | "Connected · docling 2.x" / "Not reachable" / "Off" |
+
+- `Service` gets `default_enabled`; Docling Serve is off by default.
+- **A key for each service:** `service_key(service)` reads that service's key, then its own environment variable (`EARTH_EXPLORER_DOCLING_SERVE_KEY`). Today every key falls back to `EARTH_EXPLORER_WEB_SEARCH_KEY`; that is wrong for a second service. The key goes in `X-Api-Key`, and never into logs, errors or the model's output.
+- The settings of the library (`max_file_mb`, `max_download_mb`, `workers`, the time and memory limits) are in `config/services.yaml` under `library:`, with the defaults of this plan.
+
+### 4.2 Which converter gets a file
+
+1. `--via` given: only that converter; a file it can't read is "skipped: not supported by …". No silent fallback to another converter.
+2. DocLang or Docling JSON: no converter.
+3. Text formats: **in the app**; Docling Serve only if "Docling in the app" is off.
+4. PDF and images: **in the app with models** if installed, else Docling Serve if it is on and reachable, else skipped with "Run `npm run setup -- --pdf`, or turn on Docling Serve in /services."
+5. Old Office: in the app if LibreOffice is found, else Docling Serve, else skipped with a hint.
+
+The route is chosen in the scan, so the overview shows it, and it is frozen at Start.
+
+### 4.3 In the app: the worker process
+
+- Conversions run in a **worker process**, `python -m earth_explorer.converter`, never in the backend: a conversion can take minutes, use much memory, or crash on a bad file.
+- The worker gets "convert this staged file into this folder" as one JSON line, and answers with the title, pages, texts, tables, warnings and Docling's versions, or an error. It stops when its stdin closes, so it stops with the backend. Its environment has no tokens of the app.
+- One worker by default (`library.workers`). Time limits: 10 min for a PDF, 2 min for other formats. Memory: the runner reads the size of the worker (`ps`) and ends it above 6 GB. A file that stops the worker twice is "failed: Docling stopped on this file".
+- **With models:** `npm run setup -- --pdf` adds the dependency group `pdf` (`docling-slim` with the PDF, model and OCR extras; `ocrmac` on macOS **(to check: which OCR on Linux and Windows)**). The app finds the models with `importlib.util.find_spec`, without importing them. The models download on the first PDF; the job says "Downloading Docling's models (first time only)…". Page images at scale 1.5, table structure on, OCR only for pages without text **(to measure: DCLX size and time per page)**. The overview estimates the time from the page counts that the scan reads.
+
+### 4.4 Docling Serve
+
+- Docling's client for Docling Serve **(to check in step 7: `docling.service_client` in the pinned version)**, with the asynchronous API. It returns a Docling document, so both converters end with the same code: `save_as_doclang_archive(target, source=original)`.
+- At most 4 files at the same time. The task id of the server is saved as soon as the server accepts a file, so a restart polls that task instead of sending the file again.
+- A server that is not reachable during a job: its files wait and try again (3 times), then fail. The other files go on.
+- The server's Docling version decides the structure. Each version records the converter and versions, so such items can be found and converted again with `/library reconvert`.
+
+---
+
+## 5. Jobs
+
+### 5.1 One job module for all kinds
+
+`earth_explorer/jobs.py` knows nothing of conversions. A **kind** registers: a title, the name of its items, a **plan** function (the scan, which fills the items and the overview), a function that does one item, a recovery function, and its limits.
+
+| Kind | Items | Built in |
+| --- | --- | --- |
+| `library_add` | files and addresses to convert | this plan |
+| `library_reconvert` | versions to convert again from their original | this plan |
+| `ontology_ingest` | versions to read for the ontology | ontology plan |
+| `knowledge_compile` | changes to propose, such as members of collections and their descriptions | later (decisions 19, 21) |
+
+**Every kind has an overview and waits for Start** (decision 12): a job starts in `scanning`, its plan fills it, and it is `waiting_for_start` until Start or Cancel. The module has no other way to start a job, so a later kind can't skip it. A test with a second, fake kind checks this.
+
+### 5.2 States
+
+- **Job:** `scanning` → `waiting_for_start` (or `dry_run`, or `failed`, or `cancelled`) → `running` → `done`, `done_with_errors`, `failed` or `stopped`. After a restart, `scanning` starts the scan again, and `running` goes on.
+- **Item:** `waiting` → `running` → `publishing` → `done`; or `skipped`, `failed`, `stopped`, `retry_wait`, `needs_review`.
+
+### 5.3 Who does the work
+
+- A **runner** in the backend (an asyncio task) takes waiting items of running jobs, fairly between jobs, and gives each to its kind. In the app: one worker process. Docling Serve: up to 4 at a time.
+- Each item has a **lease** (10 min, extended while it works) and a generation. After a crash, items with an old lease go back to `waiting` with the next generation; their results of an older generation are not kept.
+- **Stop:** waiting items become `stopped`; the worker is ended; a Docling Serve task is cancelled if the server can, else its result is not kept. Once an item is publishing, Stop waits for it.
+
+### 5.4 Publishing an item once
+
+Each item has an **operation id**. Publishing uses the existing storage operations (reserve → stage → place → publish) with that id. Publishing the same item again finds the committed operation and does nothing: one item never gives two versions, also after a crash or a restart (this is the durable receipt that Astra's R3 asked for, for jobs).
+
+### 5.5 Endpoints
+
+| Endpoint | Gives |
+| --- | --- |
+| `POST /api/library/add` | With `sources` and options: starts a `library_add` job, returns its number. With `url` only: reads one web page at once, as now (**Add web page**). |
+| `POST /api/library/reconvert` | Starts a `library_reconvert` job |
+| `GET /api/jobs` | A page of jobs (`kind`, `cursor`, `limit`), newest first, with counts by state |
+| `GET /api/jobs/<n>` | One job: request, overview, counts, revision |
+| `GET /api/jobs/<n>/items` | A page of its items (`state`, `cursor`, `limit`), failed first |
+| `POST /api/jobs/<n>/selection` | Changes the formats or the collection in the overview; returns the new revision and counts |
+| `POST /api/jobs/<n>/start` (with the revision), `/cancel`, `/stop`, `/resume`, `/retry` | Changes a job |
+
+The views ask once a second while a job is open and running, and every 10 s for the line in the chat; nothing when the view is hidden.
+
+### 5.6 When an item is done
+
+- It is a library item and shows in `/library` at once; with `--collection`, also in its collection.
+- The session in which you typed the command gets an `asset` entry, created or updated, as for web pages now (also when its window was closed).
+- Later, with the ontology: an `ontology_ingest` job for the new version, grouped and waiting for Start.
+
+---
+
+## 6. Library items from files and addresses
+
+### 6.1 What a version records
+
+Everything in typed tables (migration 0001 has most of them):
+
+- `document_versions`: format, pages, texts, tables.
+- `acquisitions`: where the original came from (file path or address), the address after redirects, its SHA-256 and size, when.
+- `conversions`: converter (`app`, `app_models`, `service`, `import`), Docling and docling-core versions, the server, `success` or `partial`; new: the job and item, and the warnings (`conversion_warnings`).
+- **Title:** the document's own title (properties, PDF metadata, `<title>`, first heading), else the file name without extension.
+
+### 6.2 Identity: same, changed and copied content
+
+A **source** is a path or an address (`sources`: kind and locator). A source is **bound** to one item at a time (`source_bindings`, with the time of binding and unbinding).
+
+| Case | Result |
+| --- | --- |
+| Same source, same SHA-256 | Skipped: "unchanged" (unless `--again`) |
+| Same source, other SHA-256, the item has only this source | A new version of the item |
+| Same source, other SHA-256, the item has other sources too | **The source splits off** (decision 17): a new item for the changed copy; the other sources stay with the old item. The overview says "1 copy changed: becomes a new item". |
+| New source, same SHA-256 as an item | Skipped: "already in the library as “…”". The source is bound to that item; with `--collection`, the item goes in the collection with the new path. |
+| A source of an item in the trash | The overview says "1 was in the trash" and offers to restore it instead of converting again. |
+| `--again`, or `/library reconvert` | A new version, also when unchanged. Reconvert uses the original inside the DCLX, so it works when the file is gone. |
+
+The SHA-256 is computed in the scan, outside any database transaction **(to measure: about 1 GB/s)**. Just before conversion, the file is copied to `staging/` and hashed again; if it changed since Start, the item is `needs_review`.
+
+### 6.3 Converting outside the store lock (Astra S1)
+
+Today `add_document` holds the store lock while Docling runs: a page of 3 s stops every other save.
+
+1. `stage_document()` gives a new folder in `staging/`. The converter writes `document.dclx` there, without the lock.
+2. `publish_document(origin, staging, facts)` takes the lock, finds the item by its source again inside the lock, adds the version and places the folder, as now.
+
+`save_webpage` uses the same two parts. Test: a conversion that blocks does not stop another save.
+
+### 6.4 The DCLX
+
+- `save_as_doclang_archive(target, source=<original>)`: the original inside, page images, pictures.
+- `.dclx` input: checked, then kept as it is. `.dclg` and Docling JSON: saved as DCLX, with the file as the original.
+- A DCLX larger than the viewer's limit (200 MB) can't be shown; the Library says so.
+
+---
+
+## 7. Collections
+
+### 7.1 What a collection is
+
+- A **name** (unique, case not counted), an id, and the times of creation and change.
+- **Members:** documents and tables (decision 13), each with an optional **path** inside the collection (`2019/survey.docx`, from a folder import), the time it was added, and who added it (you, a job). An item can be in many collections; a collection can't contain collections (decision 15).
+- A member is shown in its **current** version (decision 16). A member in the trash stays in the collection, shown as "in the trash"; restoring it brings it back.
+- **A description document** (decision 20): one DCLX library item for each collection, with the name as title, a short description, and the topics as a list. Topics are free text now (decision 23), and also in SQL (`collection_topics`), so that lists can be filtered by topic. When the ontology exists, a topic can be linked to an entity.
+
+### 7.2 The description document
+
+- It is made with the collection, also with only a name, and it is a normal document asset with the origin type `collection`: it has versions, it can be opened in the viewer, and `read_document` can read it.
+- Each change (`/collections describe`, an edit in the view, a confirmed draft of a model, later a knowledge compilation job) is a **new version**, so the history of the description is kept.
+- It shows **only with its collection** (decision 22): it is left out of the document list of `/library`, out of `list_assets`, and it can't be put in a collection.
+- It is written with docling-core in the app (a title, a paragraph, a list), without Docling's converters, so it needs no worker.
+
+### 7.3 Views
+
+- A new **Collections** view (`/collections`): the collections in pages, with their member counts and topics; a **New collection** button.
+- **A collection:** its description (with **Edit**) at the top, then its members in pages, documents and tables together, with their paths; filter by kind; **Remove from collection**.
+- **Library and Assets:** each card shows the collections of the item, and has **Add to collection…**; both lists get a filter by collection.
+- The overview of `/library add` has the collection field (§2.4).
+
+### 7.4 Models
+
+- **Read only** (decision 19): a new tool `list_collections` (in pages); `list_assets` gets `collection` and a cursor (Astra S4), so a model can go through all members of a collection.
+- **Drafting a description** (decision 21): the tool `propose_collection_description(collection, description, topics)` writes nothing. It shows the draft in the chat with **Save** and **Cancel**; only Save makes a new version. The model is told to use it only when you ask for a description.
+- Later, `knowledge_compile` jobs can propose members and descriptions; they wait for Start like every job.
+
+### 7.5 Deleting a collection
+
+`/collections delete` and the view show the number of members and ask first. The collection and its description document go to the trash; the members stay in the library. The trash command can restore both.
+
+---
+
+## 8. `/library delete`
+
+1. **Find:** a full id, or its first 8 characters. A table is refused: "This is a table; delete it in /assets." A collection description is refused: "Delete the collection with /collections delete."
+2. **Overview, then confirm:** the title, number of versions, size, the sessions that used it, its collections, and running jobs that write to it.
+
+   > **Move to the trash:** “Junggar Basin – Wikipedia” (08ea0d35), 2 versions, 1.4 MB
+   > Used in 2 sessions: “Sedimentary basins” (24 Dec), “Tarim” (22 Dec). In 1 collection: “Tarim Basin”.
+   > [Move to the trash] [Cancel]
+
+3. **Move** with `move_to_trash`: one version with `--version N`, or all versions (new: a delete of the whole item moves each version, in one confirmation). Refused while a job publishes to it.
+4. The sessions keep their entries; a session that opens the item shows "This document is in the trash." Collections keep the member, shown as in the trash. The file on your disk is never touched.
+5. The delete button of the Library view gets the same confirmation. Models can't delete.
+
+---
+
+## 9. Models
+
+- No tool adds local files (decision 5).
+- **`read_webpage` also reads PDFs** (decision 10): only the PDF at that address, by its content type or first bytes. Other formats: "This address is a DOCX file. Ask the user to add it with /library add." The same routing as §4.2; Docling Serve only if you approved that server before (§10). Refused over 100 pages or 50 MB ("Ask the user to add it with /library add"). The limits apply also when the item is found again without a download. It runs inside the tool call, with progress in the chat.
+- **`list_jobs`** (read only, on by default): jobs with counts, an optional `kind`, and the failed items of one job, in pages, without paths outside the library or keys.
+- **`list_collections`**, **`list_assets`** with `collection` and a cursor, and **`propose_collection_description`** (§7.4).
+- No tool deletes, starts, stops or approves anything.
+
+---
+
+## 10. Safety and privacy
+
+- **Files to a server.** The overview names the server when files go to it. A server that is not on this computer needs **one approval for each address** the first time, and an encrypted connection (`https`); `/services` shows "Files are sent to this server". A model's `read_webpage` never sends a PDF to a server that you haven't approved.
+- **Paths:** the backend resolves each path itself, reads only regular files, refuses the data home, and trusts no path from the renderer. Dropped files come through `webUtils.getPathForFile` in the preload script.
+- **Untrusted files:** Docling runs in the worker with time and memory limits. Archives (DCLX, DOCX, XLSX…) are checked for their number of entries and unpacked size before they are read **(to set in step 1)**.
+- **Disk space:** the overview shows the space needed and free; a job pauses with a reason when free space is low, and goes on when you resume it.
+- **Confidential files:** the DCLX keeps the original (decision 1), so a confidential file is then also in the data home.
+
+---
+
+## 11. The catalogue: migration `0003_library.sql`
+
+Typed tables, foreign keys to `versions` and `assets`, times as in the other tables, no JSON.
+
+| Area | Tables |
+| --- | --- |
+| Jobs | `jobs` (number, kind, state, title, session, created, approved, ended, revision, approved revision, expires), `job_items` (job, ordinal, state, operation id, attempts, generation, lease until, retry at, error code, reason), `job_attempts` (item, generation, started, ended, worker, remote task id, outcome, message) |
+| Library add | `library_add_options` (job, flat, dry run, again, via, collection), `library_add_filters` (job, format, only or skip), `library_add_roots` (job, locator, kind), `library_add_items` (job, ordinal, root, locator, relative path, bytes, modified, sha256, format, selected, route, expected asset, staging folder, result asset and version) |
+| Identity | `sources` (id, kind, locator), `source_bindings` (source, asset, bound, unbound; one open binding for each source) |
+| Conversions | new columns of `conversions` (job, item); `conversion_warnings` (asset, number, ordinal, page, code, message) |
+| Collections | `collections` (id, name, description asset, created, updated, state), `collection_members` (collection, asset, path, added, added by job or you), `collection_topics` (collection, ordinal, topic) |
+| Services | `approved_endpoints` (address, approved) |
+| Lists | `list_revisions` (list, revision): one counter for each list, raised in the same transaction as each change (Astra S2) |
+
+- `assets.origin_type` gets `file` and `collection`. SQLite can't change a `CHECK`, so the migration rebuilds `assets` (copy, drop, rename, indexes again) in one transaction, and a test runs it on a catalogue with data.
+- Indexes for each page query, checked with `EXPLAIN QUERY PLAN` in the tests (as in `test_pages.py`).
+
+---
+
+## 12. Tests
+
+| Test | Checks |
+| --- | --- |
+| Commands | `/library add ~/a "b c" https://x --only pdf --collection "T B"`, `--` before a dash name, unknown options; `/jobs show 12`; `/collections new "Tarim Basin" --topics a,b`; suggestions and `/help` for the new subcommands |
+| Scan | Formats from extensions and content; hidden, lock, large and non-regular files skipped; links to folders not followed; `--only`, `--skip`, `--flat`; relative paths from home; the 50,000 limit |
+| Formats | A sample of each enabled text format converts to a DCLX with `document.xml`, the original inside, the title and tables |
+| Worker | A crash on one file, a file that stops it twice, the time limit, the memory limit; the worker stops with the backend |
+| Store lock | A blocked conversion and a web page save at the same time: the save doesn't wait |
+| Identity | All cases of §6.2, for files and addresses, including a copy that splits off and a file that changes after Start |
+| Jobs | No kind starts without Start (a fake second kind tries); a stale revision at Start; Cancel, Stop, Resume, Retry; dry run; a backend restart while scanning and while running; leases and generations; one version per item after a crash between rename and commit; `/library jobs` only shows `library_add` |
+| Collections | New, add, remove, rename, describe (a new version each time), delete and restore; documents and tables; a member in the trash; paths from a folder import; the description is not in `/library`; the model's draft is written only after Save |
+| Addresses | A fake site: PDF, DOCX, HTML, a redirect to a local address (refused), too large, a PDF without its content type, a type that disagrees with the bytes |
+| `read_webpage` | A PDF address converts only the PDF; a DOCX refused with the hint; no converter ready; over 100 pages refused, also when found again; no unapproved server |
+| Docling Serve | A fake server with `/health` and the asynchronous API: a DCLX is saved and names the server; not reachable; a restart polls the saved task; the key is sent in `X-Api-Key` and never shown |
+| `/services` | Docling Serve off by default; a key for each service; the approval of a remote server; the status with and without models |
+| Delete and reconvert | By id and prefix; a table and a description refused; one version and all versions; refused while publishing; reconvert from the original after the file is gone |
+| Paging | Jobs, items, collections and members: no row lost or shown twice while a job adds items; the revision counter |
+| Docs | Every new command, subcommand, tool, endpoint, IPC channel, table and column is documented (the existing doc tests) |
+| By hand | A folder of 50 mixed files and 3 addresses into a new collection: with the PDF models in the app, and with a local docling-serve |
+
+---
+
+## 13. Steps
+
+All steps go in one pull request (decision 24), with one or more commits for each step. Each step ends with all tests passing.
+
+| Step | Contents | Done when |
+| --- | --- | --- |
+| **1. Converter and store** | Extras of `docling-slim` for the text formats (measured); format detection; the worker process; `stage_document` and `publish_document` (S1); `sources` and bindings; DCLX, DCLG and Docling JSON input | A DOCX, PPTX, XLSX, Markdown and HTML file each give a DCLX with the original; a blocked conversion doesn't stop a save |
+| **2. Jobs** | Migration 0003; `jobs.py` with kinds, plan, approval, revision, runner, leases, generations, operation ids; the list revision counter (S2); `/jobs` with its subcommands; the Jobs view; `list_jobs` | A fake second kind can't start without Start; a restart in the middle gives one version per item |
+| **3. Files and folders** | `/library add` for files and folders, with filters, dry run and routing; the overview with format check boxes and Start; progress in the chat; Add files… and drop; Show in folder; notifications | A folder of mixed files converts in the background, and the overview matches the result |
+| **4. Collections** | Tables and description documents; `/collections`; the Collections view; collections on library and asset cards and filters; `--collection`; `list_collections`, `list_assets` with a cursor (S4), `propose_collection_description` | A folder import fills a collection with paths; a model's draft is saved only after Save |
+| **5. Addresses, delete and reconvert** | General download; addresses in `/library add`; several addresses in **Add web page**; `/library delete` of a version or a whole item; `/library reconvert` | PDFs and office files from the web; delete and restore with collections |
+| **6. PDFs in the app** | Group `pdf`; `npm run setup -- --pdf`; page images; page counts and time estimate; model download message; limits; PDFs in `read_webpage` | Text and scanned PDFs convert offline after setup |
+| **7. Docling Serve** | The two `/services` entries; a key for each service; routing; the client with saved task ids; approval of remote servers | A fake and a real local docling-serve convert a folder |
+| **8. Docs and release check** | All docs (commands, guide, tools, services, data, database, API, code); measurements (S3, sizes, times); the check by hand; the PR description | The by-hand check of §12 passes, and the numbers are in this plan |
+
+---
+
+## 14. Questions left
+
+None. Items marked **(to measure)** or **(to check)** are settled in their step, and their results are written into this plan.
