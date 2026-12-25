@@ -1,0 +1,263 @@
+# A clean code and data layout, before new features
+
+25 December 2026 · Plan, **version 2** · Approved for implementation · [Astra's review of version 1](2026-12-25-clean-layout-review-by-astra.md)
+
+**Goal:** before `/library add`, `/jobs` and the ontology, move the app to a clean layout:
+
+1. **All source code in `src/`:** `src/frontend/` and `src/backend/`. At the top stay only `launch.sh` and what the tools need there (`package.json`, `package-lock.json`, `.node-version`, `README.md`, `docs/`, `tests/`).
+2. **All data in `.local/`:** documents, tables, map shapes, sessions, settings, caches and the SQL databases.
+3. **All metadata in SQLite.** Each lookup is one indexed query ("which file is version 2 of asset 08ea0d35?", "is this URL already in the library?", "which sessions used this table?"). The app never walks folders to find something. The data stays in files (Parquet, DCLX, GeoJSON, session logs), and SQLite has their paths.
+4. **Documentation in `docs/`**, with every SQL table, checked by tests.
+
+## Changes from version 1
+
+| Change | Why |
+| --- | --- |
+| **No migration of old data.** The old `assets/` and `sessions/` move unchanged to `.local/_legacy/2026-12-25/`. The new app starts with an empty library. (Decision, 25 December.) | No migrator, no parity exporter, no activation states: the largest risk of version 1 is gone. The old data stays on disk, and can be read by hand or imported later. |
+| The settings (`models.yaml`, `services.yaml`) are **moved**, not left behind | They are settings, not data. Their format does not change. |
+| **Map areas:** the searchable facts of each area (name, OpenStreetMap id, Wikidata id, bounding box, and the file of its GeoJSON) are rows in SQL. `areas.json.gz` stays as GeoJSON, and the map uses it as it is. (Decision, 25 December.) | Astra's second option. |
+| `.local/` and the legacy folder are in `.gitignore` **in the first commit**, before any copy exists | Astra §2B: `.local/config/models.yaml` was not ignored. |
+| New table `storage_operations`: a small journal for "write files, rename, commit" | Astra §2D: a crash between rename and commit; no scan at start. |
+| Session links keep **every event**, with a sequence number | Astra §2C: 40 asset events, but only 39 distinct combinations. |
+| Search keys in typed tables, with a lookup digest | Astra §3: the key is a JSON string today (`tools.py:425`). |
+| Recipes keep `from_version` and the title of each input | Astra §3. |
+| Paging comes with a lookup by reference | Astra §4: `library-panel.js:274` finds a link only in the loaded list. |
+| Electron's own data stays where it is; `tools.py` is split later; the JS session recorder stays as an adapter at first; the ontology goes into the same `catalogue.sqlite` | Astra's answers to the 7 questions of version 1. |
+| Tests in `tests/frontend`, `tests/backend` **and `tests/integration`** (the 4 test files that start Python) | Astra §1, question 3. |
+
+---
+
+## 1. What there is now
+
+(Inventory of 25 December 2026; version 1 §1 has the details.)
+
+- **Code:** 23 JavaScript files and `index.html` at the top; the Python backend in `backend/` (package name `backend`); two shell scripts in `scripts/`; 12 test files.
+- **Data in 6 places:** `assets/<uuid>/asset.json` + `v<N>/` (25 assets, 28 versions: 17 Parquet, 17 `areas.json.gz`, 11 DCLX), `assets/places.sqlite`, `sessions/` (10 logs + 4 in `_legacy/`, written by Electron), `models.yaml` and `services.yaml` at the top, and Electron's profile in `~/Library/Application Support/earth-explorer/`.
+- **Problems:** each lookup reads every `asset.json` (`assets.py:97–110`); each list reads all session logs (`main.js:153`); lists are not paged; two processes own data; code, keys and data are mixed at the top; no documentation of data or SQL.
+
+---
+
+## 2. The code in `src/`
+
+```
+launch.sh  package.json  package-lock.json  .node-version  README.md
+docs/                               documentation (§6)
+src/
+  frontend/
+    main/                           Electron main process (Node)
+      main.js  preload.js  backend-process.js  viewer-protocol.js
+      session-log.js  session-recorder.js        (until step 4 makes them an adapter)
+    renderer/                       the page
+      index.html  styles.css  boot.js  app.js  layout.js  commands.js  conversation.js
+      framing.js  map-view.js  hexagons.js  results.js  chart-view.js  table-view.js
+      session-menu.js  session-restore.js
+      panels/   model-panel.js  service-panel.js  session-panel.js  asset-panel.js  library-panel.js
+      viewer/   doclang-viewer-config.js
+  backend/
+    pyproject.toml  uv.lock  .python-version
+    earth_explorer/                 the Python package (was backend/)
+      __init__.py  main.py  settings.py  paths.py  trace.py
+      assets.py  documents.py  tables.py  editing.py  charts.py
+      tools.py  models.py  services.py  geocoding.py  place_cache.py
+      store/                        (step 3) catalogue.py, operations.py, sessions.py, migrations/0001_….sql
+    scripts/                        process_pdf_docling.py, extract_locations_*.py
+  scripts/                          setup.sh, fetch-doclang-viewer.sh, move-legacy-data.sh
+tests/
+  frontend/      tests of renderer code, in Node
+  backend/       tests of backend code without a running backend (pytest, later)
+  integration/   the tests that start the Python backend
+vendor/doclang-viewer/              fetched, not tracked, not our code
+node_modules/                       npm (stays at the top: Electron and index.html load Cesium from it)
+```
+
+**Rules of the move (step 1):**
+- `git mv` for every file, so `git log --follow` works.
+- The Python package becomes `earth_explorer`, a real package of the project `src/backend` (build backend and package discovery in `pyproject.toml`, SQL migrations as package data). The backend starts with `uv run --project src/backend python -m earth_explorer.main`, from any folder.
+- **Code paths and data paths are separate.** Paths to code and resources (the page, preload, viewer, Cesium in `node_modules`) come from the repository root, found once. Paths to data come only from `paths.py` (step 2). Places to change, found by Astra and checked: `main.js:13–15` and `:188`, `viewer-protocol.js:9`, `index.html` (Cesium stylesheet, 17 scripts), `boot.js:55–60` (Cesium and `app.js` loaded at run time), both shell scripts (they go one folder up), `backend-process.js` (start command and working folder), `package.json` (`main`), `.github/workflows/checks.yml`, `launch.sh`.
+- No change of behaviour. The data stays where it is in this step.
+- **Check:** the same test names before and after (a list made in step 0); all tests pass; the app starts, shows the globe, a search, a table, a chart, the Library with the viewer, an old session.
+
+---
+
+## 3. The data in `.local/`
+
+```
+.local/                             mode 700, ignored by git
+  config/   models.yaml  services.yaml              mode 600 (API keys); format unchanged
+  db/       catalogue.sqlite                         all metadata (§4)
+            cache.sqlite                             what can be fetched again (places)
+  assets/   <uuid>/v<N>/data.parquet                 table data
+            <uuid>/v<N>/areas.json.gz                map shapes (GeoJSON), as now
+            <uuid>/v<N>/document.dclx                documents
+  sessions/ <time>.jsonl  <time>.data/<N>.json.gz    as now
+  staging/  <operation>/                             files being written (§4.3)
+  trash/    <time>/…                                 what you deleted; the app never deletes
+  backups/  catalogue-<time>.sqlite                  before each schema migration
+  logs/     backend.log
+  _legacy/2026-12-25/  assets/  sessions/            the old data, not used by the app
+  app.lock                                           held by the backend while it runs
+```
+
+**Rules:**
+- **One root:** `.local/` in the repository, or `EARTH_EXPLORER_HOME` (an absolute path). It is resolved once, at launch, by Electron, and given to the backend. `paths.py` is the only module that knows the folders below it. The four old variables (`EARTH_EXPLORER_ASSETS_DIR`, `_SESSIONS_DIR`, `_MODELS_FILE`, `_SERVICES_FILE`) go; tests set `EARTH_EXPLORER_HOME` to a new temporary folder for each test process.
+- **Only the backend writes in `.local/`.** Electron's profile stays in its usual place (Astra, question 4).
+- **One backend for each home:** the backend holds `app.lock` (an OS lock with `fcntl.flock`). A second backend on the same home stops with a clear message.
+- **Metadata in SQLite, data in files.** No `asset.json`. A path in SQLite is relative to `.local/`, so the folder can be moved or copied.
+- **Files of a version never change.** A change is a new version.
+- **Private:** folders 700, files 600, from the start. Paths that the app manages must be below the root; a source path of a document (later) is only a record, never written to.
+
+**The old data (one time, step 2):** `src/scripts/move-legacy-data.sh` moves `assets/` and `sessions/` (with its `_legacy/`) to `.local/_legacy/2026-12-25/`, and `models.yaml`, `services.yaml` to `.local/config/`. It refuses to overwrite anything, and it moves; it never deletes. After it, the app starts with an empty library and no sessions. When the app finds an `assets/` or `sessions/` folder at the top again, it shows: "Old data in ./assets is not used. See docs/data.md."
+
+**The empty catalogue:** at start, if `catalogue.sqlite` does not exist, the backend makes it and applies all migrations. If it exists, it checks the schema version: an older one is migrated (after a backup), a newer one stops the backend ("This data needs a newer Earth Explorer").
+
+---
+
+## 4. The SQL tables
+
+### 4.1 Rules
+
+- `catalogue.sqlite` for all metadata (also the jobs and the ontology later); `cache.sqlite` for caches, which can be moved to the trash without loss.
+- `STRICT` tables (SQLite 3.54 in the backend; `STRICT` needs 3.37). `PRAGMA foreign_keys = ON` and `busy_timeout = 5000` on every connection, WAL.
+- **One writer:** one write connection in the backend, used by one thread (an executor with one worker), so writes from the async request loop and from threads never compete. Reads use their own connections.
+- **Typed columns, no JSON columns** for metadata. The map shapes and the session logs are data files, not metadata.
+- Times: ISO 8601 UTC with milliseconds (`2026-12-25T07:41:56.123Z`), so that text order is time order.
+- **Version key:** `(asset_id, number)` everywhere, with composite foreign keys. The short reference stays `08ea0d35_v1`; the first 8 characters of an asset id are unique (index), also for assets in the trash.
+- **Migrations:** numbered SQL files in `earth_explorer/store/migrations/`, each in one transaction, recorded in `schema_migrations` with a checksum. A changed migration that was already applied stops the backend.
+- The API keeps today's words: `table` in SQL is `structured` in the API, `document` is `unstructured`.
+
+### 4.2 Tables of migration 0001
+
+**Catalogue**
+
+| Table | Columns (key **bold**) | One row is · indexes |
+| --- | --- | --- |
+| `schema_migrations` | **`number`**, `name`, `checksum`, `applied` | an applied migration |
+| `assets` | **`asset_id`**, `kind` (`table`, `document`), `title`, `created`, `updated`, `license`, `origin_type`, `origin_key`, `last_number` (highest number given), `current_number` (the live version shown), `state` (`live`, `trash`) | an asset · `(kind, state, updated DESC, asset_id DESC)` for pages; unique `substr(asset_id,1,8)`; unique `(kind, origin_key) WHERE state = 'live' AND origin_key IS NOT NULL` |
+| `versions` | **`asset_id, number`**, `created`, `title`, `folder`, `bytes`, `state` (`live`, `trash`) | a version |
+| `files` | **`asset_id, number, name`**, `role` (`data`, `areas`, `document`), `bytes`, `sha256` | a file of a version · `(sha256)` |
+| `storage_operations` | **`operation_id`**, `action` (`publish`, `trash`, `restore`), `asset_id`, `number`, `staging_folder`, `target_folder`, `state` (`reserved`, `staged`, `renamed`, `committed`, `quarantined`), `created`, `updated` | one change of files · `(state)` for the check at start |
+| `trash_moves` | **`move_id`**, `asset_id`, `number` (null = whole asset), `moved`, `from_folder`, `to_folder`, `restored` | a move to the trash |
+
+**Tables (structured assets)**
+
+| Table | Columns | One row is |
+| --- | --- | --- |
+| `table_versions` | **`asset_id, number`**, `rows`, `what`, `source`, `found` | the facts of a table version |
+| `table_columns` | **`asset_id, number, ordinal`**, `name`, `type`, `role`, `kind`, `filled`, `note` (such as the explanation of a year column) | a column |
+| `column_options` | **`asset_id, number, column_ordinal, ordinal`**, `label` | a choice of a column of kind "choice" |
+| `searches` | **`asset_id, number`**, `provider` (`overpass`, `wikidata_kind`, `sparql`), `service_url`, `lookup_digest` (SHA-256 of the canonical request, with a format number), `kind_text`, `sparql`, `around_lat`, `around_lon`, `around_km`, `circle_label` | how a table was found · `(lookup_digest)` replaces `find(json.dumps(query))` |
+| `search_tags` | **`asset_id, number, ordinal`**, `key`, `value` | an OpenStreetMap tag of an Overpass search |
+| `search_kinds` | **`asset_id, number, ordinal`**, `wikidata_id`, `label`, `description`, `used` (0/1) | a Wikidata kind that was found, and the one used |
+| `areas` | **`asset_id, number, ordinal`**, `name`, `osm_type`, `osm_id`, `wikidata_id`, `south`, `west`, `north`, `east`, `found`, `geojson_file`, `geojson_index` | an area of a search: its facts, and where its GeoJSON is (`areas.json.gz`, the feature at that index) · `(osm_type, osm_id)`, `(wikidata_id)` |
+| `recipes` | **`asset_id, number`**, `type` (`derived`, `edited`, `copy`, `extracted`, `app`, `chat`), `sql`, `from_number`, `table_number` | how a table was made |
+| `recipe_inputs` | **`asset_id, number, ordinal`**, `input_asset_id`, `input_number`, `input_title` (at the time) | an input of a recipe; the input may be in the trash or gone |
+
+**Documents**
+
+| Table | Columns | One row is |
+| --- | --- | --- |
+| `document_versions` | **`asset_id, number`**, `format`, `pages`, `texts`, `tables` | the facts of a document version |
+| `acquisitions` | **`acquisition_id`**, `asset_id`, `number`, `source_kind` (`web`, `file`), `locator` (URL or path as given), `final_url`, `original_sha256`, `bytes`, `retrieved` | where the original came from, and when · `(source_kind, locator)`, `(original_sha256)` |
+| `conversions` | **`asset_id, number`**, `converter`, `docling`, `docling_core`, `endpoint`, `status` (`success`, `partial`) | how it was converted |
+
+**Sessions**
+
+| Table | Columns | One row is |
+| --- | --- | --- |
+| `sessions` | **`session_id`**, `file`, `title`, `created`, `updated`, `model`, `entries`, `indexed_bytes` (how far the log is in SQL) | a session · `(updated DESC, session_id DESC)` |
+| `session_asset_events` | **`session_id, seq`**, `asset_id`, `number`, `action` (`created`, `updated`, `reused`, `used`, `shown`, `attached`, `detached`), `time` | every asset event of a session · `(asset_id, number, session_id)`; "which sessions use this" is a `DISTINCT` on it |
+
+**Cache (`cache.sqlite`)**
+
+| Table | Columns | One row is |
+| --- | --- | --- |
+| `places` | **`key`**, `saved`, `results` (BLOB) | a geocoding answer, as now |
+
+**Later, in the same `catalogue.sqlite` and the same `docs/database.md`:** `jobs` and `job_items` (library plan), the ontology tables (ontology plan), with foreign keys to `versions`.
+
+**Fixtures:** the real data has only 2 of the 8 origin types. Step 3 makes test assets of all 8 (search by tags, by area and around a point; Wikidata kind; SPARQL with a year column; derived; edited with choices; copy; extracted from a document; made in the app; made in the chat), and a test that writes each one and reads back the same API answer.
+
+### 4.3 Writing a version (`storage_operations`)
+
+1. **Reserve** (short transaction): a new `operation_id`, the next `number` of the asset (`last_number + 1`), state `reserved`.
+2. **Stage** (no transaction): write the files in `.local/staging/<operation_id>/`, compute size and SHA-256, `fsync`. State `staged`.
+3. **Rename** `staging/<operation_id>/` to `assets/<uuid>/v<N>/`; it must not exist. State `renamed`.
+4. **Commit** (one transaction): the rows of `versions`, `files` and the kind's tables, `assets.updated` and `current_number`, and state `committed`.
+
+**At start**, only the operations not `committed` are read (index on `state`): `reserved` or `staged` → the staging folder goes to the trash; `renamed` → if the files have the recorded sizes and SHA-256, do step 4, else move the folder to the trash and mark `quarantined`. No folder is ever read to *create* an asset. Trash and restore use the same four steps. A full scan exists only as a repair command (`python -m earth_explorer.store.repair`), never at start.
+
+### 4.4 Reading
+
+- `AssetStore` keeps its methods (`find`, `resolve`, `add`, `add_document`, `move_to_trash`, `overview`, …), so `tools.py` and `main.py` change little. Inside it uses SQL.
+- **Pages:** `GET /api/assets?kind=&cursor=&limit=`, `GET /api/library?…`, `GET /api/sessions?…`: 50 rows by default, at most 100; keyset paging on the index; one more row is read to know if there is a next page; the cursor holds the sort, the filters and the last row; `has_more` and an optional total.
+- **When the list changes while you page** (a new table is saved): the cursor holds the list's revision. If it changed, the view keeps what it shows and offers "New items · Refresh".
+- **Lookup by reference:** `GET /api/assets/by-reference/08ea0d35_v1`. A link in the chat opens the item without the list (`library-panel.js:274`, `asset-panel.js`).
+- The sessions of an asset come from `session_asset_events` only when you open the asset. `withSessions` (`main.js:153`) goes.
+
+---
+
+## 5. Sessions in the backend
+
+The backend owns the session logs and their index. In this release, `session-log.js` and `session-recorder.js` in Electron main stay as a thin adapter: they keep their IPC calls (`session:create`, `open`, `write`, `hold`, `list`, `data`, `show`) and send each call to the backend.
+
+| Contract | Backend endpoint |
+| --- | --- |
+| create | `POST /api/sessions` → id and file |
+| append (with large data) | `POST /api/sessions/<id>/entries` with a request id; the same request id again gives the same answer |
+| hold (an entry that is written only if more follows) | `POST /api/sessions/<id>/hold` |
+| list | `GET /api/sessions?cursor=&limit=` |
+| read, data, show | `GET /api/sessions/<id>`, `GET /api/sessions/<id>/data/<n>` |
+
+**Order of writing:** (1) the `.data/<n>.json.gz` file, new, never over an old one; (2) the line in the `.jsonl` file, `fsync`; (3) one transaction: `sessions` (updated, entries, `indexed_bytes`) and the `session_asset_events` of that line. The answer goes back only after (3). **At start:** for each session whose file is longer than `indexed_bytes`, the complete lines after it are read and put in SQL; an incomplete last line is kept in `<time>.jsonl.damaged-<n>` and reported. Writes to one session are in order (one queue for each session).
+
+Kept as now: entries that are held until more follows, files made only at the first real entry, compressed data, file names by second, limits, and the order of the recorder. Tested: stop, close, continue, tools that stream, two sessions at the same time, the backend stopping in the middle.
+
+---
+
+## 6. Documentation in `docs/`
+
+```
+docs/
+  README.md          index
+  architecture.md    the processes and how they talk (IPC, HTTP with token, viewer protocol); the storage decision
+  code.md            every folder and file of src/
+  data.md            .local/ layout, what is metadata and what is data, backups, trash, _legacy, recovery
+  database.md        every SQL table: columns, keys, indexes, who writes, who reads, example queries; migrations
+  api.md             HTTP endpoints and IPC calls
+  commands.md        slash commands
+  tools.md           model tools
+  services.md        online services, settings, keys
+  sessions.md        the session log format
+  setup.md           setup, optional groups, EARTH_EXPLORER_HOME
+  development.md     tests, how to add a migration, a command, a tool
+  images/switzerland.jpg
+```
+
+- `README.md` at the top becomes short, with links.
+- **Tests keep the docs correct:** every table and column (from `sqlite_master` and `pragma_table_info`) must be in `database.md`; every HTTP route (from FastAPI) in `api.md`; every IPC channel (from `main.js`) in `api.md`; every slash command (from `commands.js`) in `commands.md`; every tool in `tools.md`. The reasons and the recovery steps are written by hand.
+- Each step updates its part of `docs/` in the same commit.
+
+---
+
+## 7. Steps
+
+| Step | Contents | Check |
+| --- | --- | --- |
+| **0. Prepare** | `.gitignore`: `/.local/`, `/.local-*/`, `/_legacy/`; a test that these paths and WAL files are ignored. A list of the test names. | `git check-ignore` on synthetic paths |
+| **1. Move the code** | §2. Data unchanged. | Same test names; all tests pass; app smoke test |
+| **2. Paths and `.local/`** | `paths.py`, `EARTH_EXPLORER_HOME`, `app.lock`, private modes, `move-legacy-data.sh`; settings to `.local/config/`; data still in files as now, but in `.local/` | Tests on a temporary home; a second backend refused |
+| **3. Catalogue** | §4: migrations, write connection, `storage_operations`, `AssetStore` on SQL, no `asset.json`, `places` to `cache.sqlite`, fixtures of all 8 origins | Crash tests on both sides of rename and commit; two saves of the same search at the same time; all tool tests |
+| **4. Sessions** | §5 | Replay and crash tests; an old-format session file in a test |
+| **5. Pages** | §4.4 in API, IPC, panels and `list_assets` | Link to item 51 opens; 1,000 and 20,000 fake assets: backend page < 100 ms (measured on this Mac) |
+| **6. Docs** | §6 | Doc tests pass |
+| **7. Release check** | Start with an empty home; search and save tables; read a web page; trash and restore; stop the backend during a save, start again; resume a conversation; open a link outside the first page; copy `.local/` to another folder and open it with `EARTH_EXPLORER_HOME` | All pass |
+
+The old data moves to `_legacy` in step 2. After step 7, the library plan (jobs and imports) and the ontology plan build on this.
+
+## 8. Effect on the other plans
+
+| Plan | Change |
+| --- | --- |
+| [Library add](2026-12-25-library-add.md) v3 | Jobs in `catalogue.sqlite`; staging in `.local/staging/`; the store lock and the lookups by key and SHA-256 are done here; `acquisitions` and `conversions` are already in migration 0001. |
+| [Ontology v2](2026-12-24-ontology-v2.md) | Its tables go into `catalogue.sqlite`, with foreign keys to `versions`. Its first fill (54 entities from today's data) starts from an empty library, or from data imported again. |
+| [Assets](2026-12-17-assets.md) | "Folders are the truth" (17 December) is replaced by "SQLite is the truth for metadata; files hold the data". |
