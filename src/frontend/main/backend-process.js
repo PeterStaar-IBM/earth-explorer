@@ -7,12 +7,27 @@ const { setTimeout: delay } = require("node:timers/promises");
 const STARTUP_TIMEOUT_MS = 15_000;
 const QUERY_TIMEOUT_MS = 25_000;
 
+// The folder with all the app's data: .local/ in the repository, or the absolute path in EARTH_EXPLORER_HOME.
+// It is decided once, here, and given to the backend. docs/data.md describes what is in it.
+function dataHome(root) {
+  const wanted = (process.env.EARTH_EXPLORER_HOME ?? "").trim();
+  if (!wanted) {
+    return path.join(root, ".local");
+  }
+  if (!path.isAbsolute(wanted)) {
+    throw new Error(`EARTH_EXPLORER_HOME must be an absolute path, not ${wanted}.`);
+  }
+  return path.normalize(wanted);
+}
+
 // root is the repository. The backend runs in src/backend, where Python finds the package earth_explorer.
-function startBackend(root) {
+function startBackend(root, home = dataHome(root)) {
   const token = randomBytes(32).toString("hex");
   const lifetime = new AbortController();
   const { signal } = lifetime;
-  const env = { ...process.env, EARTH_EXPLORER_BACKEND_TOKEN: token };
+  const env = { ...process.env, EARTH_EXPLORER_BACKEND_TOKEN: token, EARTH_EXPLORER_HOME: home };
+  // The backend says why it stops, for example when another Earth Explorer uses the same data.
+  let stoppedBecause = null;
   const project = path.join(root, "src", "backend");
   const args = ["run", "--project", project, "--no-sync", "python", "-B", "-m", "earth_explorer.main"];
   const uv = process.platform === "win32" ? "uv.exe" : "uv";
@@ -25,9 +40,10 @@ function startBackend(root) {
       ? "uv is missing from PATH. Install uv, then restart Earth Explorer."
       : "The geocoding service could not start."));
   });
-  child.once("exit", (code, exitSignal) => {
+  // "close" comes after the last line of output, so the reason is known by then.
+  child.once("close", (code, exitSignal) => {
     console.log(`[backend] exited (${code ?? exitSignal})`);
-    lifetime.abort(new Error("The geocoding service stopped. Run npm run setup and restart Earth Explorer."));
+    lifetime.abort(new Error(stoppedBecause ?? "The geocoding service stopped. Run npm run setup and restart Earth Explorer."));
   });
   child.stderr.on("data", (chunk) => process.stderr.write(`[backend] ${chunk}`));
 
@@ -36,6 +52,7 @@ function startBackend(root) {
     const lines = createInterface({ input: child.stdout });
     lines.on("line", (line) => {
       console.log(`[backend] ${line}`);
+      stoppedBecause = /^Earth Explorer backend stopped: (.+)$/.exec(line)?.[1] ?? stoppedBecause;
       const match = /^Earth Explorer backend port: (\d{1,5})$/.exec(line);
       const number = Number(match?.[1]);
       if (number > 0 && number <= 65_535) {
@@ -43,6 +60,9 @@ function startBackend(root) {
       }
     });
   });
+
+  // Resolves when the backend has ended, and its lock on the data is free.
+  const closed = new Promise((resolve) => child.once("close", resolve));
 
   function stop(reason = new Error("The geocoding service stopped.")) {
     lifetime.abort(reason);
@@ -157,6 +177,7 @@ function startBackend(root) {
 
   return {
     stop,
+    closed,
     chat,
     prepare,
     async status() {
@@ -187,4 +208,4 @@ function startBackend(root) {
   };
 }
 
-module.exports = { startBackend };
+module.exports = { dataHome, startBackend };

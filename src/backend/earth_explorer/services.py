@@ -9,7 +9,8 @@ from typing import Any
 
 import httpx
 
-from earth_explorer.settings import ROOT, AppError, parse_url, read_yaml, write_yaml
+from earth_explorer import paths
+from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
 
 CHECK_TIMEOUT_SECONDS = 10.0
 BUSY_STATUSES = (429, 502, 503, 504)
@@ -116,7 +117,7 @@ def key_label(service: str) -> str:
 
 
 def services_file() -> Path:
-    return Path(os.getenv("EARTH_EXPLORER_SERVICES_FILE") or ROOT / "services.yaml")
+    return paths.services_file()
 
 
 def read_section(name: str) -> dict[str, Any]:

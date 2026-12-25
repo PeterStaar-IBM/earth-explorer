@@ -3,6 +3,7 @@ import base64
 import os
 import re
 import socket
+import sys
 from contextlib import asynccontextmanager
 from hmac import compare_digest
 from typing import Any
@@ -12,7 +13,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import models, services, tools
+from earth_explorer import models, paths, services, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.documents import archive_for_viewer
 from earth_explorer.geocoding import Geocoder
@@ -25,16 +26,34 @@ USER_AGENT = "EarthExplorer/1.0 (desktop-app)"
 MAX_QUERY_LENGTH = 200
 
 
+# Only one backend uses the data of a home. The operating system frees the lock when the process ends.
+data_lock = None
+
+
+def hold_data_lock():
+    try:
+        return paths.hold_lock()
+    except AppError as error:
+        # The desktop app shows this line as the reason.
+        print(f"Earth Explorer backend stopped: {error}", flush=True)
+        raise
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     headers = {
         "Accept": "application/json",
         "User-Agent": os.getenv("EARTH_EXPLORER_USER_AGENT", USER_AGENT),
     }
+    global data_lock
+    if data_lock is None:
+        data_lock = hold_data_lock()
+    for old in paths.old_data():
+        print(f"Old data in {old} is not used. Run src/scripts/move-legacy-data.sh to move it aside.", file=sys.stderr)
     async with httpx.AsyncClient(headers=headers, timeout=8.0, follow_redirects=True) as client:
         app.state.client = client
         app.state.assets = AssetStore()
-        app.state.geocoder = Geocoder(client, PlaceCache(app.state.assets.directory / "places.sqlite"))
+        app.state.geocoder = Geocoder(client, PlaceCache(paths.cache_file()))
         app.state.toolbox = Toolbox(client, app.state.geocoder, app.state.assets)
         yield
 
@@ -258,6 +277,10 @@ async def prepare_model(request: Request, payload: dict[str, Any]) -> StreamingR
 
 
 if __name__ == "__main__":
+    try:
+        data_lock = hold_data_lock()
+    except AppError:
+        sys.exit(3)
     with socket.create_server(("127.0.0.1", 0)) as listener:
         host, port = listener.getsockname()
         print(f"Earth Explorer backend port: {port}", flush=True)

@@ -21,7 +21,8 @@ from uuid import uuid4
 import duckdb
 
 from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
-from earth_explorer.settings import ROOT, AppError
+from earth_explorer import paths
+from earth_explorer.settings import AppError
 from earth_explorer.tables import describe_table, read_items, read_rows
 
 MAX_PAGE_ROWS = 500
@@ -30,10 +31,6 @@ UNSTRUCTURED = "unstructured"
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # The start of the UUID is enough, and is easier to repeat for a model.
 REFERENCE = re.compile(r"([0-9a-f]{8})_v([1-9]\d{0,5})")
-
-
-def assets_directory() -> Path:
-    return Path(os.environ.get("EARTH_EXPLORER_ASSETS_DIR") or ROOT / "assets")
 
 
 def timestamp() -> str:
@@ -69,14 +66,17 @@ def reference(asset: dict[str, Any], version: dict[str, Any]) -> str:
 
 class AssetStore:
     def __init__(self, directory: Path | None = None) -> None:
-        self.directory = directory or assets_directory()
+        self.directory = directory or paths.assets_dir()
+        self.staging = paths.staging_dir()
+        self.trash = paths.trash_dir()
         self.lock = RLock()
 
     @contextmanager
     def new_folder(self) -> Iterator[Path]:
         """A folder that gets its final name when it is complete, so that nobody reads half of it."""
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        folder = Path(tempfile.mkdtemp(prefix=".new-", dir=self.directory))
+        for directory in (self.directory, self.staging):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        folder = Path(tempfile.mkdtemp(prefix="new-", dir=self.staging))
         try:
             yield folder
         finally:
@@ -198,7 +198,7 @@ class AssetStore:
         """A new folder in the trash. Nothing in the trash is ever deleted by the app."""
         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         for number in count(1):
-            folder = self.directory / "trash" / f"{stamp}{f'_{number}' if number > 1 else ''}" / name
+            folder = self.trash / f"{stamp}{f'_{number}' if number > 1 else ''}" / name
             if not folder.parent.exists():
                 folder.parent.mkdir(parents=True, mode=0o700)
                 return folder

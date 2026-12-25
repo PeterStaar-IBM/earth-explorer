@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
@@ -95,13 +95,12 @@ test("Wikidata queries, web search and web pages become tables and documents", {
   const host = `http://127.0.0.1:${server.address().port}`;
 
   const directory = mkdtempSync(path.join(tmpdir(), "earth-explorer-documents-"));
-  const servicesFile = path.join(directory, "services.yaml");
-  writeFileSync(path.join(directory, "models.yaml"), `models:\n  - { name: Test, url: "${host}/v1", model: m }\n`);
+  mkdirSync(path.join(directory, "config"));
+  const servicesFile = path.join(directory, "config", "services.yaml");
+  writeFileSync(path.join(directory, "config", "models.yaml"), `models:\n  - { name: Test, url: "${host}/v1", model: m }\n`);
   writeFileSync(servicesFile, "# Mine\n");
   Object.assign(process.env, {
-    EARTH_EXPLORER_MODELS_FILE: path.join(directory, "models.yaml"),
-    EARTH_EXPLORER_SERVICES_FILE: servicesFile,
-    EARTH_EXPLORER_ASSETS_DIR: path.join(directory, "assets"),
+    EARTH_EXPLORER_HOME: directory,
     EARTH_EXPLORER_OLLAMA_URL: "http://127.0.0.1:1/v1",
     EARTH_EXPLORER_LM_STUDIO_URL: "http://127.0.0.1:1/v1",
     EARTH_EXPLORER_WIKIDATA_URL: `${host}/sparql`,
@@ -221,7 +220,7 @@ test("Wikidata queries, web search and web pages become tables and documents", {
   assert.equal(added.assets.length, 2);
   const left = await backend.deleteDocument(entry.id, 1);
   assert.deepEqual(left.assets.map(({ origin }) => origin.url), [`${host}/page.html`]);
-  assert.ok(existsSync(path.join(directory, "assets", "trash")));
+  assert.ok(existsSync(path.join(directory, "trash")));
 
   // The model learns when to use them.
   const system = chats.at(-1).messages[0].content;

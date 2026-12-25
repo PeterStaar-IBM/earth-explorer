@@ -3,7 +3,7 @@ const { randomUUID } = require("node:crypto");
 const { readFile } = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { startBackend } = require("./backend-process");
+const { dataHome, startBackend } = require("./backend-process");
 const { createSessionLog, listSessions, readSession, readSessionData, showSessionData } = require("./session-log");
 const { createSessionRecorder } = require("./session-recorder");
 const { ORIGIN: viewerOrigin, handleViewerProtocol, registerViewerScheme } = require("./viewer-protocol");
@@ -14,7 +14,8 @@ registerViewerScheme(protocol);
 const root = path.resolve(__dirname, "..", "..", "..");
 const page = path.join(root, "src", "frontend", "renderer", "index.html");
 const pageUrl = pathToFileURL(page).href;
-const sessionsDirectory = process.env.EARTH_EXPLORER_SESSIONS_DIR || path.join(root, "sessions");
+const home = dataHome(root);
+const sessionsDirectory = path.join(home, "sessions");
 // The sessions in use, by ID. Several can have an answer in progress at the same time.
 const sessions = new Map();
 // The latest system prompt and tools, for the start of each new session's log.
@@ -235,7 +236,7 @@ function createWindow(backend) {
 
 app.whenReady().then(() => {
   handleViewerProtocol(protocol, (file) => readFile(file));
-  const backend = startBackend(root);
+  const backend = startBackend(root, home);
   registerHandlers(backend);
   app.once("before-quit", () => {
     closeSessions();

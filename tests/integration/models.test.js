@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
@@ -82,10 +82,9 @@ test("models from the YAML file can be listed and used", { timeout: 30_000 }, as
   const host = `http://127.0.0.1:${server.address().port}`;
 
   const directory = mkdtempSync(path.join(tmpdir(), "earth-explorer-"));
-  const file = path.join(directory, "models.yaml");
-  process.env.EARTH_EXPLORER_MODELS_FILE = file;
-  process.env.EARTH_EXPLORER_SERVICES_FILE = path.join(directory, "services.yaml");
-  process.env.EARTH_EXPLORER_ASSETS_DIR = path.join(directory, "assets");
+  mkdirSync(path.join(directory, "config"));
+  const file = path.join(directory, "config", "models.yaml");
+  process.env.EARTH_EXPLORER_HOME = directory;
   process.env.EARTH_EXPLORER_TEST_KEY = KEY;
   process.env.EARTH_EXPLORER_OLLAMA_URL = `${host}/v1`;
   process.env.EARTH_EXPLORER_LM_STUDIO_URL = "http://127.0.0.1:1/v1";

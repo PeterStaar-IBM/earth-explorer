@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { mkdtempSync, rmSync } = require("node:fs");
+const { existsSync, mkdtempSync, rmSync, statSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
@@ -42,9 +42,10 @@ test("the desktop backend becomes ready and handles geocoding", { timeout: 30_00
   const providerUrl = `http://127.0.0.1:${providers.address().port}`;
   process.env.EARTH_EXPLORER_NOMINATIM_URL = `${providerUrl}/nominatim`;
   process.env.EARTH_EXPLORER_OPEN_METEO_URL = `${providerUrl}/open-meteo`;
-  process.env.EARTH_EXPLORER_SERVICES_FILE = path.join(__dirname, "no-services.yaml");
   const assets = mkdtempSync(path.join(tmpdir(), "earth-explorer-"));
-  process.env.EARTH_EXPLORER_ASSETS_DIR = assets;
+  // A home that does not exist yet: the backend makes it, private to you.
+  const home = path.join(assets, "home");
+  process.env.EARTH_EXPLORER_HOME = home;
   const backend = startBackend(path.resolve(__dirname, "..", ".."));
   t.after(() => {
     backend.stop();
@@ -54,6 +55,10 @@ test("the desktop backend becomes ready and handles geocoding", { timeout: 30_00
   });
 
   await backend.status();
+  for (const folder of ["", "config", "db", "assets", "sessions", "staging", "trash"]) {
+    assert.equal(statSync(path.join(home, folder)).mode & 0o777, 0o700, `${folder || "home"} is private`);
+  }
+  assert.equal(statSync(path.join(home, "app.lock")).mode & 0o777, 0o600);
   const [point, region] = await Promise.all([backend.geocode("Town"), backend.geocode("Region")]);
   assert.equal(point.kind, "point");
   assert.equal(point.geometry, null);
@@ -64,6 +69,8 @@ test("the desktop backend becomes ready and handles geocoding", { timeout: 30_00
   assert.equal(nominatimRequests.filter(({ q }) => q === "Town").length, 1);
   assert.equal(nominatimRequests.length, 2);
   assert.ok(nominatimRequests[1].at - nominatimRequests[0].at >= 950);
+  // Places are kept in the cache database of the home.
+  assert.ok(existsSync(path.join(home, "db", "cache.sqlite")));
 
   const trace = [];
   const fallback = await backend.geocode("Fallback", (entry) => trace.push(entry));

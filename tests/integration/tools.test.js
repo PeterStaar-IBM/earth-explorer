@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
@@ -83,13 +83,12 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   const host = `http://127.0.0.1:${server.address().port}`;
 
   const directory = mkdtempSync(path.join(tmpdir(), "earth-explorer-"));
-  const file = path.join(directory, "services.yaml");
-  writeFileSync(path.join(directory, "models.yaml"), `models:\n  - { name: Test, url: "${host}/v1", model: m }\n`);
+  mkdirSync(path.join(directory, "config"));
+  const file = path.join(directory, "config", "services.yaml");
+  writeFileSync(path.join(directory, "config", "models.yaml"), `models:\n  - { name: Test, url: "${host}/v1", model: m }\n`);
   writeFileSync(file, "# Mine\n");
   Object.assign(process.env, {
-    EARTH_EXPLORER_MODELS_FILE: path.join(directory, "models.yaml"),
-    EARTH_EXPLORER_SERVICES_FILE: file,
-    EARTH_EXPLORER_ASSETS_DIR: path.join(directory, "assets"),
+    EARTH_EXPLORER_HOME: directory,
     EARTH_EXPLORER_OLLAMA_URL: "http://127.0.0.1:1/v1",
     EARTH_EXPLORER_LM_STUDIO_URL: "http://127.0.0.1:1/v1",
     EARTH_EXPLORER_NOMINATIM_URL: `${host}/search`,
@@ -97,7 +96,8 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
     EARTH_EXPLORER_OVERPASS_URL: `${host}/interpreter`,
     EARTH_EXPLORER_WIKIDATA_URL: `${host}/sparql`,
   });
-  const backend = startBackend(path.resolve(__dirname, "..", ".."));
+  const root = path.resolve(__dirname, "..", "..");
+  let backend = startBackend(root);
   t.after(() => {
     backend.stop();
     server.closeAllConnections();
@@ -188,10 +188,20 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   overpassFails = false;
   assert.deepEqual([older.results[0].asset_id, /older results/.test(older.results[0].note)], [refreshed.results[0].asset_id, true]);
 
+  // Only one backend uses the same data at a time. The second one says why it stops.
+  const second = startBackend(root);
+  await assert.rejects(second.status(), /Another Earth Explorer uses the data in /);
+  await second.closed;
+
   // Another run of the app finds the same datasets, also the old version.
-  const other = startBackend(path.resolve(__dirname, "..", ".."));
+  const expected = (await backend.assetMarkers([again.results[0].asset_id])).sets;
+  backend.stop();
+  await backend.closed;
+  const other = startBackend(root);
   const saved = await other.assetMarkers([again.results[0].asset_id]).finally(() => other.stop());
-  assert.deepEqual(saved.sets, (await backend.assetMarkers([again.results[0].asset_id])).sets);
+  await other.closed;
+  backend = startBackend(root);
+  assert.deepEqual(saved.sets, expected);
   assert.deepEqual(saved.sets[0].items.map(({ name, lat }) => [name, lat]), [["Rig 3", 5.7], [null, 5.5]]);
 
   const left = await backend.deleteAsset(dataset.id, 1);
@@ -200,7 +210,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   await assert.rejects(backend.deleteAsset("../assets", 1), /no longer exists/);
   assert.equal((await backend.deleteAsset(dataset.id, 2)).assets.length, assets.length - 1);
   // Deleted versions are in the trash, each as a complete asset.
-  const trash = path.join(directory, "assets", "trash");
+  const trash = path.join(directory, "trash");
   const trashed = readdirSync(trash).sort().map((name) => path.join(trash, name, dataset.id));
   assert.equal(trashed.length, 2);
   for (const folder of trashed) {

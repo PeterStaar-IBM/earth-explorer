@@ -243,9 +243,9 @@ docs/
 
 | Step | Contents | Check |
 | --- | --- | --- |
-| **0. Prepare** | `.gitignore`: `/.local/`, `/.local-*/`, `/_legacy/`; a test that these paths and WAL files are ignored. A list of the test names. | `git check-ignore` on synthetic paths |
-| **1. Move the code** | §2. Data unchanged. | Same test names; all tests pass; app smoke test |
-| **2. Paths and `.local/`** | `paths.py`, `EARTH_EXPLORER_HOME`, `app.lock`, private modes, `move-legacy-data.sh`; settings to `.local/config/`; data still in files as now, but in `.local/` | Tests on a temporary home; a second backend refused |
+| **0. Prepare** (done 25 Dec) | `.gitignore`: `/.local/`, `/.local-*/`, `/_legacy/`; a test that these paths and WAL files are ignored. A list of the test names. | `git check-ignore` on synthetic paths |
+| **1. Move the code** (done 25 Dec, `db21958`) | §2. Data unchanged. | Same test names; all tests pass; app smoke test |
+| **2. Paths and `.local/`** (done 25 Dec) | `paths.py`, `EARTH_EXPLORER_HOME`, `app.lock`, private modes, `move-legacy-data.sh`; settings to `.local/config/`; data still in files as now, but in `.local/` | Tests on a temporary home; a second backend refused |
 | **3. Catalogue** | §4: migrations, write connection, `storage_operations`, `AssetStore` on SQL, no `asset.json`, `places` to `cache.sqlite`, fixtures of all 8 origins | Crash tests on both sides of rename and commit; two saves of the same search at the same time; all tool tests |
 | **4. Sessions** | §5 | Replay and crash tests; an old-format session file in a test |
 | **5. Pages** | §4.4 in API, IPC, panels and `list_assets` | Link to item 51 opens; 1,000 and 20,000 fake assets: backend page < 100 ms (measured on this Mac) |

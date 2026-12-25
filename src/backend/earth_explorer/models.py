@@ -19,11 +19,11 @@ from uuid import uuid4
 
 import httpx
 
-from earth_explorer.settings import ROOT, AppError, parse_url, read_yaml, write_yaml
+from earth_explorer import paths
+from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
 from earth_explorer.tools import Toolbox
 from earth_explorer.trace import listening, trace_entry
 
-MODELS_FILE = ROOT / "models.yaml"
 LOCAL_SERVERS = (
     ("Ollama", "EARTH_EXPLORER_OLLAMA_URL", "http://127.0.0.1:11434/v1"),
     ("LM Studio", "EARTH_EXPLORER_LM_STUDIO_URL", "http://127.0.0.1:1234/v1"),
@@ -121,7 +121,7 @@ class Server:
 
 
 def models_file() -> Path:
-    return Path(os.getenv("EARTH_EXPLORER_MODELS_FILE") or MODELS_FILE)
+    return paths.models_file()
 
 
 def parse_server(entry: Any, where: str) -> Server:

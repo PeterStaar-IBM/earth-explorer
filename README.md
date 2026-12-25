@@ -26,6 +26,10 @@ npm start
 
 Maps and search need an internet connection.
 
+**Your data** is in `.local/` in this folder: settings (`config/`), datasets and documents (`assets/`), sessions (`sessions/`), caches (`db/`) and what you deleted (`trash/`). Git ignores it, and only you can read it. To keep it elsewhere, set `EARTH_EXPLORER_HOME` to an absolute path. Only one Earth Explorer at a time can use the same data.
+
+If you used Earth Explorer before 25 December 2026, your data is in `assets/`, `sessions/`, `models.yaml` and `services.yaml` at the top of this folder, and the app no longer reads it. Close the app and run `src/scripts/move-legacy-data.sh`: it moves your settings to `.local/config/`, and the old datasets and sessions to `.local/_legacy/<date>/`. Nothing is deleted.
+
 ## Commands
 
 Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or use a command:
@@ -79,7 +83,7 @@ Good to know:
 <details>
 <summary><b>Edit the settings file by hand</b></summary>
 
-The app saves servers, thinking levels and the model in use in `models.yaml`. Git ignores this file. It can contain API keys, so to keep them out of it, refer to an environment variable instead. See [`models.example.yaml`](models.example.yaml).
+The app saves servers, thinking levels and the model in use in `.local/config/models.yaml`. Git ignores `.local/`. It can contain API keys, so to keep them out of it, refer to an environment variable instead. See [`models.example.yaml`](models.example.yaml).
 
 ```yaml
 default: Gateway                  # the model in use
@@ -144,7 +148,7 @@ Good to know:
 - **Results are often incomplete.** Volunteers edit OpenStreetMap and Wikidata, and a search loads at most 100,000 results from OpenStreetMap or 2,000 from Wikidata.
 - The public Overpass server is often busy. The app waits and tries again up to three times.
 
-Changes are saved in `services.yaml`, which Git ignores.
+Changes are saved in `.local/config/services.yaml`, which Git ignores.
 
 ### Web search
 
@@ -156,7 +160,7 @@ Searching the whole web needs a key or a server of your own. Choose one in `/ser
 | [Brave Search API](https://brave.com/search/api/) | `https://api.search.brave.com/res/v1/web/search` | Yes, with **Add key**. It has a free plan |
 | [SearXNG](https://docs.searxng.org/) | Your server, such as `http://localhost:8888/search` | No. JSON must be turned on in its settings |
 
-The key is saved in `services.yaml` and never shown. You can also write `api_key: ${MY_VARIABLE}` there, or set `EARTH_EXPLORER_WEB_SEARCH_KEY`.
+The key is saved in `.local/config/services.yaml` and never shown. You can also write `api_key: ${MY_VARIABLE}` there, or set `EARTH_EXPLORER_WEB_SEARCH_KEY`.
 
 ### Wikidata queries
 
@@ -164,7 +168,7 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 
 ## Assets
 
-Each search with `find_features` or `search_wikidata` is saved as a dataset in `assets/`. Type `/assets` to see them, and the sessions that use them.
+Each search with `find_features` or `search_wikidata` is saved as a dataset in `.local/assets/`. Type `/assets` to see them, and the sessions that use them.
 
 - **Open table** shows the rows, also from the chat. Click a column to sort by it.
 - **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table of properties with name, date, address, coordinate, price, type: apartment|house|ground and url". A table with the columns `latitude` and `longitude`, or a `coordinate` column, can be shown on the globe.
@@ -177,7 +181,7 @@ Each search with `find_features` or `search_wikidata` is saved as a dataset in `
 
 - **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
 - **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
-- **Delete moves a version to `assets/trash/`.** The app never empties this folder. To restore a dataset that you deleted completely, move its folder back to `assets/`.
+- **Delete moves a version to `.local/trash/`.** The app never empties this folder. To restore a dataset that you deleted completely, move its folder back to `.local/assets/`.
 - **Any session can use a dataset:** click **Show on the globe**.
 - **If a new search fails,** the model gets the older results, and is told so.
 
@@ -196,7 +200,7 @@ Web pages that you or a model read are saved as documents. Type `/library` to se
 - **The same page is read again after a day,** as a new version. Ask the model to read it again sooner.
 - Only public web pages are read: not pages on your computer or local network, and not PDFs yet.
 
-Each document is a folder in `assets/` with a `document.dclx` for each version: a DocLang archive with the converted document and the original page.
+Each document is a folder in `.local/assets/` with a `document.dclx` for each version: a DocLang archive with the converted document and the original page.
 
 ## Sessions
 
@@ -210,7 +214,7 @@ Each session has its own chat, memory and map. The name above the chat is the fi
 
 ### Session logs
 
-Each session is saved as its own file in `sessions/`, for example `sessions/2026-12-17_06-11-31.jsonl`. Type `/sessions` to see them all, latest first, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches.
+Each session is saved as its own file in `.local/sessions/`, for example `.local/sessions/2026-12-17_06-11-31.jsonl`. Type `/sessions` to see them all, latest first, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches.
 
 Each line in a file is a JSON entry with the time and a type:
 
@@ -237,7 +241,7 @@ Each line in a file is a JSON entry with the time and a type:
 
 A question can take several steps, so `model_request` to `tool_result` can repeat. `model` and `tool` entries are from older sessions, which have less detail.
 
-Large data is saved next to the file, in a folder such as `sessions/2026-12-17_06-11-31.data/`: complete model requests, API responses over 10,000 bytes and highlighted places. The `data` field of an entry has the file name. The map of a saved session needs this folder, and the datasets in `assets/`. A search with many results can take several megabytes.
+Large data is saved next to the file, in a folder such as `.local/sessions/2026-12-17_06-11-31.data/`: complete model requests, API responses over 10,000 bytes and highlighted places. The `data` field of an entry has the file name. The map of a saved session needs this folder, and the datasets in `assets/`. A search with many results can take several megabytes.
 
 API keys are not saved. Tiles for the map and the status checks in `/services` are not logged.
 
@@ -257,7 +261,7 @@ flowchart LR
     UI --> Tiles["OpenStreetMap tiles"]
 ```
 
-Electron starts the Python service on a random local port, protected by a token that changes on every launch. The service limits Nominatim to one request per second and remembers places for 30 days in `assets/places.sqlite`.
+Electron starts the Python service on a random local port, protected by a token that changes on every launch. The service limits Nominatim to one request per second and remembers places for 30 days in `.local/db/cache.sqlite`.
 
 ## Find places in PDFs
 
@@ -299,10 +303,7 @@ Set these environment variables before starting the app:
 | `EARTH_EXPLORER_OVERPASS_URL`, `EARTH_EXPLORER_WIKIDATA_URL` | Use another Overpass or Wikidata endpoint |
 | `EARTH_EXPLORER_WEB_SEARCH_URL`, `EARTH_EXPLORER_WEB_SEARCH_KEY` | Use another web search, and its key |
 | `EARTH_EXPLORER_USER_AGENT` | Identify your app to the online services |
-| `EARTH_EXPLORER_SESSIONS_DIR` | Save session logs in another folder |
-| `EARTH_EXPLORER_ASSETS_DIR` | Save datasets in another folder |
-| `EARTH_EXPLORER_MODELS_FILE` | Use another file instead of `models.yaml` |
-| `EARTH_EXPLORER_SERVICES_FILE` | Use another file instead of `services.yaml` |
+| `EARTH_EXPLORER_HOME` | Keep all data (settings, datasets, documents, sessions) in another folder instead of `.local/`. An absolute path |
 | `EARTH_EXPLORER_OLLAMA_URL`, `EARTH_EXPLORER_LM_STUDIO_URL` | Look for Ollama or LM Studio at another URL. Leave empty to turn detection off |
 
 ## Development
