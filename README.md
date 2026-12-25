@@ -83,7 +83,7 @@ Good to know:
 <details>
 <summary><b>Edit the settings file by hand</b></summary>
 
-The app saves servers, thinking levels and the model in use in `.local/config/models.yaml`. Git ignores `.local/`. It can contain API keys, so to keep them out of it, refer to an environment variable instead. See [`models.example.yaml`](models.example.yaml).
+The app saves servers, thinking levels and the model in use in `.local/config/models.yaml`. Git ignores `.local/`. It can contain API keys, so to keep them out of it, refer to an environment variable instead. See [`docs/config/models.example.yaml`](docs/config/models.example.yaml).
 
 ```yaml
 default: Gateway                  # the model in use
@@ -148,7 +148,7 @@ Good to know:
 - **Results are often incomplete.** Volunteers edit OpenStreetMap and Wikidata, and a search loads at most 100,000 results from OpenStreetMap or 2,000 from Wikidata.
 - The public Overpass server is often busy. The app waits and tries again up to three times.
 
-Changes are saved in `.local/config/services.yaml`, which Git ignores.
+Changes are saved in `.local/config/services.yaml`, which Git ignores. See [`docs/config/services.example.yaml`](docs/config/services.example.yaml).
 
 ### Web search
 

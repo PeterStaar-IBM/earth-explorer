@@ -1,5 +1,5 @@
-# The app creates and updates models.yaml when you use the Models panel.
-# To write it by hand, copy this file to models.yaml. Git ignores models.yaml.
+# The app creates and updates .local/config/models.yaml when you use the Models panel.
+# To write it by hand, copy this file to .local/config/models.yaml. Git ignores models.yaml in every folder.
 #
 # Ollama and LM Studio don't need an entry: the app finds them when they are running.
 

@@ -364,8 +364,9 @@ pyrightconfig.json
 # End of https://www.toptal.com/developers/gitignore/api/emacs,python,node
 
 # Local model settings, which may contain API keys
-/models.yaml
-/services.yaml
+# Settings can hold API keys: never commit them, in any folder. The examples are in docs/config/.
+models.yaml
+services.yaml
 
 # Saved conversations
 /sessions/
