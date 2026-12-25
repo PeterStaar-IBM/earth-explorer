@@ -443,6 +443,77 @@ class StoreTest(unittest.TestCase):
         with self.assertRaisesRegex(AppError, "exists already"):
             self.store.restore(move["move_id"])
 
+    # Conversions outside the store lock (Astra S1)
+
+    def web_origin(self, name):
+        return {"type": "web", "key": f"web:https://example.org/{name}", "url": f"https://example.org/{name}"}
+
+    def converter(self, title, started=None, release=None):
+        def write(target):
+            if started:
+                started.set()
+                self.assertTrue(release.wait(10))
+            target.write_bytes(title.encode())
+            return {"title": title, "texts": 1, "tables": 0, "url": "https://example.org/", "format": "html",
+                    "original_sha256": "ab" * 32, "original_bytes": 1}
+        return write
+
+    def test_a_conversion_does_not_hold_the_store_lock(self):
+        started, release = threading.Event(), threading.Event()
+        results = []
+        slow = threading.Thread(target=lambda: results.append(
+            self.store.add_document(self.web_origin("slow"), "", self.converter("slow", started, release))))
+        slow.start()
+        try:
+            self.assertTrue(started.wait(10))
+            # While Docling works, a table and another document are saved at once.
+            saved = []
+            others = threading.Thread(target=lambda: saved.extend([
+                self.search(), self.store.add_document(self.web_origin("fast"), "", self.converter("fast"))]))
+            others.start()
+            others.join(5)
+            self.assertFalse(others.is_alive(), "a save waited for a conversion")
+            self.assertEqual(len(saved), 2)
+        finally:
+            release.set()
+            slow.join(10)
+        [(document, version)] = results
+        self.assertEqual((document["title"], version["number"]), ("slow", 1))
+        self.assertEqual(list(self.store.staging.iterdir()), [])
+
+    def test_the_same_document_converted_twice_at_once_gives_two_versions(self):
+        started, release = threading.Event(), threading.Event()
+        results = []
+        first = threading.Thread(target=lambda: results.append(
+            self.store.add_document(self.web_origin("page"), "", self.converter("one", started, release))))
+        first.start()
+        self.assertTrue(started.wait(10))
+        results.append(self.store.add_document(self.web_origin("page"), "", self.converter("two")))
+        release.set()
+        first.join(10)
+        self.assertEqual(sorted(version["number"] for _, version in results), [1, 2])
+        self.assertEqual(len({asset["id"] for asset, _ in results}), 1)
+
+    def test_a_failed_conversion_leaves_nothing_but_the_trash(self):
+        def fail(target):
+            target.write_bytes(b"half")
+            raise AppError("Docling could not convert this page.")
+
+        with self.assertRaisesRegex(AppError, "could not convert"):
+            self.store.add_document(self.web_origin("bad"), "", fail)
+        self.assertEqual(list(self.store.staging.iterdir()), [])
+        self.assertEqual(self.operations(), [])
+        [kept] = self.trash_names()
+        self.assertTrue(kept.startswith("failed_convert_"), kept)
+
+    def test_a_conversion_folder_left_by_a_crash_goes_to_the_trash(self):
+        folder = self.store.stage_document()
+        (folder / "document.dclx").write_bytes(b"half")
+        self.reopen()
+        self.assertEqual(list(self.store.staging.iterdir()), [])
+        [kept] = self.trash_names()
+        self.assertTrue(kept.startswith("unfinished_convert_"), kept)
+
     def test_the_title_of_a_document_follows_its_current_version(self):
         origin = {"type": "web", "key": "web:https://example.org/t", "url": "https://example.org/t"}
 

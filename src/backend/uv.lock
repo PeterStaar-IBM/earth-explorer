@@ -2,7 +2,8 @@ version = 1
 revision = 5
 requires-python = ">=3.11.5"
 resolution-markers = [
-    "python_full_version >= '3.12'",
+    "python_full_version >= '3.13'",
+    "python_full_version == '3.12.*'",
     "python_full_version < '3.12'",
 ]
 
@@ -373,8 +374,46 @@ convert-core = [
     { name = "rtree" },
     { name = "scipy" },
 ]
+format-email = [
+    { name = "beautifulsoup4" },
+    { name = "mail-parser" },
+    { name = "python-oxmsg" },
+]
 format-html = [
     { name = "beautifulsoup4" },
+]
+format-iwork = [
+    { name = "defusedxml" },
+]
+format-latex = [
+    { name = "pylatexenc" },
+]
+format-markdown = [
+    { name = "marko" },
+]
+format-office = [
+    { name = "openpyxl" },
+    { name = "pylatexenc" },
+    { name = "python-docx" },
+    { name = "python-pptx" },
+]
+format-opendocument = [
+    { name = "odfdo" },
+]
+format-xml-jats = [
+    { name = "beautifulsoup4" },
+    { name = "lxml" },
+]
+format-xml-uspto = [
+    { name = "beautifulsoup4" },
+    { name = "defusedxml" },
+]
+service-client = [
+    { name = "httpx" },
+    { name = "python-dotenv" },
+    { name = "rich" },
+    { name = "typer" },
+    { name = "websockets" },
 ]
 standard = [
     { name = "accelerate" },
@@ -435,7 +474,7 @@ name = "earth-explorer-backend"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
-    { name = "docling-slim", extra = ["convert-core", "format-html"] },
+    { name = "docling-slim", extra = ["convert-core", "format-email", "format-html", "format-iwork", "format-latex", "format-markdown", "format-office", "format-opendocument", "format-xml-jats", "format-xml-uspto", "service-client"] },
     { name = "duckdb" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -455,7 +494,7 @@ documents = [
 
 [package.metadata]
 requires-dist = [
-    { name = "docling-slim", extras = ["convert-core", "format-html"], git = "https://github.com/docling-project/docling?branch=fix%2Fflat-document-structure" },
+    { name = "docling-slim", extras = ["convert-core", "format-html", "format-office", "format-opendocument", "format-markdown", "format-latex", "format-email", "format-iwork", "format-xml-jats", "format-xml-uspto", "service-client"], git = "https://github.com/docling-project/docling?branch=fix%2Fflat-document-structure" },
     { name = "duckdb", specifier = "==2.0.1" },
     { name = "fastapi", specifier = "==0.165.2" },
     { name = "httpx", specifier = "==0.29.0" },
@@ -1249,6 +1288,18 @@ version = "12.8.90"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/a2/eb/86626c1bbc2edb86323022371c39aa48df6fd8b0a1647bc274577f72e90b/nvidia_nvtx_cu12-12.8.90-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:5b17e2001cc0d751a5bc2c6ec6d26ad95913324a4adb86788c944f8ce9ba441f", size = 89954, upload-time = "2025-03-07T01:42:44.131Z" },
+]
+
+[[package]]
+name = "odfdo"
+version = "3.28.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "lxml" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/75/cc/ba418d412e2141a0dc27fcc15127d1a08e229dc29708e9abf301533bf84d/odfdo-3.28.0.tar.gz", hash = "sha256:6bed14c84fa124dae4d15371df3247c764a18ac5740edade8f72a766ccbf8410", size = 342859, upload-time = "2026-12-05T13:12:51.558Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8c/87/b509858939c33581cfc8f7226b466b18d0fa23080ce74712db4d9efefa97/odfdo-3.28.0-py3-none-any.whl", hash = "sha256:c07e605f2b17b04067a09c14b6dce78f89f5b3cf378f5d52eadbb7767c083fd7", size = 440926, upload-time = "2026-12-05T13:12:50.127Z" },
 ]
 
 [[package]]

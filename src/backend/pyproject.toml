@@ -9,7 +9,8 @@ dependencies = [
   "httpx==0.29.0",
   "ruamel-yaml==0.19.1",
   "duckdb==2.0.1",
-  "docling-slim[convert-core,format-html]==2.159.1",
+  # The text formats that Docling reads without PyTorch (docs/tools.md), and the client of Docling Serve.
+  "docling-slim[convert-core,format-html,format-office,format-opendocument,format-markdown,format-latex,format-email,format-iwork,format-xml-jats,format-xml-uspto,service-client]==2.159.1",
 ]
 
 [dependency-groups]

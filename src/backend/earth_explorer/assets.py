@@ -5,7 +5,8 @@ assets/<uuid>/v<N>/ and never change: a change is a new version. A version is wr
 stop at any point, without a half version that the app shows and without losing files (docs/database.md):
 
 1. reserve: the number of the version, in storage_operations;
-2. stage: the files in staging/<operation>/, and then all rows, with the version still pending;
+2. stage: the files in staging/<operation>/, and then all rows, with the version still pending. A document is
+   converted before, in staging/convert_<id>/, without the store lock, and then moved in;
 3. place: the staging folder is renamed to assets/<uuid>/v<N>/;
 4. publish: the version becomes live.
 
@@ -456,6 +457,10 @@ def commit_move(db: sqlite3.Connection, operation: dict[str, Any]) -> None:
     set_state(db, operation, "committed")
 
 
+# The folders in staging/ of conversions that run outside the store lock.
+CONVERTING = "convert_"
+
+
 class AssetStore:
     def __init__(self, catalogue: Catalogue | None = None) -> None:
         """Without a catalogue, the store opens one of its own, and closes it."""
@@ -616,13 +621,18 @@ class AssetStore:
         self.catalogue.write(change)
 
     def recover(self) -> None:
-        """Finishes the operations that a crash stopped, or puts their files in the trash. Reads no other folder."""
+        """Finishes the operations that a crash stopped, or puts their files in the trash.
+
+        Of the other folders, it reads only staging/: a conversion that a crash stopped left a convert_ folder there.
+        """
         with self.catalogue.reading() as db:
             operations = [dict(row) for row in db.execute(
                 "SELECT * FROM storage_operations WHERE state IN ('reserved', 'staged') ORDER BY created")]
         for operation in operations:
             with self.lock:
                 self.recover_operation(operation)
+        for folder in sorted(self.staging.glob(f"{CONVERTING}*")):
+            self.discard_staged(folder, "unfinished_")
 
     def recover_operation(self, operation: dict[str, Any]) -> None:
         source, target = self.home / operation["source_folder"], self.home / operation["target_folder"]
@@ -852,17 +862,54 @@ class AssetStore:
     def add_document(
         self, origin: dict[str, Any], license_text: str, convert: Callable[[Path], dict[str, Any]],
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Saves a document, as a new version if the same source was saved before.
+        """Converts and saves a document, as a new version if the same source was saved before.
 
         convert writes the DCLX file, and returns its title, its counts, the address after redirects, the format of
-        the original and the size and SHA-256 of the original.
+        the original and the size and SHA-256 of the original. It runs without the store lock, so a long conversion
+        doesn't stop other saves (Astra's review, S1).
         """
-        with self.lock:
-            asset = self.find(origin["key"], UNSTRUCTURED)
-            return self.save(
-                asset, "document", None, origin, license_text, lambda folder: convert(folder / "document.dclx"),
-                lambda db, key, details: write_document_facts(db, key, origin, details),
-            )
+        folder = self.stage_document()
+        try:
+            details = convert(folder / "document.dclx")
+        except BaseException:
+            self.discard_staged(folder, "failed_")
+            raise
+        return self.publish_document(origin, license_text, folder, details)
+
+    def stage_document(self) -> Path:
+        """A new folder in staging/, for a converter to write a document in."""
+        folder = self.staging / f"{CONVERTING}{uuid4()}"
+        folder.mkdir(mode=0o700)
+        return folder
+
+    def publish_document(
+        self, origin: dict[str, Any], license_text: str, staged: Path, details: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Saves a document that a converter wrote in a folder of stage_document(). Holds the lock only for this.
+
+        The asset is found again inside the lock, so two conversions of the same source give two versions of it.
+        """
+        def move_in(folder: Path) -> dict[str, Any]:
+            for path in staged.iterdir():
+                path.rename(folder / path.name)
+            staged.rmdir()
+            return details
+
+        try:
+            with self.lock:
+                asset = self.find(origin["key"], UNSTRUCTURED)
+                return self.save(
+                    asset, "document", None, origin, license_text, move_in,
+                    lambda db, key, facts: write_document_facts(db, key, origin, facts),
+                )
+        except BaseException:
+            if staged.exists():
+                self.discard_staged(staged, "failed_")
+            raise
+
+    def discard_staged(self, folder: Path, prefix: str) -> None:
+        """A conversion folder that will not be saved goes to the trash, as the app never deletes files."""
+        folder.rename(self.trash_folder(f"{prefix}{folder.name}"))
 
     # Lists in pages, and one item by its reference
 
