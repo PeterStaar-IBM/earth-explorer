@@ -29,7 +29,7 @@ const COMMANDS = [
         description: "Add files, folders and addresses: an overview first, then Start",
       },
       { name: "delete", argument: "<ids> [--version N]", description: "Move documents, or one version, to the trash" },
-      { name: "reconvert", argument: "<ids> [--version N] [--via app]", description: "Convert the originals again, into new versions" },
+      { name: "reconvert", argument: "<ids> [--version N] [--via app|service]", description: "Convert the originals again, into new versions" },
       { name: "jobs", description: "Show the jobs that add documents" },
     ],
   },

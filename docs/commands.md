@@ -21,7 +21,7 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/library`, `/library list` | Show the saved [documents](guide.md#library), such as web pages |
 | `/library add <files, folders or addresses> [options]` | Add [files, folders and addresses](guide.md#add-files-and-folders) to the library: an overview first, then Start |
 | `/library delete <ids> [--version N]` | Move documents, or one version, to the [trash](guide.md#delete-and-convert-again), after you confirm in the chat |
-| `/library reconvert <ids> [--version N] [--via app]` | Convert the originals inside documents again, each into a new version |
+| `/library reconvert <ids> [--version N] [--via app]`, or `--via service` | Convert the originals inside documents again, each into a new version |
 | `/library jobs` | Show the jobs that add documents |
 | `/collections`, `/collections list [topic]` | Show the [collections](guide.md#collections), or those with a topic (also `/collection`) |
 | `/collections new <name>` | Make a collection |
@@ -42,7 +42,7 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/help`, `/help <command>` | List the commands, or one command with its subcommands |
 | `/bye` | Close the app and its backend (also `/quit`, `/exit`) |
 
-**Options of `/library add`:** `--only pdf,docx` and `--skip pptx,image` choose formats by name (`docx`, `markdown`, `image`…) or extension (`.md`); `--flat` reads only the folder, not its subfolders; `--again` converts also what is unchanged; `--dry-run` shows the overview without Start; `--via app` uses only Docling in the app; `--collection "Tarim Basin"` puts the documents in a collection, with their paths, and makes it if needed. Paths with spaces go in quotes, such as `/library add "~/Field reports"`, and `--` before a name that starts with `-`.
+**Options of `/library add`:** `--only pdf,docx` and `--skip pptx,image` choose formats by name (`docx`, `markdown`, `image`…) or extension (`.md`); `--flat` reads only the folder, not its subfolders; `--again` converts also what is unchanged; `--dry-run` shows the overview without Start; `--via app` uses only Docling in the app, and `--via service` only [Docling Serve](services.md#docling-serve); `--collection "Tarim Basin"` puts the documents in a collection, with their paths, and makes it if needed. Paths with spaces go in quotes, such as `/library add "~/Field reports"`, and `--` before a name that starts with `-`.
 
 **Names of collections:** a name of more than one word goes in quotes when more follows, such as `/collections add "Tarim Basin" 08ea0d35`. Case is not counted, and the first 8 characters of a collection's id also work.
 

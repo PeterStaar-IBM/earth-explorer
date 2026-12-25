@@ -46,6 +46,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
 | `src/backend/earth_explorer/library_add.py` | `/library add` and `/library reconvert`: the kinds of job that scan files, folders and addresses, make the overview, and convert each file |
 | `src/backend/earth_explorer/pdf_models.py` | Whether Docling's models for PDFs and images are installed, page counts, and the download that `npm run setup -- --pdf` runs |
+| `src/backend/earth_explorer/serve_client.py` | A small client of Docling Serve's asynchronous API: send a file, wait for its task, and get Docling's JSON |
 | `src/backend/earth_explorer/workers.py` | Starts the worker process, and ends it when it stops, takes too long or uses too much memory |
 | `src/backend/earth_explorer/sessions.py` | Writes the session logs, and keeps their index in the catalogue |
 | `src/backend/earth_explorer/store/__init__.py` | Makes `store` a package |
@@ -60,6 +61,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0005_collections.sql` | Collections, their members and their topics |
 | `src/backend/earth_explorer/store/migrations/0006_addresses_and_reconvert.sql` | Downloads of addresses in `/library add`, and the jobs of `/library reconvert` |
 | `src/backend/earth_explorer/store/migrations/0007_pdf_pages.sql` | The pages of each PDF and image in a job, for the time estimate |
+| `src/backend/earth_explorer/store/migrations/0008_docling_serve.sql` | The task of each file on Docling Serve |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 | `src/backend/scripts/extract_locations_gliner2.py` | Finds place names in Docling JSON with GLiNER2 |
 | `src/backend/scripts/extract_locations_nuextract2.py` | The same with NuExtract 2.0 |

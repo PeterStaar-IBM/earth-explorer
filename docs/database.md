@@ -393,6 +393,7 @@ One row for each item of a `/library add` job, with its `job_items` row.
 | `expected`, `expected_asset` | What the scan expects: `new`, `version`, `split`, `link` or `unchanged`, and the document |
 | `outcome`, `result_asset`, `result_number` | What happened, and the version, once done |
 | `pages` | The pages of a PDF or an image (migration 7): the overview estimates the time from them |
+| `service_task`, `service_url` | The task on Docling Serve and its address (migration 8), saved as soon as the server takes the file: after a restart the job asks for this task, and doesn't send the file again |
 | `download`, `final_url`, `content_type` | For an address (migration 6): the downloaded file in `staging/`, the address after redirects, and the content type that the site gave. The downloads of a finished job go to the trash |
 
 ### `library_reconvert_options`
@@ -412,6 +413,7 @@ One row for each item of a `/library add` job, with its `job_items` row.
 | `extracted` | The original, taken out of the DCLX by the scan, in `staging/` |
 | `result_number` | The new version, once done |
 | `pages` | The pages of a PDF or an image (migration 7), for the time estimate |
+| `service_task`, `service_url` | The task on Docling Serve and its address (migration 8), as in `library_add_items` |
 
 ### `list_revisions`
 

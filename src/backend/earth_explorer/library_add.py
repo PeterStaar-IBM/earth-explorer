@@ -26,6 +26,7 @@ from earth_explorer import formats, paths, pdf_models, services
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore, checked_name
 from earth_explorer.documents import DocumentError, download
+from earth_explorer.serve_client import DoclingServe, ServeError, ServeUnreachable, TaskGone
 from earth_explorer.jobs import Item, ItemFailed, Jobs, Kind, add_item, change_job
 from earth_explorer.settings import AppError
 from earth_explorer.store import sources
@@ -156,21 +157,87 @@ def digest(path: Path) -> str:
     return sha.hexdigest()
 
 
-def route_for(format_name: str, via: str | None) -> tuple[str | None, str | None]:
-    """The converter of a format (plan §4.2): a route, or why there is none. Step 7 adds Docling Serve."""
+class Converters:
+    """Which converters a scan can use (plan §4.2), read once for each scan: Docling in the app, its models, and
+    Docling Serve, which is checked only when a file needs it, and then once."""
+
+    def __init__(self, app: bool = True, models: str | None = None, serve: tuple[str, str | None] | None = None,
+                 serve_off: str = "Docling Serve is off: turn it on in /services.", check: bool = True) -> None:
+        self.app, self.models, self.serve_config, self.serve_off, self.check = app, models, serve, serve_off, check
+        self.checked: tuple[str | None, str | None] | None = None
+
+    @classmethod
+    def now(cls) -> "Converters":
+        """From /services. Without a services.yaml, Docling in the app on and Docling Serve off."""
+        url = services.service_url("docling_serve").rstrip("/")
+        off = ("Docling Serve is off: turn it on in /services." if not services.is_enabled("docling_serve")
+               else services.serve_problem(url) or "")
+        return cls(services.is_enabled("docling_app"), pdf_models.missing(), services.docling_serve(), off)
+
+    def serve(self) -> tuple[str | None, str | None]:
+        """The address of Docling Serve, or None and why it can't be used: off, not approved, or not reachable."""
+        if self.checked is None:
+            if not self.serve_config:
+                self.checked = None, self.serve_off
+            elif not self.check:
+                self.checked = self.serve_config[0], None
+            else:
+                url, key = self.serve_config
+                try:
+                    with DoclingServe(url, key) as client:
+                        client.health()
+                    self.checked = url, None
+                except ServeError as error:
+                    self.checked = None, f"{str(error).rstrip('.')} ({url})."
+        return self.checked
+
+
+def route_for(format_name: str, via: str | None, converters: Converters | None = None) -> tuple[str | None, str | None]:
+    """The converter of a format (plan §4.2): a route, or why there is none. --via app or service allows only that
+    converter, with no fallback. Without converters: Docling in the app, and Docling Serve off."""
+    found = converters or Converters(models=pdf_models.missing(), check=False)
     group = formats.GROUP_OF.get(format_name)
-    if via == "service":
-        return None, "Docling Serve is not set up in this version."
     if format_name == "dclx":
         return "keep", None
-    if group in (formats.TEXT, formats.DOCLANG):
+    if group == formats.DOCLANG:
+        # Already Docling or DocLang: read in the app, not converted.
         return "app", None
+
+    def serve() -> tuple[str | None, str | None]:
+        url, why = found.serve()
+        return ("service", None) if url else (None, why)
+
+    if via == "service":
+        return serve()
+    off = "Docling in the app is off: turn it on in /services."
+    if group == formats.TEXT:
+        if found.app:
+            return "app", None
+        return (None, off) if via == "app" else serve()
     if group == formats.PAGES:
-        why = pdf_models.missing()
-        return (None, why) if why else ("app_models", None)
-    if group == formats.LEGACY:
-        return None, "Old Office files need LibreOffice or Docling Serve."
-    return None, "Only Docling Serve reads this format."
+        if found.app and not found.models:
+            return "app_models", None
+        why = found.models if found.app else off
+        if via == "app":
+            return None, why
+        route, _ = serve()
+        return (route, None) if route else (None, why)
+    if via == "app":
+        return None, "Docling in the app can't read this format."
+    route, why = serve()
+    if route:
+        return route, None
+    return None, ("Old Office files need Docling Serve. " if group == formats.LEGACY
+                  else "Only Docling Serve reads this format. ") + why
+
+
+def route_text(route: str) -> str:
+    """How the overview names a route. Files that go to Docling Serve name its server (plan §10)."""
+    if route == "service":
+        url = services.service_url("docling_serve")
+        where = "on this computer" if services.on_this_computer(url) else f"at {urlsplit(url).hostname}: the files are sent there"
+        return f"{ROUTES[route]} {where}"
+    return ROUTES[route]
 
 
 def page_count(path: Path, format_name: str | None) -> int | None:
@@ -315,9 +382,10 @@ class LibraryAdd:
             self.download_all(job_no, [item for item in found if item.address])
         seen: dict[str, Found] = {}
         progress["files"] = 0
+        converters = Converters.now()
         for item in found:
             if item.state == "planned":
-                self.examine(item, filters, options, seen)
+                self.examine(item, filters, options, seen, converters)
                 progress["files"] += 1
                 if progress["files"] % PROGRESS_EVERY == 0 and not report():
                     return
@@ -428,7 +496,8 @@ class LibraryAdd:
             pending.extend(reversed(folders))
         return True
 
-    def examine(self, item: Found, filters: dict[str, set[str]], options: sqlite3.Row, seen: dict[str, Found]) -> None:
+    def examine(self, item: Found, filters: dict[str, set[str]], options: sqlite3.Row, seen: dict[str, Found],
+                converters: Converters) -> None:
         """The format, size, route and SHA-256 of one file."""
         name = item.locator.name
         if name.startswith(LOCK_PREFIXES) or name.lower().endswith(PARTIAL):
@@ -459,7 +528,7 @@ class LibraryAdd:
         if (filters["only"] and detected.format not in filters["only"]) or detected.format in filters["skip"]:
             item.skip("excluded", "Left out by --only or --skip.")
             return
-        item.route, reason = route_for(detected.format, options["via"])
+        item.route, reason = route_for(detected.format, options["via"], converters)
         if not item.route:
             item.skip("no_converter", reason)
             return
@@ -522,7 +591,7 @@ class LibraryAdd:
             if route == "link":
                 continue
             names = ", ".join(f"{count:,} {formats.describe(name)['name']}" for name, count in counts.most_common())
-            lines.append(f"· {names}: {ROUTES[route]}")
+            lines.append(f"· {names}: {route_text(route)}")
         lines += pages_line(to_do)
         changes = [plural(expected[name], *words_for) for name, words_for in (
             ("new", ("new document", "new documents")), ("version", ("new version", "new versions")),
@@ -643,6 +712,8 @@ class LibraryAdd:
         """A link to a document that is there runs beside the conversions. A second copy in the same job waits in
         the worker's lane, which takes items in order, for the first copy to become its document."""
         row = self.item_row(db, job_no, ordinal)
+        if row["route"] == "service":
+            return "service"
         return "default" if row["route"] == "link" and row["expected_asset"] else "worker"
 
     def worker_of(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
@@ -665,6 +736,94 @@ class LibraryAdd:
             path = self.item_row(db, item.job_no, item.ordinal)["relative_path"]
         if collection and asset:
             self.collections.add(collection, [asset["id"]], path=path, job=item.job_no, create=True)
+
+    def convert_item(self, jobs: Jobs, item: Item, table: str, row: sqlite3.Row, source: Path,
+                     web_page: bool) -> tuple[Path, dict[str, Any]]:
+        """Converts one item by its route: in the worker, or on Docling Serve. Returns the staged folder with the
+        DCLX, and what the version records. A failure moves the folder to the trash, and raises ItemFailed."""
+        folder = self.assets.stage_document()
+        try:
+            if row["route"] == "service":
+                details = self.convert_on_serve(jobs, item, table, row, source, folder)
+            else:
+                details = self.convert_in_worker(item, row["format"], source, folder, web_page)
+        except BaseException:
+            self.assets.discard_staged(folder, "failed_")
+            raise
+        if item.stopped.is_set():
+            self.assets.discard_staged(folder, "stopped_")
+            raise ItemFailed("Stopped.", "stopped")
+        return folder, details
+
+    def convert_in_worker(self, item: Item, format_name: str, source: Path, folder: Path,
+                          web_page: bool) -> dict[str, Any]:
+        with self.lock:
+            self.converting = (item.job_no, item.ordinal)
+        try:
+            return self.worker.convert(source, format_name, folder / "document.dclx",
+                                       TIME_LIMITS.get(format_name, TIME_LIMIT), web_page=web_page)
+        except WorkerStopped as error:
+            if item.stopped.is_set():
+                raise ItemFailed("Stopped.", "stopped") from None
+            raise ItemFailed(str(error), "worker_stopped", worker_stopped=True) from None
+        except ConversionFailed as error:
+            raise ItemFailed(str(error), "docling") from None
+        finally:
+            with self.lock:
+                self.converting = None
+
+    def convert_on_serve(self, jobs: Jobs, item: Item, table: str, row: sqlite3.Row, source: Path,
+                         folder: Path) -> dict[str, Any]:
+        """Sends the file to Docling Serve, saves the task id at once, waits for the result, and writes the DCLX
+        with the original inside. After a restart, the saved task is asked for again: the file is sent once."""
+        from earth_explorer.converter import ConversionError, wrap_document
+
+        config = services.docling_serve()
+        if not config:
+            raise ItemFailed("Docling Serve is off, or its address changed and is not approved. Turn it on in "
+                             "/services, then retry the job.", "service_off")
+        url, key = config
+
+        def save_task(task: str | None) -> None:
+            jobs.catalogue.write(lambda db: db.execute(
+                f"UPDATE {table} SET service_task = ?, service_url = ? WHERE job_no = ? AND ordinal = ?",
+                (task, url if task else None, item.job_no, item.ordinal)))
+
+        task = row["service_task"] if row["service_url"] == url else None
+        # Docling's JSON waits in a folder of its own, which goes to the trash: only the DCLX is published.
+        result_folder = self.assets.stage_document()
+        try:
+            with DoclingServe(url, key) as client:
+                for attempt in range(2):
+                    if not task:
+                        task = client.submit(source)
+                        save_task(task)
+                    try:
+                        client.wait(task, TIME_LIMITS.get(row["format"], TIME_LIMIT), item.stopped)
+                        if item.stopped.is_set():
+                            raise ItemFailed("Stopped.", "stopped")
+                        result = client.result(task, result_folder / "docling.json")
+                        break
+                    except TaskGone:
+                        # The server forgot the task, such as after its restart: send the file again, once.
+                        task = None
+                        save_task(None)
+                        if attempt:
+                            raise
+                try:
+                    version = client.version()
+                except ServeError:
+                    version = None
+            details = wrap_document(result_folder / "docling.json", source, folder / "document.dclx")
+        except ServeUnreachable as error:
+            raise ItemFailed(f"{error} It is tried again later.", "service_unreachable", retry=True) from None
+        except ServeError as error:
+            raise ItemFailed(str(error), "docling_serve") from None
+        except ConversionError as error:
+            raise ItemFailed(str(error), "docling_serve") from None
+        finally:
+            self.assets.discard_staged(result_folder, "serve_")
+        return {**details, **result, "docling": version, "endpoint": url}
 
     def run(self, jobs: Jobs, item: Item) -> None:
         with jobs.catalogue.reading() as db:
@@ -691,29 +850,7 @@ class LibraryAdd:
         if not stat.S_ISREG(info.st_mode) or info.st_size != row["bytes"]:
             raise ItemFailed("The file changed since the scan. Add it again to see it in an overview.", "changed",
                              review=True)
-        folder = self.assets.stage_document()
-        with self.lock:
-            self.converting = (item.job_no, item.ordinal)
-        try:
-            details = self.worker.convert(path, row["format"], folder / "document.dclx",
-                                          TIME_LIMITS.get(row["format"], TIME_LIMIT), web_page=kind == "web")
-        except WorkerStopped as error:
-            self.assets.discard_staged(folder, "failed_")
-            if item.stopped.is_set():
-                raise ItemFailed("Stopped.", "stopped") from None
-            raise ItemFailed(str(error), "worker_stopped", worker_stopped=True) from None
-        except ConversionFailed as error:
-            self.assets.discard_staged(folder, "failed_")
-            raise ItemFailed(str(error), "docling") from None
-        except BaseException:
-            self.assets.discard_staged(folder, "failed_")
-            raise
-        finally:
-            with self.lock:
-                self.converting = None
-        if item.stopped.is_set():
-            self.assets.discard_staged(folder, "stopped_")
-            raise ItemFailed("Stopped.", "stopped")
+        folder, details = self.convert_item(jobs, item, "library_add_items", row, path, web_page=kind == "web")
         # The original inside the DCLX is what was converted: it must be what the scan saw, and you started.
         if details.get("original_sha256") != row["sha256"]:
             self.assets.discard_staged(folder, "changed_")
@@ -743,7 +880,7 @@ class LibraryReconvert:
         self.assets = adding.assets
         self.kind = Kind(
             RECONVERT, "Convert again", ("document", "documents"), self.plan, self.run,
-            lane=lambda db, job_no, ordinal: "worker", overview=self.overview, stop=adding.stop,
+            lane=self.lane, overview=self.overview, stop=adding.stop,
             worker=self.worker_of, describe_items=self.describe_items,
         )
 
@@ -773,6 +910,7 @@ class LibraryReconvert:
                               (job_no,)).fetchall()
         from earth_explorer.converter import ConversionError, extract_original, file_digest
 
+        converters = Converters.now()
         results = []
         for row in rows:
             asset = self.assets.read(row["asset_id"])
@@ -803,7 +941,7 @@ class LibraryReconvert:
                 results.append((row["ordinal"], "skipped", "unsupported", f"Not supported: {detected.reason}.",
                                 None, None, str(original), None))
                 continue
-            route, reason = route_for(detected.format, via)
+            route, reason = route_for(detected.format, via, converters)
             state, code = ("planned", None) if route else ("skipped", "no_converter")
             results.append((row["ordinal"], state, code, reason, detected.format, route, str(original),
                             page_count(original, detected.format) if route else None))
@@ -828,7 +966,7 @@ class LibraryReconvert:
         planned = [row for row in rows if row["state"] != "skipped" and row["route"]]
         by_route = Counter(row["route"] for row in planned)
         lines = [f"{plural(len(planned), 'document')} to convert again, each into a new version:"] if planned else []
-        lines += [f"· {plural(count, 'document')} {ROUTES[route]}" for route, count in by_route.items()]
+        lines += [f"· {plural(count, 'document')} {route_text(route)}" for route, count in by_route.items()]
         lines += pages_line(planned)
         skipped = Counter(row["error_code"] for row in rows if row["state"] == "skipped")
         if skipped:
@@ -853,6 +991,11 @@ class LibraryReconvert:
             }
         return described
 
+    def lane(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
+        row = db.execute("SELECT route FROM library_reconvert_items WHERE job_no = ? AND ordinal = ?",
+                         (job_no, ordinal)).fetchone()
+        return "service" if row and row["route"] == "service" else "worker"
+
     def worker_of(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
         row = db.execute("SELECT route FROM library_reconvert_items WHERE job_no = ? AND ordinal = ?",
                          (job_no, ordinal)).fetchone()
@@ -869,29 +1012,7 @@ class LibraryReconvert:
         if not source.is_file():
             raise ItemFailed("Its original is not in staging/ any more. Ask for it again.", "gone")
         web = asset["origin"]["type"] == "web"
-        folder = self.assets.stage_document()
-        with self.adding.lock:
-            self.adding.converting = (item.job_no, item.ordinal)
-        try:
-            details = self.adding.worker.convert(source, row["format"], folder / "document.dclx",
-                                                 TIME_LIMITS.get(row["format"], TIME_LIMIT), web_page=web)
-        except WorkerStopped as error:
-            self.assets.discard_staged(folder, "failed_")
-            if item.stopped.is_set():
-                raise ItemFailed("Stopped.", "stopped") from None
-            raise ItemFailed(str(error), "worker_stopped", worker_stopped=True) from None
-        except ConversionFailed as error:
-            self.assets.discard_staged(folder, "failed_")
-            raise ItemFailed(str(error), "docling") from None
-        except BaseException:
-            self.assets.discard_staged(folder, "failed_")
-            raise
-        finally:
-            with self.adding.lock:
-                self.adding.converting = None
-        if item.stopped.is_set():
-            self.assets.discard_staged(folder, "stopped_")
-            raise ItemFailed("Stopped.", "stopped")
+        folder, details = self.adding.convert_item(jobs, item, "library_reconvert_items", row, source, web_page=web)
         details.update(format=row["format"], converter=row["route"], job_no=item.job_no, ordinal=item.ordinal)
         if web:
             details["url"] = asset["origin"].get("final_url") or asset["origin"].get("url")

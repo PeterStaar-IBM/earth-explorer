@@ -1,0 +1,302 @@
+"""Docling Serve (plan of the library, step 7): /services, keys, approval, routing, and jobs with a fake server.
+
+The fake server has the endpoints that serve_client.py uses. It answers with a Docling document made with
+docling-core, and counts the files it got, so that a test sees that a saved task is not sent again.
+"""
+
+import http.server
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+import samples
+from earth_explorer import library_add, pdf_models, services
+from earth_explorer.assets import AssetStore
+from earth_explorer.jobs import Jobs
+from earth_explorer.library_add import Converters, LibraryAdd, LibraryReconvert, route_for
+from earth_explorer.serve_client import DoclingServe
+from earth_explorer.settings import AppError
+from earth_explorer.workers import Worker
+
+KEY = "serve-key-1"
+
+
+def document_json(title: str) -> dict:
+    from docling_core.types.doc import DoclingDocument
+
+    document = DoclingDocument(name=title)
+    document.add_title(title)
+    document.add_text(label="text", text="Converted by the fake Docling Serve.")
+    return document.export_to_dict()
+
+
+class FakeServe(http.server.BaseHTTPRequestHandler):
+    tasks: dict[str, dict] = {}
+    received: list[str] = []
+    keys: set[str] = set()
+    # pending: tasks wait until a test sets release; fail: the conversion fails.
+    mode = {"pending": False, "fail": False}
+    release = threading.Event()
+
+    def answer(self, status: int, body: dict) -> None:
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):  # noqa: N802 (the name that http.server calls)
+        self.keys.add(self.headers.get("X-Api-Key", ""))
+        if self.path == "/health":
+            return self.answer(200, {"status": "ok"})
+        if self.path == "/version":
+            return self.answer(200, {"docling": "9.9.9", "docling-serve": "1.0.0"})
+        task = self.path.split("/")[-1].partition("?")[0]
+        if task not in self.tasks:
+            return self.answer(404, {"detail": "Task not found."})
+        if self.path.startswith("/v1/status/poll/"):
+            if self.mode["pending"] and not self.release.wait(0.2):
+                return self.answer(200, {"task_id": task, "task_status": "started"})
+            return self.answer(200, {"task_id": task, "task_status": "failure" if self.mode["fail"] else "success"})
+        if self.path.startswith("/v1/result/"):
+            return self.answer(200, {"document": {"json_content": document_json(self.tasks[task]["name"])},
+                                     "status": "success", "errors": []})
+        return self.answer(404, {})
+
+    def do_POST(self):  # noqa: N802
+        self.keys.add(self.headers.get("X-Api-Key", ""))
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        name = body.split(b'filename="', 1)[1].split(b'"', 1)[0].decode()
+        assert b'name="to_formats"' in body and b"include_page_images" in body
+        task = f"task-{len(self.tasks) + 1}"
+        self.tasks[task] = {"name": Path(name).stem.title()}
+        self.received.append(name)
+        return self.answer(200, {"task_id": task, "task_status": "pending", "task_position": 1})
+
+    def log_message(self, *_args):
+        pass
+
+
+class ServeTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeServe)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_port}"
+        cls.worker = Worker()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.worker.close()
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.papers = self.root / "user" / "papers"
+        self.papers.mkdir(parents=True)
+        environment = mock.patch.dict(os.environ, {
+            "EARTH_EXPLORER_HOME": str(self.root / "home"), "HOME": str(self.root / "user"),
+            "EARTH_EXPLORER_WEB_SEARCH_KEY": "search-key", "EARTH_EXPLORER_DOCLING_SERVE_URL": self.url,
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+        FakeServe.tasks.clear()
+        FakeServe.received.clear()
+        FakeServe.keys.clear()
+        FakeServe.mode.update(pending=False, fail=False)
+        FakeServe.release.clear()
+        self.assets = AssetStore()
+        self.addCleanup(self.assets.close)
+
+    def jobs_with(self):
+        adding = LibraryAdd(self.assets, self.worker)
+        reconverting = LibraryReconvert(adding)
+        jobs = Jobs(self.assets.catalogue, [adding.kind, reconverting.kind])
+        jobs.start_runner()
+        self.addCleanup(jobs.close)
+        return adding, reconverting, jobs
+
+    def turn_on(self):
+        services.save_service("docling_serve", True, None, KEY)
+
+    # /services
+
+    def test_services_keys_and_approval(self):
+        self.assertFalse(services.is_enabled("docling_serve"))
+        self.assertTrue(services.is_enabled("docling_app"))
+        self.assertIsNone(services.docling_serve())
+        # Each service has its own key: the key of the web search is not sent to Docling Serve.
+        self.assertIsNone(services.service_key("docling_serve"))
+        self.assertEqual(services.service_key("web_search"), "search-key")
+        with mock.patch.dict(os.environ, {"EARTH_EXPLORER_DOCLING_SERVE_KEY": "own"}):
+            self.assertEqual(services.service_key("docling_serve"), "own")
+            self.assertEqual(services.key_label("docling_serve"), "$EARTH_EXPLORER_DOCLING_SERVE_KEY")
+        self.turn_on()
+        self.assertEqual(services.docling_serve(), (self.url, KEY))
+        with self.assertRaisesRegex(AppError, "no URL"):
+            services.save_service("docling_app", None, "http://localhost:1")
+        # A server that is not on this computer: https, and your approval of its address.
+        services.save_service("docling_serve", None, "http://serve.example.org")
+        self.assertIsNone(services.docling_serve())
+        self.assertIn("https://", services.serve_problem("http://serve.example.org"))
+        services.save_service("docling_serve", None, "https://serve.example.org")
+        self.assertIn("Approve serve.example.org", services.serve_problem("https://serve.example.org"))
+        with self.assertRaisesRegex(AppError, "in use now"):
+            services.save_service("docling_serve", None, None, approve="https://other.example.org")
+        services.save_service("docling_serve", None, None, approve="https://serve.example.org")
+        self.assertEqual(services.docling_serve(), ("https://serve.example.org", KEY))
+        self.assertTrue(services.on_this_computer("http://[::1]:5001"))
+        self.assertFalse(services.on_this_computer("http://10.0.0.2:5001"))
+        # Turned off again, nothing is saved: off is its default.
+        services.save_service("docling_serve", False, None)
+        self.assertNotIn("enabled", services.read_section("services")["docling_serve"])
+
+    def test_routes(self):
+        on = Converters(models="PDFs need Docling's models.", serve=(self.url, None))
+        off = Converters(models="PDFs need Docling's models.")
+        self.assertEqual(route_for("pdf", None, on), ("service", None))
+        self.assertEqual(route_for("pdf", "app", on), (None, "PDFs need Docling's models."))
+        self.assertEqual(route_for("pdf", None, off), (None, "PDFs need Docling's models."))
+        self.assertEqual(route_for("docx", None, on), ("app", None))
+        self.assertEqual(route_for("docx", "service", on), ("service", None))
+        self.assertEqual(route_for("docx", "service", off)[1], "Docling Serve is off: turn it on in /services.")
+        self.assertEqual(route_for("dclx", "service", on), ("keep", None))
+        self.assertEqual(route_for("xml_xbrl", None, on), ("service", None))
+        self.assertIn("Only Docling Serve reads this format. Docling Serve is off", route_for("xml_xbrl", None, off)[1])
+        app_off = Converters(app=False, serve=(self.url, None))
+        self.assertEqual(route_for("docx", None, app_off), ("service", None))
+        self.assertIn("Docling in the app is off", route_for("docx", "app", app_off)[1])
+        # Not reachable: checked once for each scan.
+        gone = Converters(serve=("http://127.0.0.1:9", None))
+        route, why = route_for("xml_xbrl", None, gone)
+        self.assertIsNone(route)
+        self.assertTrue(why.endswith("Docling Serve is not reachable (http://127.0.0.1:9)."), why)
+
+    # Jobs
+
+    def test_a_folder_on_docling_serve(self):
+        samples.make(self.papers, "docx")
+        samples.make(self.papers, "md")
+        self.turn_on()
+        adding, _, jobs = self.jobs_with()
+        job_no = adding.create(jobs, {"sources": [str(self.papers)], "via": "service"}, "session-1")
+        jobs.wait(job_no)
+        job = jobs.read(job_no)
+        self.assertEqual(job["overview"]["lines"][1], "· 1 DOCX, 1 Markdown: with Docling Serve on this computer")
+        jobs.start(job_no, job["revision"])
+        self.assertEqual(jobs.wait(job_no, seconds=60), "done")
+        self.assertEqual(sorted(FakeServe.received), ["notes.md", "report.docx"])
+        self.assertEqual(FakeServe.keys, {KEY})
+        with self.assets.catalogue.reading() as db:
+            rows = db.execute("SELECT converter, docling, endpoint FROM conversions").fetchall()
+            tasks = db.execute("SELECT service_task FROM library_add_items WHERE job_no = ?", (job_no,)).fetchall()
+        self.assertEqual({tuple(row) for row in rows}, {("service", "9.9.9", self.url)})
+        self.assertTrue(all(row[0] for row in tasks))
+        documents = self.assets.list_page("unstructured")["assets"]
+        self.assertEqual(sorted(asset["title"] for asset in documents), ["Notes", "Report"])
+        found = next(asset for asset in documents if asset["title"] == "Report")
+        with zipfile.ZipFile(self.assets.document_path(found, found["versions"][-1])) as archive:
+            self.assertIn("Converted by the fake Docling Serve.", archive.read("document.xml").decode())
+            self.assertIn("source.docx", archive.namelist())
+        # Docling's JSON went to the trash, not into the version.
+        self.assertEqual(len(list((self.root / "home" / "trash").glob("*/serve_*/docling.json"))), 2)
+
+    def test_a_saved_task_is_not_sent_again(self):
+        samples.make(self.papers, "docx")
+        samples.make(self.papers, "md")
+        self.turn_on()
+        FakeServe.mode["pending"] = True
+        adding2, _, jobs2 = self.jobs_with()
+        job_no = adding2.create(jobs2, {"sources": [str(self.papers / "report.docx")], "via": "service"}, "session-1")
+        jobs2.wait(job_no)
+        jobs2.start(job_no, jobs2.read(job_no)["revision"])
+        # The task id is saved as soon as the server has the file, before the conversion ends.
+        for _ in range(100):
+            with self.assets.catalogue.reading() as db:
+                task = db.execute("SELECT service_task FROM library_add_items WHERE job_no = ?", (job_no,)).fetchone()[0]
+            if task:
+                break
+            time.sleep(0.05)
+        self.assertEqual(task, "task-1")
+        FakeServe.release.set()
+        self.assertEqual(jobs2.wait(job_no, seconds=60), "done")
+        # After a restart, an item with a saved task asks for that task: the file is not sent a second time.
+        job_no = adding2.create(jobs2, {"sources": [str(self.papers / "notes.md")], "via": "service"}, "session-1")
+        jobs2.wait(job_no)
+        with DoclingServe(self.url, KEY) as client:
+            saved = client.submit(self.papers / "notes.md")
+        jobs2.catalogue.write(lambda db: db.execute(
+            "UPDATE library_add_items SET service_task = ?, service_url = ? WHERE job_no = ?", (saved, self.url, job_no)))
+        jobs2.start(job_no, jobs2.read(job_no)["revision"])
+        self.assertEqual(jobs2.wait(job_no, seconds=60), "done")
+        self.assertEqual(FakeServe.received, ["report.docx", "notes.md"])
+        # A server that forgot the task (it restarted): the file is sent again, once.
+        FakeServe.tasks.clear()
+        reconverting = LibraryReconvert(adding2)
+        asset = next(found for found in self.assets.list_page("unstructured")["assets"] if found["title"] == "Report")
+        job2 = reconverting.create(jobs2, {"ids": [asset["id"][:8]], "via": "service"})
+        jobs2.wait(job2)
+        jobs2.catalogue.write(lambda db: db.execute(
+            "UPDATE library_reconvert_items SET service_task = 'task-1', service_url = ? WHERE job_no = ?",
+            (self.url, job2)))
+        jobs2.start(job2, jobs2.read(job2)["revision"])
+        self.assertEqual(jobs2.wait(job2, seconds=60), "done")
+        self.assertEqual(FakeServe.received, ["report.docx", "notes.md", "source.docx"])
+        self.assertEqual(self.assets.read(asset["id"])["versions"][-1]["number"], 2)
+
+    def test_failures(self):
+        samples.make(self.papers, "docx")
+        self.turn_on()
+        FakeServe.mode["fail"] = True
+        adding, _, jobs = self.jobs_with()
+        job_no = adding.create(jobs, {"sources": [str(self.papers)], "via": "service"}, "session-1")
+        jobs.wait(job_no)
+        jobs.start(job_no, jobs.read(job_no)["revision"])
+        self.assertEqual(jobs.wait(job_no, seconds=60), "failed")
+        item = jobs.items_page(job_no, limit=10, describe=adding.describe_items)["items"][0]
+        self.assertEqual(item["reason"], "Docling Serve could not convert this file.")
+        # Not reachable during the job: the item waits, and is tried again later.
+        samples.make(self.papers, "md")
+        job_no = adding.create(jobs, {"sources": [str(self.papers / "notes.md")], "via": "service"}, "session-1")
+        jobs.wait(job_no)
+        services.save_service("docling_serve", None, "http://127.0.0.1:9")
+        jobs.start(job_no, jobs.read(job_no)["revision"])
+        for _ in range(100):
+            with self.assets.catalogue.reading() as db:
+                state, reason = db.execute("SELECT state, reason FROM job_items WHERE job_no = ?", (job_no,)).fetchone()
+            if state == "retry_wait":
+                break
+            time.sleep(0.05)
+        self.assertEqual((state, reason), ("retry_wait", "Docling Serve is not reachable. It is tried again later."))
+
+    def test_the_client(self):
+        with DoclingServe(self.url, KEY) as client:
+            client.health()
+            self.assertEqual(client.version(), "9.9.9")
+            path = self.root / "a.md"
+            path.write_text("# A\n")
+            task = client.submit(path)
+            client.wait(task, 10, threading.Event())
+            self.assertEqual(client.result(task, self.root / "a.json"), {"status": "success", "warnings": []})
+            self.assertEqual(json.loads((self.root / "a.json").read_text())["name"], "A")
+
+
+@unittest.skipIf(pdf_models.missing() is None, "Docling's models are installed: PDFs go to the app")
+class WithoutModelsTest(unittest.TestCase):
+    def test_pdfs_go_to_docling_serve(self):
+        self.assertEqual(route_for("pdf", None, Converters(models=pdf_models.missing(), serve=("http://x", None),
+                                                           check=False)), ("service", None))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -196,6 +196,21 @@ def convert_file(source: Path, name: str, target: Path, web_page: bool = False) 
     }
 
 
+def wrap_document(document_json: Path, source: Path, target: Path) -> dict[str, Any]:
+    """Writes the DCLX of a document that Docling Serve converted: its Docling JSON, with the original inside, as
+    convert_file does. It needs only docling-core, so the job's thread runs it, not the worker."""
+    from docling_core.types.doc import DoclingDocument
+
+    try:
+        document = DoclingDocument.load_from_json(document_json)
+        document.save_as_doclang_archive(target, source=source)
+    except Exception as error:  # A document that docling-core can't read or write.
+        raise ConversionError(f"Docling Serve sent a document that can't be saved. {str(error)[:300]}") from error
+    sha256, size = original_in(target)
+    return {**counts(document), "title": title_of(document, source), "original_sha256": sha256,
+            "original_bytes": size, "docling_core": package_version("docling-core")}
+
+
 def load(source: Path, name: str) -> Any:
     try:
         result = converter_for(name).convert(source, raises_on_error=True)

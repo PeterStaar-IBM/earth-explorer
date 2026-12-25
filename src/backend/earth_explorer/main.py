@@ -177,7 +177,8 @@ async def list_services(request: Request) -> dict[str, Any]:
 
 @app.post("/api/services/save")
 async def save_service(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
-    services.save_service(payload.get("id"), payload.get("enabled"), payload.get("url"), payload.get("key"))
+    services.save_service(payload.get("id"), payload.get("enabled"), payload.get("url"), payload.get("key"),
+                          payload.get("approve"))
     return await list_services(request)
 
 
