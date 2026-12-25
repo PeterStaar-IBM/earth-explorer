@@ -86,7 +86,7 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
     return stop;
   }
 
-  function createLibraryPanel({ element, call, onOpenTable, onOpenSession }) {
+  function createLibraryPanel({ element, call, onOpenTable, onOpenSession, onAddFiles }) {
     const list = element.querySelector("#document-list");
     const cards = element.querySelector(".card-list");
     const details = element.querySelector("#document-details");
@@ -149,6 +149,15 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
 
     function sourceLink(asset) {
       const url = asset.origin?.url;
+      const path = asset.origin?.path;
+      if (path) {
+        // The path of a file: the app shows it, and the main process opens its folder.
+        const latest = asset.versions.at(-1);
+        return create("span", "", create("span", "source-path", path), " ", button("Show in folder", "text-button", () =>
+          call("showSource", latest.reference).catch((error) => {
+            message.textContent = error.message;
+          })));
+      }
       if (!url) {
         return create("span", "", "");
       }
@@ -308,6 +317,43 @@ const { createLibraryPanel, tableName, viewerAddress } = (() => {
         }
       }
     }
+
+    element.querySelector("#add-files").addEventListener("click", async () => {
+      try {
+        const paths = await call("pickFiles");
+        if (paths.length) {
+          onAddFiles({ sources: paths });
+        }
+      } catch (error) {
+        message.textContent = error.message;
+      }
+    });
+
+    // Files and folders dropped on the Library.
+    const hasFiles = (event) => [...(event.dataTransfer?.types ?? [])].includes("Files");
+    element.addEventListener("dragover", (event) => {
+      if (hasFiles(event)) {
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        element.classList.add("dropping");
+      }
+    });
+    element.addEventListener("dragleave", (event) => {
+      if (!element.contains(event.relatedTarget)) {
+        element.classList.remove("dropping");
+      }
+    });
+    element.addEventListener("drop", (event) => {
+      element.classList.remove("dropping");
+      if (!hasFiles(event)) {
+        return;
+      }
+      event.preventDefault();
+      const paths = [...event.dataTransfer.files].map((dropped) => window.earthExplorer.pathForFile(dropped)).filter(Boolean);
+      if (paths.length) {
+        onAddFiles({ sources: paths });
+      }
+    });
 
     addButton.addEventListener("click", () => {
       closeDocument();

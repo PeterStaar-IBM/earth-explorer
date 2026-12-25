@@ -58,6 +58,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | --- | --- | --- |
 | `GET /api/library` | `cursor`, `limit` | A page of documents, as `GET /api/assets` |
 | `POST /api/library/add` | `{"url": …}` | Reads and converts a web page. Answers with its `reference` and the first page |
+| `POST /api/library/add` | `{"sources": [<path>, …], "only": [<format>, …], "skip": […], "flat": …, "via": …, "again": …, "collection": …, "dry_run": …, "session": …}` | Files and folders: makes a `library_add` job, which scans them and waits for Start. Answers with `{"job": <number>}`. The backend resolves each path itself: `~` and relative paths start in the home folder |
 | `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, and its tables |
 | `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
 | `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page |
@@ -69,7 +70,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `GET /api/jobs` | `kind`, `cursor`, `limit`, `hidden` | A page of jobs, newest first, each with its counts and an estimate of the time left. `hidden=true` also lists the cleared jobs |
 | `GET /api/jobs/{number}` | – | One job, with its overview and its `revision` |
 | `GET /api/jobs/{number}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
-| `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …}` | `start` (needs the `revision` of the overview that was shown), `cancel`, `stop`, `resume`, `retry`; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
+| `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …, "selection": …}` | `start` (needs the `revision` of the overview that was shown), `select` (a `selection` such as `{"docx": false}` changes the overview and its revision), `cancel`, `stop`, `resume`, `retry`; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
 
 ### Sessions
 
@@ -116,11 +117,14 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `backend:jobs` | `jobs(kind, cursor, hidden)` | `GET /api/jobs` |
 | `backend:job` | `job(number)` | `GET /api/jobs/{number}` |
 | `backend:jobItems` | `jobItems(number, state, cursor)` | `GET /api/jobs/{number}/items` |
-| `backend:changeJob` | `changeJob(action, job, revision, kind)` | `POST /api/jobs/change` |
+| `backend:changeJob` | `changeJob(action, job, revision, kind, selection)` | `POST /api/jobs/change` |
 | `library:list` | `library(cursor)` | `GET /api/library` |
 | `library:byReference` | `documentByReference(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured` |
 | `library:add` | `addDocument(url)` | `POST /api/library/add` |
 | `library:delete` | `deleteDocument(id, version)` | `POST /api/library/delete` |
+| `library:addFiles` | `addFiles(request)` | `POST /api/library/add` with `sources` |
+| `library:pickFiles` | `pickFiles()` | – (the dialog to choose files and folders; on Windows and Linux, folders only) |
+| `library:showSource` | `showSource(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured`, then shows the file in its folder. The window names a document, never a path |
 | `session:new` | `newSession()` | Opens a new session. Answers its id |
 | `session:open` | `openSession(file)` | Opens a saved session to continue it |
 | `session:log` | `logEntry(session, entry, data)` | `POST /api/sessions/append` |

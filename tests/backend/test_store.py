@@ -185,7 +185,7 @@ class StoreTest(unittest.TestCase):
             "id": asset["id"], "kind": "unstructured", "title": "A page", "created": version["created"],
             "origin": {**origin, "final_url": "https://example.org/b"}, "license": "", "last_version": 1,
             "versions": [{"number": 1, "created": version["created"], "bytes": 4, "title": "A page", "texts": 3,
-                          "tables": 1, "url": "https://example.org/b"}],
+                          "tables": 1, "format": "html", "url": "https://example.org/b"}],
         })
         self.check_round_trip(asset)
         again, version = self.store.add_document(origin, "", convert("https://example.org/a"))
@@ -624,6 +624,53 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(copy.execute("SELECT max(number) FROM schema_migrations").fetchone()[0], len(known))
         copy.close()
 
+
+    def test_the_assets_table_is_made_again_with_its_data(self):
+        """Migration 4 makes assets again for new origin types: on a catalogue with tables, documents and the trash."""
+        self.store.close()
+        self.home = Path(tempfile.mkdtemp(dir=HOMES))
+        environment = mock.patch.dict(os.environ, {"EARTH_EXPLORER_HOME": str(self.home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        first = [migration for migration in database.migrations() if migration[0] <= 3]
+        with mock.patch.object(database, "migrations", return_value=first):
+            self.store = AssetStore()
+            table, _ = self.search()
+            document, _ = self.store.add_document(self.web_origin("a"), "", self.converter("one"))
+            self.store.add_document(self.web_origin("a"), "", self.converter("two"))
+            self.store.move_to_trash(document["id"], 1)
+            before = self.store.catalogue.write(lambda db: [tuple(row) for row in db.execute(
+                "SELECT * FROM assets ORDER BY asset_id")])
+            self.store.close()
+        self.store = AssetStore()
+        with self.store.catalogue.reading() as db:
+            after = [tuple(row) for row in db.execute("SELECT * FROM assets ORDER BY asset_id")]
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+            indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE tbl_name = 'assets' AND type = 'index'")}
+        self.assertEqual(after, before)
+        self.assertLessEqual({"assets_short_id", "assets_origin", "assets_by_update"}, indexes)
+        self.assertEqual([version["number"] for version in self.store.read(document["id"])["versions"]], [2])
+        self.assertEqual(self.store.read(table["id"])["title"], table["title"])
+        # The new origin types, and the foreign key of versions to the new table.
+        self.store.catalogue.write(lambda db: db.execute(
+            "UPDATE assets SET origin_type = 'file' WHERE asset_id = ?", (document["id"],)))
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.catalogue.write(lambda db: db.execute(
+                "INSERT INTO versions (asset_id, number, created, folder, bytes, state) "
+                "VALUES ('nothing', 1, 'x', 'x', 0, 'live')"))
+
+    def test_a_rebuild_that_breaks_a_reference_is_rolled_back(self):
+        self.search()
+        self.store.close()
+        known = database.migrations()
+        broken = database.FOREIGN_KEYS_OFF + "DELETE FROM assets;"
+        later = [*known, (len(known) + 1, "broken", broken, "d" * 64)]
+        with mock.patch.object(database, "migrations", return_value=later), \
+                self.assertRaisesRegex(AppError, "rows refer to rows that are not there"):
+            AssetStore()
+        self.store = AssetStore()
+        self.assertEqual(len(self.store.all()), 1)
 
 if __name__ == "__main__":
     unittest.main()

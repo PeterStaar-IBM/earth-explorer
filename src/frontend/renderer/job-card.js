@@ -1,0 +1,149 @@
+// A job in the chat: its overview with Start and Cancel, then one line that follows it, and one line at its end.
+// The card asks the backend once a second while the job scans, and every 2 seconds after that, until it ends.
+const { createJobCard, endText } = (() => {
+  const SCANNING_MS = 1000;
+  const WAITING_MS = 2000;
+  const ENDED = new Set(["dry_run", "done", "done_with_errors", "failed", "stopped", "cancelled"]);
+
+  const plural = (count, [one, many]) => `${count.toLocaleString("en")} ${count === 1 ? one : many}`;
+
+  function create(tag, className, ...content) {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.append(...content);
+    return node;
+  }
+
+  function button(text, className, onClick) {
+    const node = create("button", className, text);
+    node.type = "button";
+    node.addEventListener("click", onClick);
+    return node;
+  }
+
+  // The line at the end of a job, for the chat and the session log.
+  function endText(job) {
+    const counts = job.counts ?? {};
+    const done = counts.done ?? 0;
+    const failed = (counts.failed ?? 0) + (counts.needs_review ?? 0);
+    const failures = failed ? ` ${plural(failed, ["file", "files"])} failed: /jobs show ${job.number}.` : "";
+    switch (job.state) {
+      case "cancelled":
+        return `Job #${job.number} was cancelled.${job.message && job.message !== "Cancelled." ? ` ${job.message}` : ""}`;
+      case "dry_run":
+        return `Dry run #${job.number}: nothing was converted.`;
+      case "stopped":
+        return `Job #${job.number} stopped: ${done.toLocaleString("en")} done.${failures} /jobs resume ${job.number} goes on.`;
+      case "failed":
+        if (!done && !failed) {
+          return `Job #${job.number} failed: ${job.message ?? "see /jobs"}`;
+        }
+        return `Nothing was added to the library.${failures}`;
+      default:
+        if (job.message === "Nothing to do.") {
+          return `Nothing to add from ${job.title}: everything is in the library, or can't be read.`;
+        }
+        return `Added ${plural(done, ["document", "documents"])} to the library.${failures}`;
+    }
+  }
+
+  function createJobCard({ bubble, call, number, record, onShow }) {
+    bubble.classList.add("job-card");
+    let timer = null;
+    let finished = false;
+
+    function schedule(delay) {
+      clearTimeout(timer);
+      timer = setTimeout(update, delay);
+    }
+
+    async function act(action, job) {
+      try {
+        await call("changeJob", action, number, job.revision);
+      } catch (error) {
+        // Such as an overview that changed in the Jobs view: it is shown again.
+        bubble.append(create("p", "form-error", error.message));
+      }
+      await update();
+    }
+
+    // The documents that the job made or changed belong to this session, as for web pages that a model read.
+    async function recordAssets() {
+      let cursor = null;
+      do {
+        const page = await call("jobItems", number, "done", cursor);
+        for (const item of page.items) {
+          if (item.asset_id && ["new", "version", "split"].includes(item.outcome)) {
+            record({
+              type: "asset", action: item.outcome === "version" ? "updated" : "created", id: item.asset_id,
+              version: item.version, title: item.title ?? item.name, document: true,
+            });
+          }
+        }
+        cursor = page.has_more ? page.next_cursor : null;
+      } while (cursor);
+    }
+
+    function finish(job) {
+      finished = true;
+      const text = endText(job);
+      bubble.append(create("p", "job-end", text));
+      record({ type: "app", text });
+      if (!document.hasFocus() && typeof Notification === "function") {
+        new Notification("Earth Explorer", { body: text });
+      }
+      recordAssets().catch(() => {});
+    }
+
+    function draw(job) {
+      const heading = create("strong", "", `${job.kind_title} · #${job.number} · ${job.title}`);
+      const parts = [heading];
+      if (job.state === "scanning") {
+        parts.push(create("p", "model-detail", job.message ?? "Scanning…"));
+      } else if (job.state === "waiting_for_start" || (ENDED.has(job.state) && !job.started)) {
+        parts.push(...(job.overview?.lines ?? []).map((line) => create("p", "", line)));
+      }
+      if (job.state === "waiting_for_start") {
+        parts.push(create("div", "form-actions",
+          button("Show the files", "secondary", () => onShow(number)),
+          button("Cancel", "secondary", () => act("cancel", job)),
+          button("Start", "", () => act("start", job))));
+      } else if (job.state === "running") {
+        const bar = document.createElement("progress");
+        bar.max = Math.max(1, job.total);
+        bar.value = (job.counts.done ?? 0) + (job.counts.failed ?? 0) + (job.counts.needs_review ?? 0);
+        parts.push(create("p", "model-detail", jobLine(job)), bar,
+          create("div", "form-actions", button("Show", "text-button", () => onShow(number)),
+            button("Stop", "text-button", () => act("stop", job))));
+      }
+      bubble.replaceChildren(...parts);
+    }
+
+    async function update() {
+      let job;
+      try {
+        job = await call("job", number);
+      } catch (error) {
+        bubble.replaceChildren(create("p", "form-error", error.message));
+        return;
+      }
+      draw(job);
+      if (ENDED.has(job.state)) {
+        if (!finished) {
+          finish(job);
+        }
+        return;
+      }
+      schedule(job.state === "scanning" ? SCANNING_MS : WAITING_MS);
+    }
+
+    update();
+    return { stop: () => clearTimeout(timer) };
+  }
+
+  return { createJobCard, endText };
+})();
+
+if (typeof module !== "undefined") {
+  module.exports = { endText };
+}

@@ -23,6 +23,11 @@ const COMMANDS = [
     defaultSubcommand: "list",
     subcommands: [
       { name: "list", description: "Show the saved documents" },
+      {
+        name: "add",
+        argument: "<files or folders> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run]",
+        description: "Add files and folders: an overview first, then Start",
+      },
       { name: "jobs", description: "Show the jobs that add documents" },
     ],
   },
@@ -161,6 +166,77 @@ function helpText(topic = "") {
   ].join("\n");
 }
 
+// Splits the argument of a command into words: "quoted words" and 'quoted words' stay one word.
+function splitWords(text) {
+  const words = [];
+  let word = null;
+  let quote = null;
+  for (const character of text) {
+    if (quote) {
+      if (character === quote) {
+        quote = null;
+      } else {
+        word += character;
+      }
+    } else if (character === '"' || character === "'") {
+      quote = character;
+      word ??= "";
+    } else if (/\s/.test(character)) {
+      if (word !== null) {
+        words.push(word);
+        word = null;
+      }
+    } else {
+      word = (word ?? "") + character;
+    }
+  }
+  if (quote) {
+    throw new Error(`A quote ${quote} is not closed.`);
+  }
+  if (word !== null) {
+    words.push(word);
+  }
+  return words;
+}
+
+const LIBRARY_FLAGS = { "--flat": "flat", "--again": "again", "--dry-run": "dry_run" };
+const LIBRARY_VALUES = ["--only", "--skip", "--via", "--collection"];
+
+// The request of /library add: the files, folders and options. -- ends the options, for a name that starts with -.
+function libraryRequest(text) {
+  const request = { sources: [] };
+  const words = splitWords(text);
+  let options = true;
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index];
+    if (options && word === "--") {
+      options = false;
+    } else if (options && word.startsWith("--")) {
+      const [name, inline] = word.split(/=(.*)/s);
+      if (LIBRARY_FLAGS[name] && inline === undefined) {
+        request[LIBRARY_FLAGS[name]] = true;
+        continue;
+      }
+      if (!LIBRARY_VALUES.includes(name)) {
+        throw new Error(`Unknown option ${name}. Use --only, --skip, --flat, --via, --again, --collection or --dry-run.`);
+      }
+      const value = inline ?? words[(index += 1)];
+      if (value === undefined || value === "") {
+        throw new Error(`${name} needs a value, such as ${name === "--via" ? "--via app" : name === "--collection" ? '--collection "Tarim Basin"' : `${name} pdf,docx`}.`);
+      }
+      const key = name.slice(2);
+      request[key] = key === "only" || key === "skip"
+        ? [...(request[key] ?? []), ...value.split(",").map((part) => part.trim()).filter(Boolean)] : value;
+    } else {
+      request.sources.push(word);
+    }
+  }
+  if (!request.sources.length) {
+    throw new Error("Give a file or folder, such as /library add ~/papers.");
+  }
+  return request;
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { COMMANDS, parseInput, suggestCommands, helpText };
+  module.exports = { COMMANDS, parseInput, suggestCommands, helpText, splitWords, libraryRequest };
 }

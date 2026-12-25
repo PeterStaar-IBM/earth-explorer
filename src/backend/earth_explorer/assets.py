@@ -37,7 +37,7 @@ import duckdb
 from earth_explorer import paths
 from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
 from earth_explorer.settings import AppError
-from earth_explorer.store import pages
+from earth_explorer.store import pages, sources
 from earth_explorer.store.database import Catalogue, now
 from earth_explorer.tables import describe_table, read_items, read_rows
 
@@ -245,14 +245,19 @@ def write_document_facts(db: sqlite3.Connection, key: dict[str, Any], origin: di
     })
     insert(db, "acquisitions", {
         "acquisition_id": str(uuid4()), **key, "source_kind": "web" if origin["type"] == "web" else "file",
-        "locator": origin["url"], "final_url": details.get("url"), "original_sha256": details["original_sha256"],
-        "bytes": details["original_bytes"], "retrieved": now(),
+        "locator": origin.get("url") or origin["path"], "final_url": details.get("url"),
+        "original_sha256": details["original_sha256"], "bytes": details["original_bytes"], "retrieved": now(),
     })
     insert(db, "conversions", {
-        # The app runs docling-slim; the command-line tools run docling.
-        **key, "converter": "docling", "docling": package_version("docling-slim") or package_version("docling"),
-        "docling_core": package_version("docling-core"), "endpoint": None, "status": "success",
+        # The worker says which Docling converted it. The app runs docling-slim; the command-line tools run docling.
+        **key, "converter": details.get("converter", "docling"),
+        "docling": details.get("docling") or package_version("docling-slim") or package_version("docling"),
+        "docling_core": details.get("docling_core") or package_version("docling-core"), "endpoint": details.get("endpoint"),
+        "status": details.get("status", "success"),
+        **({"job_no": details["job_no"], "ordinal": details["ordinal"]} if details.get("job_no") else {}),
     })
+    for ordinal, message in enumerate(details.get("warnings") or [], 1):
+        insert(db, "conversion_warnings", {**key, "ordinal": ordinal, "message": str(message)[:500]})
 
 
 # Reading assets back, in the form that the API and the tools use
@@ -333,8 +338,13 @@ def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
     document, acquisition = facts["document_versions"][key][0], facts["acquisitions"][key][0]
     version = {
         "number": row["number"], "created": row["created"], "bytes": row["bytes"], "title": row["title"],
-        "texts": document["texts"], "tables": document["tables"], "url": acquisition["final_url"] or acquisition["locator"],
+        "texts": document["texts"], "tables": document["tables"], "format": document["format"],
     }
+    # A file's path is for the app only: the tools give models the address of a web page, never a path.
+    if acquisition["source_kind"] == "web":
+        version["url"] = acquisition["final_url"] or acquisition["locator"]
+    else:
+        version["path"] = acquisition["locator"]
     if document["pages"] is not None:
         version["pages"] = document["pages"]
     return version
@@ -351,6 +361,8 @@ def origin_of(asset: sqlite3.Row, versions: list[sqlite3.Row], facts: dict[str, 
         origin.update(key=asset["origin_key"], url=acquisition["locator"])
         if acquisition["final_url"] and acquisition["final_url"] != acquisition["locator"]:
             origin["final_url"] = acquisition["final_url"]
+    elif asset["origin_type"] == "file" and facts["acquisitions"][first]:
+        origin["path"] = facts["acquisitions"][first][0]["locator"]
     return origin
 
 
@@ -915,6 +927,59 @@ class AssetStore:
             if staged.exists():
                 self.discard_staged(staged, "failed_")
             raise
+
+    def publish_file(
+        self, locator: str, staged: Path, details: dict[str, Any], job_item: str, again: bool,
+    ) -> tuple[sources.Decision, dict[str, Any] | None, dict[str, Any] | None]:
+        """Saves a document that a job converted from a file, as plan §6.2 decides inside the lock.
+
+        Returns what was done, and the asset and version. When nothing is saved (the same content is in the library,
+        or this job item was saved before), the staged folder goes to the trash.
+        """
+        def move_in(folder: Path) -> dict[str, Any]:
+            for path in staged.iterdir():
+                path.rename(folder / path.name)
+            staged.rmdir()
+            return details
+
+        origin = {"type": "file", "path": locator}
+
+        def facts(db: sqlite3.Connection, key: dict[str, Any], measured: dict[str, Any]) -> None:
+            write_document_facts(db, key, origin, measured)
+            sources.bind(db, "file", locator, key["asset_id"])
+
+        try:
+            with self.lock:
+                saved = self.saved_by(job_item)
+                if saved:
+                    self.discard_staged(staged, "again_")
+                    return sources.Decision("new" if saved[1]["number"] == 1 else "version", saved[0]["id"]), *saved
+                with self.catalogue.reading() as db:
+                    decision = sources.decide(db, "file", locator, details["original_sha256"], again)
+                if decision.expected in ("unchanged", "link", "trash"):
+                    self.discard_staged(staged, "same_")
+                    if decision.expected == "link":
+                        self.catalogue.write(lambda db: sources.bind(db, "file", locator, decision.asset_id))
+                    found = self.read(decision.asset_id)
+                    return decision, found, found["versions"][-1] if found else None
+                existing = {"id": decision.asset_id} if decision.expected == "version" else None
+                asset, version = self.save(existing, "document", None, origin, "", move_in, facts, job_item)
+                return decision, asset, version
+        except BaseException:
+            if staged.exists():
+                self.discard_staged(staged, "failed_")
+            raise
+
+    def link_file(self, locator: str, sha256: str, again: bool) -> sources.Decision:
+        """Before a conversion: a file whose content is in the library only gets bound to it, without converting."""
+        with self.lock:
+            def change(db: sqlite3.Connection) -> sources.Decision:
+                decision = sources.decide(db, "file", locator, sha256, again)
+                if decision.expected == "link":
+                    sources.bind(db, "file", locator, decision.asset_id)
+                return decision
+
+            return self.catalogue.write(change)
 
     def saved_by(self, job_item: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """The asset and version that a job item saved, also if they are in the trash now."""

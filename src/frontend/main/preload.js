@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 let chats = 0;
 
@@ -39,7 +39,15 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   job: (number) => ipcRenderer.invoke("backend:job", number),
   jobItems: (number, state, cursor) => ipcRenderer.invoke("backend:jobItems", number, state, cursor),
   // action: start (with the revision of the overview), cancel, stop, resume, retry, or hide (the finished jobs).
-  changeJob: (action, job, revision, kind) => ipcRenderer.invoke("backend:changeJob", action, job, revision, kind),
+  // select also needs the selection, such as { docx: false }.
+  changeJob: (action, job, revision, kind, selection) =>
+    ipcRenderer.invoke("backend:changeJob", action, job, revision, kind, selection),
+  // Files and folders for the library: { sources, only, skip, flat, via, again, collection, dry_run, session }.
+  addFiles: (body) => ipcRenderer.invoke("library:addFiles", body),
+  pickFiles: () => ipcRenderer.invoke("library:pickFiles"),
+  showSource: (reference) => ipcRenderer.invoke("library:showSource", reference),
+  // The path of a file that was dropped on the window.
+  pathForFile: (file) => webUtils.getPathForFile(file),
   // Calls onEvent while the model works. The result has the new messages.
   chat: async (session, model, messages, onEvent) => {
     const id = (chats += 1);

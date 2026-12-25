@@ -115,9 +115,12 @@
         <section id="library-view" class="view page hidden-view" aria-label="Library">
           <header class="page-header">
             <h2>Library</h2>
-            <button id="add-document" type="button">Add web page</button>
+            <span class="server-actions">
+              <button id="add-files" type="button" class="secondary">Add files…</button>
+              <button id="add-document" type="button">Add web page</button>
+            </span>
           </header>
-          <p class="model-detail page-intro">Documents, such as web pages that you or a model read. Docling converts them, and they are saved as DocLang archives (DCLX) with the original page. Their tables can become tables of their own.</p>
+          <p class="model-detail page-intro">Documents, such as web pages that you or a model read, and files that you add. Docling converts them, and they are saved as DocLang archives (DCLX) with the original inside. Their tables can become tables of their own. Drop files or folders here to add them.</p>
           <form id="add-document-form" class="server-form" autocomplete="off" hidden>
             <h3>Add web page</h3>
             <label>Address <input name="url" type="url" placeholder="https://en.wikipedia.org/wiki/Geologic_time_scale" maxlength="2000" required /></label>
@@ -249,6 +252,7 @@
     <script defer src="./list-pager.js"></script>
     <script defer src="./panels/model-panel.js"></script>
     <script defer src="./panels/job-panel.js"></script>
+    <script defer src="./job-card.js"></script>
     <script defer src="./panels/service-panel.js"></script>
     <script defer src="./panels/session-panel.js"></script>
     <script defer src="./chart-view.js"></script>

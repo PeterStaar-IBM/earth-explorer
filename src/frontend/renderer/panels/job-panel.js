@@ -155,6 +155,29 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
       }
     }
 
+    // Before Start: a check box for each format. A change makes a new revision of the overview.
+    function formatChoices(job) {
+      const box = create("fieldset", "job-formats", create("legend", "model-detail", "Formats to convert"));
+      for (const choice of job.overview.formats) {
+        const label = create("label", "");
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.checked = choice.selected;
+        input.addEventListener("change", async () => {
+          box.disabled = true;
+          try {
+            await call("changeJob", "select", job.number, null, null, { [choice.format]: input.checked });
+          } catch (error) {
+            message.textContent = error.message;
+          }
+          await openJob(job.number);
+        });
+        label.append(input, ` ${choice.name} (${choice.count.toLocaleString("en")})`);
+        box.append(label);
+      }
+      return box;
+    }
+
     function drawItem(item) {
       const row = create("li", `job-item ${item.state}`);
       const label = item.asset
@@ -202,7 +225,7 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
           create("h3", "", jobLine(job)),
           create("p", "model-detail", `${job.kind_title} · ${jobStateText(job.state)}${job.message ? ` · ${job.message}` : ""}`),
           ...lines,
-          ...(overview.extra ? [overview.extra(job, () => openJob(number))] : []),
+          ...(job.state === "waiting_for_start" && overview.formats?.length ? [formatChoices(job)] : []),
           actions(job),
           failedToggle, itemList, more,
         );

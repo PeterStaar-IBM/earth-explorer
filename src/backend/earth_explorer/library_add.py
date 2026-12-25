@@ -1,0 +1,583 @@
+"""Files and folders into the library: the kind library_add of jobs.py (plan of the library, §2.4, §3, §4.2, §6).
+
+The scan finds the files, their formats and SHA-256, and what each would do (a new document, a new version, the
+same content that is already there…). The overview counts this, and nothing is converted before Start. Then each
+file is converted in the worker process, checked against the SHA-256 of the scan, and saved; the store decides
+again inside its lock (store/sources.py), because the library can change after the scan.
+"""
+
+import hashlib
+import os
+import re
+import sqlite3
+import stat
+import threading
+from collections import Counter
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from earth_explorer import formats, paths
+from earth_explorer.assets import AssetStore
+from earth_explorer.jobs import Item, ItemFailed, Jobs, Kind, add_item, change_job
+from earth_explorer.settings import AppError
+from earth_explorer.store import sources
+from earth_explorer.store.database import now
+from earth_explorer.workers import ConversionFailed, Worker, WorkerStopped
+
+KIND = "library_add"
+MAX_SOURCES = 100
+MAX_FILE_BYTES = 500 * 1024 ** 2
+MAX_FILES = 50_000
+# Folders that a scan never goes into, besides hidden ones.
+SKIPPED_FOLDERS = {"node_modules", "__pycache__"}
+# Files that are being written by another program: partial downloads, and the lock files of office programs.
+PARTIAL = (".crdownload", ".part", ".partial", ".download")
+LOCK_PREFIXES = ("~$", ".~lock.")
+# Seconds for one file in the worker (plan §4.3).
+TIME_LIMITS = {"pdf": 600, "image": 600}
+TIME_LIMIT = 120
+# How often the scan writes how far it is.
+PROGRESS_EVERY = 500
+SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+ROUTES = {"app": "in the app", "app_models": "in the app with models", "service": "with Docling Serve",
+          "keep": "kept as they are", "link": "already in the library"}
+# What the overview counts the skipped items by.
+SKIPPED = {
+    "unchanged": "unchanged", "in_trash": "in the trash", "unsupported": "not supported", "no_converter": "no converter",
+    "hidden": "hidden", "too_large": "over 500 MB", "excluded": "left out by --only or --skip", "not_selected": "not selected",
+    "partial": "being written", "not_regular": "not a regular file", "unreadable": "can't be read",
+    "too_many": "over the limit of 50,000 files", "data_home": "the data of Earth Explorer",
+}
+
+
+@dataclass
+class Request:
+    sources: list[str]
+    only: set[str]
+    skip: set[str]
+    flat: bool = False
+    via: str | None = None
+    again: bool = False
+    collection: str | None = None
+    dry_run: bool = False
+
+
+def words(value: Any, name: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(word, str) and 0 < len(word) <= 100 for word in value):
+        raise AppError(f"{name} must be a list of format names, such as pdf, docx.")
+    return value
+
+
+def read_request(payload: dict[str, Any]) -> Request:
+    """The request of /library add, checked before anything is read."""
+    given = payload.get("sources")
+    if not isinstance(given, list) or not given:
+        raise AppError("Give a file or folder to add, such as ~/papers.")
+    if len(given) > MAX_SOURCES or not all(isinstance(item, str) and 0 < len(item.strip()) <= 4096 for item in given):
+        raise AppError(f"Give at most {MAX_SOURCES} files, folders or addresses.")
+    flags = {name: payload.get(name, False) for name in ("flat", "again", "dry_run")}
+    if not all(type(value) is bool for value in flags.values()):
+        raise AppError("flat, again and dry_run are true or false.")
+    via = payload.get("via")
+    if via not in (None, "app", "service"):
+        raise AppError("--via is app or service.")
+    collection = payload.get("collection")
+    if collection is not None and (not isinstance(collection, str) or not 0 < len(collection.strip()) <= 200):
+        raise AppError("The name of a collection has 1 to 200 characters.")
+    return Request(
+        [item.strip() for item in given], formats.formats_named(words(payload.get("only"), "only")),
+        formats.formats_named(words(payload.get("skip"), "skip")), via=via,
+        collection=collection.strip() if collection else None, **flags,
+    )
+
+
+def inside(path: Path, folder: Path) -> bool:
+    return path == folder or folder in path.parents
+
+
+def resolve(given: str) -> tuple[Path, str]:
+    """The absolute path of a file or folder that was given: ~ and relative paths start in your home folder."""
+    text = given
+    if SCHEME.match(text):
+        parts = urlsplit(text)
+        if parts.scheme.lower() in ("http", "https"):
+            raise AppError(f"{given}: adding addresses with /library add comes later. Use Add web page for a web page.")
+        if parts.scheme.lower() != "file" or parts.netloc not in ("", "localhost"):
+            raise AppError(f"{given}: this kind of address is not supported.")
+        text = unquote(parts.path)
+    path = Path(text).expanduser()
+    if not path.is_absolute():
+        path = Path.home() / path
+    path = Path(os.path.normpath(path))
+    try:
+        mode = path.stat().st_mode
+    except OSError:
+        raise AppError(f"{given} is not there.") from None
+    if inside(path.resolve(), paths.home().resolve()):
+        raise AppError(f"{given} is in the data of Earth Explorer, which can't be added to the library.")
+    if stat.S_ISDIR(mode):
+        return path, "folder"
+    if stat.S_ISREG(mode):
+        return path, "file"
+    raise AppError(f"{given} is not a file or a folder.")
+
+
+def shown_path(path: Path) -> str:
+    """A path as the overview shows it: ~/papers for a folder in your home folder."""
+    home = Path.home()
+    return f"~/{path.relative_to(home)}" if inside(path, home) and path != home else str(path)
+
+
+def digest(path: Path) -> str:
+    sha = hashlib.sha256()
+    with path.open("rb") as file:
+        while chunk := file.read(1 << 20):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
+def route_for(format_name: str, via: str | None) -> tuple[str | None, str | None]:
+    """The converter of a format (plan §4.2): a route, or why there is none. Steps 6 and 7 add the PDF models and
+    Docling Serve."""
+    group = formats.GROUP_OF.get(format_name)
+    if via == "service":
+        return None, "Docling Serve is not set up in this version."
+    if format_name == "dclx":
+        return "keep", None
+    if group in (formats.TEXT, formats.DOCLANG):
+        return "app", None
+    if group == formats.PAGES:
+        return None, "PDFs and images need Docling's models (npm run setup -- --pdf) or Docling Serve."
+    if group == formats.LEGACY:
+        return None, "Old Office files need LibreOffice or Docling Serve."
+    return None, "Only Docling Serve reads this format."
+
+
+def size_text(size: int) -> str:
+    return f"{size / 1024 ** 2:.1f} MB" if size >= 1024 ** 2 else f"{max(1, round(size / 1024))} KB"
+
+
+def plural(count: int, one: str, many: str | None = None) -> str:
+    return f"{count:,} {one if count == 1 else many or one + 's'}"
+
+
+@dataclass
+class Found:
+    """One file or folder that the scan found, before it is written as an item."""
+
+    root: int
+    locator: Path
+    relative: str
+    state: str = "planned"
+    code: str | None = None
+    reason: str | None = None
+    format: str | None = None
+    bytes: int | None = None
+    modified: str | None = None
+    sha256: str | None = None
+    route: str | None = None
+    expected: str | None = None
+    expected_asset: str | None = None
+
+    def skip(self, code: str, reason: str) -> "Found":
+        self.state, self.code, self.reason = "skipped", code, reason
+        return self
+
+
+class LibraryAdd:
+    """The kind library_add: its request, scan, overview and items."""
+
+    def __init__(self, assets: AssetStore, worker: Worker | None = None) -> None:
+        self.assets = assets
+        self.worker = worker or Worker()
+        # The item that the worker converts now, so that Stop can end the worker.
+        self.converting: tuple[int, int] | None = None
+        self.lock = threading.Lock()
+        self.kind = Kind(
+            KIND, "Add to the library", ("file", "files"), self.plan, self.run, lane=self.lane, overview=self.overview,
+            stop=self.stop, worker=self.worker_of, dry_run=self.dry_run, describe_items=self.describe_items,
+            select=self.select,
+        )
+
+    def close(self) -> None:
+        self.worker.close()
+
+    # Asking
+
+    def create(self, jobs: Jobs, payload: dict[str, Any], session_id: str | None = None) -> int:
+        request = read_request(payload)
+        roots = [(given, *resolve(given)) for given in request.sources]
+        shown = [shown_path(path) for _, path, _ in roots]
+        title = shown[0] if len(shown) == 1 else f"{shown[0]} and {plural(len(shown) - 1, 'more')}"
+
+        def setup(db: sqlite3.Connection, job_no: int) -> None:
+            db.execute(
+                "INSERT INTO library_add_options (job_no, flat, dry_run, again, via, collection) VALUES (?, ?, ?, ?, ?, ?)",
+                (job_no, int(request.flat), int(request.dry_run), int(request.again), request.via, request.collection))
+            db.executemany("INSERT INTO library_add_filters (job_no, mode, format) VALUES (?, ?, ?)",
+                           [(job_no, "only", name) for name in sorted(request.only)]
+                           + [(job_no, "skip", name) for name in sorted(request.skip)])
+            db.executemany("INSERT INTO library_add_roots (job_no, ordinal, given, locator, kind) VALUES (?, ?, ?, ?, ?)",
+                           [(job_no, ordinal, given, str(path), kind)
+                            for ordinal, (given, path, kind) in enumerate(roots, 1)])
+
+        return jobs.create(KIND, title[:300], session_id, setup)
+
+    def options(self, db: sqlite3.Connection, job_no: int) -> sqlite3.Row:
+        return db.execute("SELECT * FROM library_add_options WHERE job_no = ?", (job_no,)).fetchone()
+
+    def dry_run(self, db: sqlite3.Connection, job_no: int) -> bool:
+        return bool(self.options(db, job_no)["dry_run"])
+
+    # The scan
+
+    def plan(self, jobs: Jobs, job_no: int) -> None:
+        with jobs.catalogue.reading() as db:
+            options = self.options(db, job_no)
+            filters = {mode: {row[0] for row in db.execute(
+                "SELECT format FROM library_add_filters WHERE job_no = ? AND mode = ?", (job_no, mode))}
+                for mode in ("only", "skip")}
+            roots = db.execute("SELECT * FROM library_add_roots WHERE job_no = ? ORDER BY ordinal", (job_no,)).fetchall()
+        found: list[Found] = []
+        progress = {"files": 0}
+
+        def report() -> bool:
+            """Writes how far the scan is. False when the job was cancelled."""
+            def change(db: sqlite3.Connection) -> bool:
+                if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] != "scanning":
+                    return False
+                change_job(db, job_no, message=f"Scanning… {plural(progress['files'], 'file')}")
+                return True
+
+            return jobs.catalogue.write(change)
+
+        for root in roots:
+            path = Path(root["locator"])
+            if root["kind"] == "file":
+                found.append(Found(root["ordinal"], path, path.name))
+            elif not self.walk(root["ordinal"], path, bool(options["flat"]), found, progress, report):
+                return
+        seen: dict[str, Found] = {}
+        progress["files"] = 0
+        for item in found:
+            if item.state == "planned":
+                self.examine(item, filters, options, seen)
+                progress["files"] += 1
+                if progress["files"] % PROGRESS_EVERY == 0 and not report():
+                    return
+        self.decide_all(jobs, found, bool(options["again"]))
+
+        def write(db: sqlite3.Connection) -> None:
+            if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] != "scanning":
+                return
+            for ordinal, item in enumerate(found, 1):
+                add_item(db, job_no, ordinal, item.state, item.reason, item.code)
+                db.execute(
+                    "INSERT INTO library_add_items (job_no, ordinal, root, locator, relative_path, bytes, modified, "
+                    "sha256, format, route, expected_asset, expected) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (job_no, ordinal, item.root, str(item.locator), item.relative, item.bytes, item.modified,
+                     item.sha256, item.format, item.route, item.expected_asset, item.expected))
+            change_job(db, job_no, message=None)
+
+        jobs.catalogue.write(write)
+
+    def walk(self, root: int, folder: Path, flat: bool, found: list[Found], progress: dict[str, int], report: Any) -> bool:
+        """Adds the files below a folder, in name order. False when the job was cancelled."""
+        home = paths.home().resolve()
+        pending = [folder]
+        counted = 0
+        while pending:
+            current = pending.pop()
+            try:
+                with os.scandir(current) as listing:
+                    entries = sorted(listing, key=lambda entry: entry.name)
+            except OSError:
+                found.append(Found(root, current, str(current.relative_to(folder)) or ".").skip(
+                    "unreadable", "This folder can't be read."))
+                continue
+            folders = []
+            for entry in entries:
+                path = Path(entry.path)
+                relative = str(path.relative_to(folder))
+                if len(found) >= MAX_FILES:
+                    found.append(Found(root, path, relative).skip("too_many", "The scan stops at 50,000 files."))
+                    return True
+                try:
+                    is_folder = entry.is_dir(follow_symlinks=False)
+                    linked_folder = entry.is_symlink() and entry.is_dir()
+                except OSError:
+                    is_folder = linked_folder = False
+                if entry.name.startswith(".") and not entry.name.startswith(LOCK_PREFIXES):
+                    found.append(Found(root, path, relative).skip(
+                        "hidden", "Hidden folder." if is_folder or linked_folder else "Hidden file."))
+                elif is_folder:
+                    if entry.name in SKIPPED_FOLDERS:
+                        found.append(Found(root, path, relative).skip("hidden", "A folder of programs."))
+                    elif inside(path.resolve(), home):
+                        found.append(Found(root, path, relative).skip("data_home", "The data of Earth Explorer."))
+                    elif not flat:
+                        folders.append(path)
+                elif linked_folder:
+                    found.append(Found(root, path, relative).skip("not_regular", "A link to a folder is not followed."))
+                else:
+                    found.append(Found(root, path, relative))
+                counted += 1
+                if counted % PROGRESS_EVERY == 0:
+                    progress["files"] = counted
+                    if not report():
+                        return False
+            pending.extend(reversed(folders))
+        return True
+
+    def examine(self, item: Found, filters: dict[str, set[str]], options: sqlite3.Row, seen: dict[str, Found]) -> None:
+        """The format, size, route and SHA-256 of one file."""
+        name = item.locator.name
+        if name.startswith(LOCK_PREFIXES) or name.lower().endswith(PARTIAL):
+            item.skip("partial", "Another program is writing this file.")
+            return
+        try:
+            info = item.locator.stat()
+        except OSError:
+            item.skip("unreadable", "This file can't be read.")
+            return
+        if not stat.S_ISREG(info.st_mode):
+            item.skip("not_regular", "Not a regular file.")
+            return
+        item.bytes = info.st_size
+        item.modified = datetime.fromtimestamp(info.st_mtime, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        if info.st_size > MAX_FILE_BYTES:
+            item.skip("too_large", "Over 500 MB.")
+            return
+        try:
+            detected = formats.detect(item.locator)
+        except OSError:
+            item.skip("unreadable", "This file can't be read.")
+            return
+        item.format = detected.format
+        if not detected.format:
+            item.skip("unsupported", f"Not supported: {detected.reason}.")
+            return
+        if (filters["only"] and detected.format not in filters["only"]) or detected.format in filters["skip"]:
+            item.skip("excluded", "Left out by --only or --skip.")
+            return
+        item.route, reason = route_for(detected.format, options["via"])
+        if not item.route:
+            item.skip("no_converter", reason)
+            return
+        try:
+            item.sha256 = digest(item.locator)
+        except OSError:
+            item.skip("unreadable", "This file can't be read.")
+            return
+        # Two copies in the same scan: the second is linked to the document that the first becomes.
+        first = seen.setdefault(item.sha256, item)
+        if first is not item and not options["again"]:
+            item.route, item.expected = "link", "link"
+
+    def decide_all(self, jobs: Jobs, found: list[Found], again: bool) -> None:
+        """What each file would do, as the library is now. The store decides again when it saves."""
+        with jobs.catalogue.reading() as db:
+            for item in found:
+                if item.state != "planned" or item.expected == "link":
+                    continue
+                decision = sources.decide(db, "file", str(item.locator), item.sha256, again)
+                item.expected, item.expected_asset = decision.expected, decision.asset_id
+                title = decision.title or "a document"
+                if decision.expected == "unchanged":
+                    item.skip("unchanged", "Unchanged since it was added.")
+                elif decision.expected == "trash":
+                    item.skip("in_trash", f"“{title}” is in the trash. Restore it, or add it with --again.")
+                elif decision.expected == "link":
+                    item.route, item.reason = "link", f"Already in the library as “{title}”."
+
+    # The overview
+
+    def overview(self, db: sqlite3.Connection, job_no: int) -> dict[str, Any]:
+        options = self.options(db, job_no)
+        rows = db.execute("""
+            SELECT i.format, i.route, i.expected, i.selected, j.state, j.error_code, i.relative_path, i.bytes
+            FROM library_add_items i JOIN job_items j ON j.job_no = i.job_no AND j.ordinal = i.ordinal
+            WHERE i.job_no = ?""", (job_no,)).fetchall()
+        roots = [row[0] for row in db.execute(
+            "SELECT given FROM library_add_roots WHERE job_no = ? ORDER BY ordinal", (job_no,))]
+        # The check boxes: each format that a converter can read, with its count, also when it is not selected.
+        choosable = Counter((row["format"], row["route"]) for row in rows
+                            if row["route"] and row["route"] != "link" and row["error_code"] in (None, "not_selected"))
+        selected = {row["format"]: bool(row["selected"]) for row in rows if row["route"]}
+        to_do = [row for row in rows if row["state"] != "skipped"]
+        by_route: dict[str, Counter] = {}
+        for row in to_do:
+            by_route.setdefault(row["route"], Counter())[row["format"]] += 1
+        expected = Counter(row["expected"] for row in to_do)
+        skipped = Counter(row["error_code"] for row in rows if row["state"] == "skipped")
+        unsupported = Counter(Path(row["relative_path"]).suffix.lower() or "no extension" for row in rows
+                              if row["error_code"] == "unsupported")
+        converting = sum(count for route, counts in by_route.items() if route != "link" for count in counts.values())
+        lines = [f"{plural(converting, 'file')} to convert" + (":" if converting else ".")]
+        for route, counts in by_route.items():
+            if route == "link":
+                continue
+            names = ", ".join(f"{count:,} {formats.describe(name)['name']}" for name, count in counts.most_common())
+            lines.append(f"· {names}: {ROUTES[route]}")
+        changes = [plural(expected[name], *words_for) for name, words_for in (
+            ("new", ("new document", "new documents")), ("version", ("new version", "new versions")),
+            ("split", ("changed copy: becomes a new document", "changed copies: become new documents")),
+        ) if expected[name]]
+        if changes:
+            lines.append(" · ".join(changes))
+        if by_route.get("link"):
+            count = sum(by_route["link"].values())
+            lines.append(f"{plural(count, 'file')} already in the library from another place: linked to {'it' if count == 1 else 'them'}.")
+        if skipped:
+            parts = []
+            for code, count in skipped.most_common():
+                text = f"{count:,} {SKIPPED.get(code, code or 'other')}"
+                if code == "unsupported":
+                    text += " (" + ", ".join(f"{number:,} {suffix}" for suffix, number in unsupported.most_common(4)) + \
+                        (", …" if len(unsupported) > 4 else "") + ")"
+                parts.append(text)
+            lines.append("Skipped: " + ", ".join(parts) + ".")
+        if options["collection"]:
+            lines.append(f"Collection: {options['collection']}")
+        return {
+            "lines": lines, "roots": roots, "dry_run": bool(options["dry_run"]), "via": options["via"],
+            "again": bool(options["again"]), "collection": options["collection"],
+            "bytes": sum(row["bytes"] or 0 for row in to_do),
+            "formats": [{**formats.describe(name), "count": count, "route": route, "selected": selected.get(name, True)}
+                        for (name, route), count in sorted(choosable.items(), key=lambda pair: -pair[1])],
+        }
+
+    def select(self, jobs: Jobs, job_no: int, selection: Any) -> int:
+        """Check boxes of the overview: {"docx": false, …}. Returns the new revision."""
+        if not isinstance(selection, dict) or not selection or not all(
+                isinstance(name, str) and type(value) is bool for name, value in selection.items()):
+            raise AppError("Choose formats, such as {\"docx\": false}.")
+
+        def change(db: sqlite3.Connection) -> None:
+            for name, chosen in selection.items():
+                ordinals = [row[0] for row in db.execute(
+                    "SELECT ordinal FROM library_add_items WHERE job_no = ? AND format = ? AND route IS NOT NULL",
+                    (job_no, name))]
+                if not ordinals:
+                    raise AppError(f"This job has no {name} files to choose.")
+                marks = ", ".join("?" for _ in ordinals)
+                db.execute(f"UPDATE library_add_items SET selected = ? WHERE job_no = ? AND ordinal IN ({marks})",
+                           (int(chosen), job_no, *ordinals))
+                if chosen:
+                    db.execute(f"UPDATE job_items SET state = 'planned', reason = NULL, error_code = NULL, updated = ? "
+                               f"WHERE job_no = ? AND error_code = 'not_selected' AND ordinal IN ({marks})",
+                               (now(), job_no, *ordinals))
+                else:
+                    db.execute(f"UPDATE job_items SET state = 'skipped', reason = 'Not selected.', "
+                               f"error_code = 'not_selected', updated = ? "
+                               f"WHERE job_no = ? AND state = 'planned' AND ordinal IN ({marks})", (now(), job_no, *ordinals))
+
+        return jobs.change_overview(job_no, change)
+
+    def describe_items(self, db: sqlite3.Connection, job_no: int, ordinals: list[int]) -> dict[int, dict[str, Any]]:
+        if not ordinals:
+            return {}
+        marks = ", ".join("?" for _ in ordinals)
+        described = {}
+        for row in db.execute(f"SELECT * FROM library_add_items WHERE job_no = ? AND ordinal IN ({marks})",
+                              (job_no, *ordinals)):
+            parts = [formats.describe(row["format"])["name"] if row["format"] else None,
+                     size_text(row["bytes"]) if row["bytes"] is not None else None,
+                     ROUTES.get(row["route"]) if row["route"] else None]
+            described[row["ordinal"]] = {
+                # The path below its root for the app; the name only for a model.
+                "label": row["relative_path"], "name": Path(row["relative_path"]).name,
+                "detail": " · ".join(part for part in parts if part),
+                **({"asset": f"{row['result_asset'][:8]}_v{row['result_number']}", "asset_id": row["result_asset"],
+                    "version": row["result_number"], "outcome": row["outcome"]}
+                   if row["result_asset"] and row["result_number"] else {}),
+            }
+        return described
+
+    # Doing one item
+
+    def item_row(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> sqlite3.Row:
+        return db.execute("SELECT * FROM library_add_items WHERE job_no = ? AND ordinal = ?", (job_no, ordinal)).fetchone()
+
+    def lane(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
+        """A link to a document that is there runs beside the conversions. A second copy in the same job waits in
+        the worker's lane, which takes items in order, for the first copy to become its document."""
+        row = self.item_row(db, job_no, ordinal)
+        return "default" if row["route"] == "link" and row["expected_asset"] else "worker"
+
+    def worker_of(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
+        route = self.item_row(db, job_no, ordinal)["route"]
+        return route if route in ("app_models", "service") else "app"
+
+    def stop(self, item: Item) -> None:
+        with self.lock:
+            if self.converting == (item.job_no, item.ordinal):
+                self.worker.end()
+
+    def record(self, item: Item, outcome: str, asset: dict[str, Any] | None, version: dict[str, Any] | None) -> None:
+        number = version.get("number") if version else None
+        self.assets.catalogue.write(lambda db: db.execute(
+            "UPDATE library_add_items SET outcome = ?, result_asset = ?, result_number = ? WHERE job_no = ? AND ordinal = ?",
+            (outcome, asset["id"] if asset else None, number, item.job_no, item.ordinal)))
+
+    def run(self, jobs: Jobs, item: Item) -> None:
+        with jobs.catalogue.reading() as db:
+            row = self.item_row(db, item.job_no, item.ordinal)
+            again = bool(self.options(db, item.job_no)["again"])
+        locator, path = row["locator"], Path(row["locator"])
+        # The same content may be in the library now, such as from an earlier copy in this job: then only link.
+        decision = self.assets.link_file(locator, row["sha256"], again)
+        if decision.expected in ("link", "unchanged"):
+            found = self.assets.read(decision.asset_id)
+            self.record(item, decision.expected, found, found["versions"][-1] if found else None)
+            return
+        if decision.expected == "trash":
+            raise ItemFailed("Its document went to the trash after the scan. Restore it, or add it with --again.",
+                             "in_trash", review=True)
+        try:
+            info = path.stat()
+        except OSError:
+            raise ItemFailed("The file is not there any more.", "gone") from None
+        if not stat.S_ISREG(info.st_mode) or info.st_size != row["bytes"]:
+            raise ItemFailed("The file changed since the scan. Add it again to see it in an overview.", "changed",
+                             review=True)
+        folder = self.assets.stage_document()
+        with self.lock:
+            self.converting = (item.job_no, item.ordinal)
+        try:
+            details = self.worker.convert(path, row["format"], folder / "document.dclx",
+                                          TIME_LIMITS.get(row["format"], TIME_LIMIT))
+        except WorkerStopped as error:
+            self.assets.discard_staged(folder, "failed_")
+            if item.stopped.is_set():
+                raise ItemFailed("Stopped.", "stopped") from None
+            raise ItemFailed(str(error), "worker_stopped", worker_stopped=True) from None
+        except ConversionFailed as error:
+            self.assets.discard_staged(folder, "failed_")
+            raise ItemFailed(str(error), "docling") from None
+        except BaseException:
+            self.assets.discard_staged(folder, "failed_")
+            raise
+        finally:
+            with self.lock:
+                self.converting = None
+        if item.stopped.is_set():
+            self.assets.discard_staged(folder, "stopped_")
+            raise ItemFailed("Stopped.", "stopped")
+        # The original inside the DCLX is what was converted: it must be what the scan saw, and you started.
+        if details.get("original_sha256") != row["sha256"]:
+            self.assets.discard_staged(folder, "changed_")
+            raise ItemFailed("The file changed since the scan. Add it again to see it in an overview.", "changed",
+                             review=True)
+        details.update(format=row["format"], converter="import" if row["route"] == "keep" else row["route"],
+                       job_no=item.job_no, ordinal=item.ordinal)
+        decision, asset, version = self.assets.publish_file(locator, folder, details, item.operation_id, again)
+        if decision.expected == "trash":
+            raise ItemFailed("Its document went to the trash after the scan. Restore it, or add it with --again.",
+                             "in_trash", review=True)
+        self.record(item, decision.expected, asset, version)

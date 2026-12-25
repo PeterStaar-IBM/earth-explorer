@@ -612,7 +612,24 @@ async function boot() {
     call,
     onOpenTable: (reference) => openTable(reference),
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
+    onAddFiles: (request) => addToLibrary(request).catch(showError),
   });
+  // Files and folders for the library, from /library add, Add files… or a drop. The job follows in the chat.
+  async function addToLibrary(request) {
+    const conversation = active;
+    const { job } = await call("addFiles", { ...request, session: conversation.id });
+    // Adding files changes the library, so the session gets its file, with the documents that the job adds.
+    conversation.started = true;
+    createJobCard({
+      bubble: conversation.addBubble("", "bot"), call, number: job,
+      record: (entry) => conversation.record(entry),
+      onShow: (number) => {
+        layout.showView("jobs");
+        jobPanel.open(number).catch(showError);
+      },
+    });
+  }
+
   // "12" or "#12".
   function jobNumber(text) {
     const match = /^#?(\d{1,9})$/.exec(text.trim());
@@ -758,6 +775,7 @@ async function boot() {
         layout.showView("jobs");
         await jobPanel.load("library_add");
       },
+      add: (text) => addToLibrary(libraryRequest(text)),
     },
     jobs: {
       async list() {

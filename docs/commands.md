@@ -19,6 +19,7 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/sessions switch [part of its name]` | Switch to another session, or show the menu |
 | `/assets` | Show the saved [tables](guide.md#tables) |
 | `/library`, `/library list` | Show the saved [documents](guide.md#library), such as web pages |
+| `/library add <files or folders> [options]` | Add [files and folders](guide.md#add-files-and-folders) to the library: an overview first, then Start |
 | `/library jobs` | Show the jobs that add documents |
 | `/jobs`, `/jobs list` | Show all [jobs](guide.md#jobs): background work, such as converting documents (also `/job`) |
 | `/jobs show <number>` | Show one job, item by item |
@@ -30,6 +31,8 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/diagnostics` | Show the log |
 | `/help`, `/help <command>` | List the commands, or one command with its subcommands |
 | `/bye` | Close the app and its backend (also `/quit`, `/exit`) |
+
+**Options of `/library add`:** `--only pdf,docx` and `--skip pptx,image` choose formats by name (`docx`, `markdown`, `image`…) or extension (`.md`); `--flat` reads only the folder, not its subfolders; `--again` converts also what is unchanged; `--dry-run` shows the overview without Start; `--via app` uses only Docling in the app. Paths with spaces go in quotes, such as `/library add "~/Field reports"`, and `--` before a name that starts with `-`.
 
 **Zooming in:** when the visible area is less than about 5 km high, the globe becomes a flat map with north at the top. It then zooms in the same steps as openstreetmap.org, so the map is just as sharp. Zoom out to get the globe back.
 

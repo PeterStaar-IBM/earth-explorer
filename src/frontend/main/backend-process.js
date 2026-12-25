@@ -230,7 +230,9 @@ function startBackend(root, home = dataHome(root)) {
     jobItems: (number, state, cursor) => request(`/api/jobs/${jobNumber(number)}/items?${new URLSearchParams({
       ...(state ? { state } : {}), ...(cursor ? { cursor } : {}),
     })}`),
-    changeJob: (action, job, revision, kind) => request("/api/jobs/change", { action, job, revision, kind }),
+    changeJob: (action, job, revision, kind, selection) => request("/api/jobs/change", { action, job, revision, kind, selection }),
+    // Files and folders for the library: a job that scans them and waits for Start.
+    addFiles: (body) => request("/api/library/add", body),
     // The session logs. The entries of one session must be sent one after the other: see session-log.js.
     appendSession: (body) => request("/api/sessions/append", body),
     holdSession: (id, file, entry) => request("/api/sessions/hold", { id, file, entry }),

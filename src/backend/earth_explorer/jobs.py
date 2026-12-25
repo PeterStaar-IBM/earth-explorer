@@ -80,19 +80,25 @@ class Kind:
     worker: Callable[[sqlite3.Connection, int, int], str] = lambda db, job_no, ordinal: "app"
     # True when a dry run must not wait for Start.
     dry_run: Callable[[sqlite3.Connection, int], bool] = lambda db, job_no: False
+    # What the list of items shows of each item of a page: {ordinal: {"label": …, "name": …, "detail": …}}.
+    describe_items: Callable[[sqlite3.Connection, int, list[int]], dict[int, dict[str, Any]]] | None = None
+    # A change of what the overview selects, such as a format check box: returns the new revision (change_overview).
+    select: Callable[["Jobs", int, Any], int] | None = None
 
 
 def later(delta: timedelta) -> str:
     return (datetime.now(UTC) + delta).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def add_item(db: sqlite3.Connection, job_no: int, ordinal: int, state: str = "planned", reason: str | None = None) -> None:
-    """In a plan's transaction: one item, planned (to do after Start) or skipped (with the reason)."""
+def add_item(db: sqlite3.Connection, job_no: int, ordinal: int, state: str = "planned", reason: str | None = None,
+             code: str | None = None) -> None:
+    """In a plan's transaction: one item, planned (to do after Start) or skipped (with the reason, and a code that
+    the overview counts by)."""
     if state not in ("planned", "skipped"):
         raise ValueError(state)
     db.execute(
-        "INSERT INTO job_items (job_no, ordinal, state, operation_id, reason, updated) VALUES (?, ?, ?, ?, ?, ?)",
-        (job_no, ordinal, state, str(uuid4()), reason, now()),
+        "INSERT INTO job_items (job_no, ordinal, state, operation_id, reason, error_code, updated) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)", (job_no, ordinal, state, str(uuid4()), reason, code, now()),
     )
 
 

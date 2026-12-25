@@ -80,6 +80,18 @@ Web pages that you or a model read are saved as documents. Type `/library` to se
 
 Each document is a folder in `.local/assets/` with a `document.dclx` for each version: a DocLang archive with the converted document and the original page.
 
+### Add files and folders
+
+Type `/library add ~/papers`, click **Add files…** in the Library, or drop files and folders on it.
+
+- **An overview comes first:** how many files will be converted, in which formats, how many are new documents or new versions, and what is skipped and why. Nothing is converted before you click **Start**. **Show the files** opens the job, where a check box for each format chooses what is converted.
+- Docling in the app reads DOCX, PPTX, XLSX, OpenDocument, HTML, Markdown, AsciiDoc, CSV, LaTeX, e-mail, EPUB, JATS, USPTO, MediaWiki, WebVTT and iCalendar files, and keeps DCLX files as they are. PDFs and images need Docling's models or Docling Serve, which come in a later version.
+- A folder is read with its subfolders. Hidden files and folders, `node_modules`, files that another program is writing, links to folders and files over 500 MB are skipped. A scan stops at 50,000 files.
+- **The same file is never converted twice.** A file that didn't change is skipped. A file that changed becomes a new version. A copy of a file that is in the library, in another place, becomes a second source of the same document; when one copy changes later, it becomes a document of its own.
+- Each file is converted in a separate process, with a time limit, so a damaged file fails alone. The original file is kept inside the DCLX; the file on your disk is never changed.
+- The chat shows the progress, and a line at the end. The documents are in the session in which you added them. A card in the Library shows the path of the file, with **Show in folder**.
+- `~` and paths that don't start with `/` start in your home folder.
+
 ## Jobs
 
 Work that takes longer, such as converting a folder of documents, runs as a **job** in the background. Type `/jobs` to see all jobs, or `/library jobs` for those of the library.

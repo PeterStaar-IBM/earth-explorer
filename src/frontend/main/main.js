@@ -1,4 +1,5 @@
-const { app, BrowserWindow, ipcMain, protocol, shell } = require("electron");
+const { existsSync } = require("node:fs");
+const { app, BrowserWindow, dialog, ipcMain, protocol, shell } = require("electron");
 const { randomUUID } = require("node:crypto");
 const { readFile } = require("node:fs/promises");
 const path = require("node:path");
@@ -163,6 +164,33 @@ function registerHandlers(backend) {
   handle("library:list", ([cursor]) => backend.library(cursor));
   handle("library:add", ([url]) => backend.addDocument(url));
   handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
+  // Files and folders: the backend resolves and checks each path itself.
+  handle("library:addFiles", ([body]) => {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new Error("Give the files and folders to add.");
+    }
+    return backend.addFiles(body);
+  });
+  // On Windows and Linux the dialog chooses folders only, as it can't choose both there.
+  handle("library:pickFiles", async (_args, page) => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(BrowserWindow.fromWebContents(page), {
+      title: "Add to the library", buttonLabel: "Add", properties: ["openFile", "openDirectory", "multiSelections"],
+    });
+    return canceled ? [] : filePaths;
+  });
+  // The window names a document, never a path: the path comes from the catalogue.
+  handle("library:showSource", async ([reference]) => {
+    const { asset, version } = await backend.byReference(reference, "unstructured");
+    const path = version.path ?? asset.origin?.path;
+    if (!path) {
+      throw new Error("This document didn't come from a file.");
+    }
+    if (!existsSync(path)) {
+      throw new Error("The file is not there any more.");
+    }
+    shell.showItemInFolder(path);
+    return true;
+  });
   handle("session:data", ([file, name]) => backend.sessionData(file, name));
   handle("session:show", ([file, name]) => backend.showSessionData(file, name));
   handle("session:read", ([file]) => backend.readSession(file));

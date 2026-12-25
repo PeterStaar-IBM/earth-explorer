@@ -1468,3 +1468,30 @@ body {
 .job-item.needs_review .model-detail {
   color: #ffb3a7;
 }
+
+.job-formats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin: 0.6rem 0;
+}
+
+.job-card p {
+  margin: 0.3rem 0;
+}
+
+.job-card progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.source-path {
+  overflow-wrap: anywhere;
+}
+
+#library-view.dropping {
+  outline: 2px dashed var(--accent);
+  outline-offset: -8px;
+}

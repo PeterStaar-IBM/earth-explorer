@@ -17,7 +17,8 @@ from earth_explorer import models, paths, services, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.documents import archive_for_viewer
 from earth_explorer.geocoding import Geocoder
-from earth_explorer.jobs import Jobs, Kind
+from earth_explorer.jobs import Jobs
+from earth_explorer.library_add import LibraryAdd
 from earth_explorer.place_cache import PlaceCache
 from earth_explorer.sessions import SessionStore
 from earth_explorer.settings import AppError
@@ -64,13 +65,15 @@ async def lifespan(app: FastAPI):
         app.state.sessions = SessionStore(catalogue)
         app.state.geocoder = Geocoder(client, PlaceCache(paths.cache_file()))
         app.state.toolbox = Toolbox(client, app.state.geocoder, app.state.assets)
-        app.state.jobs = Jobs(catalogue, job_kinds(app))
+        app.state.library_add = LibraryAdd(app.state.assets)
+        app.state.jobs = Jobs(catalogue, [app.state.library_add.kind])
         app.state.toolbox.jobs = app.state.jobs
         app.state.jobs.start_runner()
         try:
             yield
         finally:
             app.state.jobs.close()
+            app.state.library_add.close()
             catalogue.close()
 
 
@@ -253,6 +256,12 @@ def list_library(request: Request, cursor: str | None = None, limit: int | None 
 
 @app.post("/api/library/add")
 async def add_to_library(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    if "sources" in payload:
+        # Files and folders: a job, which scans in the background and waits for Start.
+        number = await asyncio.to_thread(
+            request.app.state.library_add.create, request.app.state.jobs, payload,
+            payload.get("session") if isinstance(payload.get("session"), str) else None)
+        return {"result": {"job": number}}
     if not services.is_enabled("web_pages"):
         raise AppError("Reading web pages is turned off in /services.")
     box = request.app.state.toolbox
@@ -296,11 +305,6 @@ def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]
 
 # Background work (jobs.py): all kinds; /library jobs is the kind library_add.
 
-def job_kinds(app: FastAPI) -> list[Kind]:
-    """The kinds of job that the backend runs."""
-    return []
-
-
 def job_number(number: Any) -> int:
     if type(number) is not int:
         raise AppError("Give the number of a job, such as 12.")
@@ -337,12 +341,18 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     number = job_number(payload.get("job"))
     if action == "start":
         jobs.start(number, payload.get("revision"))
+    elif action == "select":
+        with jobs.catalogue.reading() as db:
+            kind = jobs.kinds.get(jobs.job_row(db, number)["kind"])
+        if not kind or not kind.select:
+            raise AppError(f"Job #{number} has nothing to choose.")
+        kind.select(jobs, number, payload.get("selection"))
     elif action in ("cancel", "stop"):
         getattr(jobs, action)(number)
     elif action in ("resume", "retry"):
         getattr(jobs, action)(number)
     else:
-        raise AppError("Choose start, cancel, stop, resume, retry or hide.")
+        raise AppError("Choose start, select, cancel, stop, resume, retry or hide.")
     return {"result": jobs.read(number)}
 
 

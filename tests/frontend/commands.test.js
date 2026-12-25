@@ -111,3 +111,19 @@ test("/jobs and /library have subcommands", () => {
   assert.deepEqual(suggestCommands("/jobs s").map(({ text }) => text), ["/jobs show ", "/jobs start ", "/jobs stop "]);
 });
 
+
+test("/library add takes quoted paths and options", () => {
+  const { libraryRequest, splitWords } = require("../../src/frontend/renderer/commands.js");
+  assert.deepEqual(parseInput('/library add ~/a "b c"'), { name: "library", subcommand: "add", argument: '~/a "b c"' });
+  assert.match(parseInput("/library add").error, /^Usage: \/library add <files or folders>/);
+  assert.deepEqual(splitWords(`~/a "Field reports/2019 survey.docx" 'x y'z`), ["~/a", "Field reports/2019 survey.docx", "x yz"]);
+  assert.throws(() => splitWords('"open'), /A quote " is not closed/);
+  assert.deepEqual(
+    libraryRequest('~/a "b c" --only pdf,docx --skip=.md --skip image --flat --via app --again --dry-run --collection "T B"'),
+    { sources: ["~/a", "b c"], only: ["pdf", "docx"], skip: [".md", "image"], flat: true, via: "app", again: true, dry_run: true, collection: "T B" },
+  );
+  assert.deepEqual(libraryRequest("~/a -- --odd-name.md"), { sources: ["~/a", "--odd-name.md"] });
+  assert.throws(() => libraryRequest("~/a --fast"), /Unknown option --fast/);
+  assert.throws(() => libraryRequest("~/a --only"), /--only needs a value/);
+  assert.throws(() => libraryRequest("--flat"), /Give a file or folder/);
+});

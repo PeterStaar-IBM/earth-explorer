@@ -58,7 +58,7 @@ One row for each table or document, live or in the trash. Written by `AssetStore
 | `created` | When the first version was made |
 | `updated` | When the current version was made. The order of the lists |
 | `license` | The license notice of the data, such as "© OpenStreetMap contributors, ODbL 1.0 …", or empty |
-| `origin_type` | How it was made: `search`, `web`, `derived`, `edited`, `copy`, `extracted`, `app` or `chat` |
+| `origin_type` | How it was made: `search`, `web`, `derived`, `edited`, `copy`, `extracted`, `app`, `chat`, `file` (from `/library add`) or `collection` (the description of a collection). Migration 4 made the table again to add the last two |
 | `origin_key` | What makes a new version of this asset, not a new asset: `search:<sha256>` for a search, the address for a web page. Unique among live assets of a kind (index `assets_origin`) |
 | `last_number` | The highest version number given, also to a version that was never finished or is in the trash. Numbers are never used twice |
 | `current_number` | The version that is shown. Empty while the first version is written |
@@ -266,10 +266,39 @@ How the original became a DocLang document.
 | Column | Meaning |
 | --- | --- |
 | `asset_id`, `number` | Primary key |
-| `converter` | Such as `docling` |
+| `converter` | `app` (Docling in the worker process), `import` (a DCLX that was kept), or `docling` (a web page, converted in the backend) |
 | `docling`, `docling_core` | Their versions |
 | `endpoint` | The Docling Serve address, or empty when Docling ran in the app |
 | `status` | `success` or `partial` |
+| `job_no`, `ordinal` | The job item that made it, or empty |
+
+### `conversion_warnings`
+
+What Docling warned about while it converted a version, such as a part it could not read.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `ordinal` | Primary key |
+| `message` | The warning, at most 500 characters |
+
+### `sources`
+
+A file path or an address that documents come from (plan of the library, §6.2). See `store/sources.py`.
+
+| Column | Meaning |
+| --- | --- |
+| `source_id` | Primary key |
+| `kind`, `locator` | `file` and its absolute path, or `web` and the address as typed. Unique |
+
+### `source_bindings`
+
+Which document a source belongs to. The same content from two places is one document with two sources. When one copy changes, it splits off: its source is unbound from the old document and bound to a new one.
+
+| Column | Meaning |
+| --- | --- |
+| `source_id`, `bound` | Primary key |
+| `asset_id` | The document |
+| `unbound` | When the source moved to another document, or empty. Index `source_bindings_open` allows one open binding for each source; `source_bindings_by_asset` finds the sources of a document |
 
 ## Jobs
 
@@ -321,6 +350,48 @@ One row each time an item is given out.
 | `remote_task` | The task at Docling Serve, saved as soon as the server accepts the file |
 | `outcome` | `done`, `failed`, `stopped`, or `lost` (it was running when the app stopped) |
 | `message` | What went wrong |
+
+### `library_add_options`
+
+The request of a `/library add` job, written when it is made, with its filters and roots.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no` | Primary key |
+| `flat`, `dry_run`, `again` | 0 or 1: `--flat`, `--dry-run`, `--again` |
+| `via` | `app` or `service`, or empty |
+| `collection` | The name of a collection, or empty |
+
+### `library_add_filters`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `mode`, `format` | Primary key. `mode` is `only` or `skip`; `format` is Docling's name, such as `docx` |
+
+### `library_add_roots`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal` | Primary key |
+| `given` | As typed, such as `~/papers` |
+| `locator` | The absolute path |
+| `kind` | `file`, `folder` or `web` |
+
+### `library_add_items`
+
+One row for each item of a `/library add` job, with its `job_items` row.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal` | Primary key |
+| `root` | The ordinal of its root |
+| `locator`, `relative_path` | The absolute path, and the path below its root |
+| `bytes`, `modified`, `sha256` | What the scan read. The SHA-256 of the original inside the new DCLX must be the same, or the item needs review |
+| `format` | Docling's name of the format, or empty (index `library_add_items_by_format`) |
+| `route` | `app`, `app_models`, `service`, `keep` (a DCLX), `link` (the same content is in the library), or empty when skipped |
+| `selected` | 0 when a check box of the overview took its format out |
+| `expected`, `expected_asset` | What the scan expects: `new`, `version`, `split`, `link` or `unchanged`, and the document |
+| `outcome`, `result_asset`, `result_number` | What happened, and the version, once done |
 
 ### `list_revisions`
 
