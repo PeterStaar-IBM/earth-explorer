@@ -6,7 +6,7 @@
     <!-- The bundled Cesium widgets, workers, and WebAssembly bindings generate scripts at runtime. -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self' blob: 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://tile.openstreetmap.org; worker-src 'self' blob:; font-src 'self' data:; base-uri 'none'; form-action 'none'"
+      content="default-src 'none'; script-src 'self' blob: 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://tile.openstreetmap.org; connect-src 'self' https://tile.openstreetmap.org; frame-src doclang-viewer:; worker-src 'self' blob:; font-src 'self' data:; base-uri 'none'; form-action 'none'"
     />
     <title>Earth Explorer</title>
     <link rel="stylesheet" href="./node_modules/cesium/Build/Cesium/Widgets/widgets.css" />
@@ -121,7 +121,7 @@
             <h3></h3>
             <p class="model-detail document-origin"></p>
             <details class="document-tables"><summary></summary><div class="document-table-list"></div></details>
-            <div class="document-frame" role="document" aria-label="Document" tabindex="0"></div>
+            <iframe class="document-viewer" title="DocLang viewer"></iframe>
           </div>
         </section>
 

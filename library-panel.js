@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, tableName } = (() => {
+const { createLibraryPanel, tableName, viewerAddress } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -26,24 +26,64 @@ const { createLibraryPanel, tableName } = (() => {
     return header ? `${document} — ${header}`.slice(0, 120) : `${document} — table ${table.table}`;
   }
 
-  // Shows Docling's HTML in a shadow root, so that its styles stay its own. The backend removed scripts, handlers and
-  // images from elsewhere, and the page's Content-Security-Policy would block them anyway. Links open in the browser.
-  function showDocument(box, html) {
-    const shadow = box.shadowRoot ?? box.attachShadow({ mode: "open" });
-    const parsed = new DOMParser().parseFromString(html, "text/html");
-    const page = document.createElement("div");
-    page.className = "docling-page";
-    page.append(...parsed.body.childNodes);
-    const styles = [...parsed.querySelectorAll("style")];
-    const own = document.createElement("style");
-    own.textContent = ":host { display: block; } .docling-page { max-width: 820px; margin: 0 auto; padding: 1.5rem 2rem; "
-      + "color: #222; font-family: Arial, sans-serif; line-height: 1.6; } table { border-collapse: collapse; } "
-      + "td, th { border: 1px solid #ccc; padding: 0.25rem 0.5rem; vertical-align: top; }";
-    // Docling styles html and body, which a shadow root does not have.
-    for (const style of styles) {
-      style.textContent = style.textContent.replace(/(^|[},\s])(html|body)(?=\s*[{,])/g, "$1.docling-page");
+  const VIEWER = "doclang-viewer://viewer";
+  const VIEWER_TIMEOUT_MS = 15_000;
+  // The viewer in the app's colours.
+  const VIEWER_STYLE = {
+    "--bg": "#05070d", "--panel": "#0a101f", "--placeholder-bg": "#0a1733", "--markup-bg": "#0a101f",
+    "--border": "#28324a", "--text": "#ebf2ff", "--muted": "#9cb1d4", "--accent": "#4fc3ff",
+  };
+
+  // A document with page images opens side by side with them; one without, such as a web page, for reading.
+  // Once someone changes the panes in the viewer, the viewer keeps their choice.
+  function viewerAddress(pages) {
+    const options = new URLSearchParams({
+      source: "embed", header: "hide", editing: "never", demo: "never",
+      panes: pages > 0 ? "original,preview" : "preview", preview: "flowing",
+    });
+    return `${VIEWER}/index.html?${options}`;
+  }
+
+  function bytesOf(base64) {
+    const text = atob(base64);
+    const bytes = new Uint8Array(text.length);
+    for (let index = 0; index < text.length; index += 1) {
+      bytes[index] = text.charCodeAt(index);
     }
-    shadow.replaceChildren(...styles, own, page);
+    return bytes.buffer;
+  }
+
+  // Loads the viewer in the frame, and opens the file in it once it answers. Returns a function that stops waiting.
+  function showInViewer(frame, { name, data, pages }, onError) {
+    let ping = null;
+    // Pinged only once the viewer has loaded: before that, the frame holds a blank page of the app's own origin.
+    const start = () => {
+      clearInterval(ping);
+      ping = setInterval(() => frame.contentWindow?.postMessage({ type: "doclang-viewer:ping" }, VIEWER), 250);
+    };
+    const stop = () => {
+      frame.removeEventListener("load", start);
+      clearInterval(ping);
+      clearTimeout(timeout);
+      window.removeEventListener("message", listen);
+    };
+    const listen = (event) => {
+      if (event.source !== frame.contentWindow || event.origin !== VIEWER || event.data?.type !== "doclang-viewer:ready") {
+        return;
+      }
+      stop();
+      const buffer = bytesOf(data);
+      frame.contentWindow.postMessage({ type: "doclang-viewer:configure", theme: "dark", style: VIEWER_STYLE }, VIEWER);
+      frame.contentWindow.postMessage({ type: "doclang-viewer:open", name, buffer }, VIEWER, [buffer]);
+    };
+    const timeout = setTimeout(() => {
+      stop();
+      onError(new Error("The DocLang viewer did not start. Run npm run setup to fetch it."));
+    }, VIEWER_TIMEOUT_MS);
+    window.addEventListener("message", listen);
+    frame.addEventListener("load", start);
+    frame.src = viewerAddress(pages);
+    return stop;
   }
 
   function createLibraryPanel({ element, call, onOpenTable, onOpenSession }) {
@@ -51,7 +91,8 @@ const { createLibraryPanel, tableName } = (() => {
     const cards = element.querySelector(".card-list");
     const details = element.querySelector("#document-details");
     const back = details.querySelector("#close-document");
-    const frame = details.querySelector(".document-frame");
+    const frame = details.querySelector(".document-viewer");
+    let stopViewer = () => {};
     const addButton = element.querySelector("#add-document");
     const addForm = element.querySelector("#add-document-form");
     const message = element.querySelector(".page-message");
@@ -85,7 +126,7 @@ const { createLibraryPanel, tableName } = (() => {
     function closeDocument() {
       details.hidden = true;
       list.hidden = false;
-      frame.shadowRoot?.replaceChildren();
+      stopViewer();
     }
 
     function sourceLink(asset) {
@@ -150,7 +191,7 @@ const { createLibraryPanel, tableName } = (() => {
       message.textContent = "Opening the document…";
       const current = ++latest;
       try {
-        const { html, tables } = await call("viewDocument", version.reference);
+        const { name, data, pages, tables } = await call("viewDocument", version.reference);
         if (current !== latest) {
           return;
         }
@@ -158,13 +199,16 @@ const { createLibraryPanel, tableName } = (() => {
         details.querySelector("h3").textContent = asset.title;
         details.querySelector(".document-origin").replaceChildren(
           sourceLink(asset), ` · read ${dateTime(version.created)} · version ${version.number} · ${formatSize(version.bytes)}`,
+          pages ? ` · ${count(pages, "page")}` : "",
         );
         const tableBox = details.querySelector(".document-tables");
         tableBox.hidden = !tables.length;
         tableBox.querySelector("summary").textContent = `${count(tables.length, "table")}: save one as a table to query it, chart it or edit it`;
         tableBox.querySelector(".document-table-list").replaceChildren(...tables.map((table) => drawTable(asset, version, table)));
-        showDocument(frame, html);
-        frame.scrollTop = 0;
+        stopViewer();
+        stopViewer = showInViewer(frame, { name, data, pages }, (error) => {
+          message.textContent = error.message;
+        });
         list.hidden = true;
         details.hidden = false;
         element.scrollTop = 0;
@@ -260,9 +304,9 @@ const { createLibraryPanel, tableName } = (() => {
     return { load: () => update("library"), open };
   }
 
-  return { createLibraryPanel, tableName };
+  return { createLibraryPanel, tableName, viewerAddress };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { tableName };
+  module.exports = { tableName, viewerAddress };
 }

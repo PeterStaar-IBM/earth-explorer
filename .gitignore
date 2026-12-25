@@ -372,3 +372,6 @@ pyrightconfig.json
 
 # Saved datasets
 /assets/
+
+# The DocLang viewer, fetched by scripts/fetch-doclang-viewer.sh
+/vendor/doclang-viewer*

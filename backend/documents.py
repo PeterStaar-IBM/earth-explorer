@@ -235,9 +235,6 @@ class Library:
             raise DocumentError(f"There is no table {number}. This document has {len(document.tables)} tables.")
         return table_rows(document, document.tables[number - 1])
 
-    def html(self, path: Path) -> str:
-        return self.document(path).export_to_html()
-
 
 def clean(text: str) -> str:
     """Text without footnote marks such as [3], and with single spaces."""
@@ -378,23 +375,19 @@ def passages(text: str, wanted: str, size: int = 700) -> list[str]:
     return [("…" if start else "") + text[start:end] + ("…" if end < len(text) else "") for start, end in found]
 
 
-def viewable_html(page: str, source: str | None) -> str:
-    """Docling's HTML of a document, to show in a sandboxed frame: links open in the browser, nothing runs."""
-    from bs4 import BeautifulSoup
+PAGE_IMAGE = re.compile(r"^pages/(\d+)\.(?:png|jpe?g|webp)$", re.IGNORECASE)
+MAX_VIEW_BYTES = 200_000_000
 
-    soup = BeautifulSoup(page, "lxml")
-    for element in soup.select("script, iframe, object, embed, form, meta[http-equiv], link, base"):
-        element.decompose()
-    for element in soup.find_all(True):
-        for name in [name for name in element.attrs if name.lower().startswith("on")]:
-            del element[name]
-    for link in soup.find_all("a", href=True):
-        address = urljoin(source or "", link["href"]) if source else link["href"]
-        if urlsplit(address).scheme in ("http", "https"):
-            link["href"], link["target"], link["rel"] = address, "_blank", "noopener noreferrer"
-        else:
-            del link["href"]
-    for image in soup.find_all("img", src=True):
-        if not image["src"].startswith("data:"):
-            del image["src"]
-    return str(soup)
+
+def archive_for_viewer(path: Path) -> tuple[bytes, int]:
+    """A DCLX file for the DocLang viewer, and how many page images it has, which decides how it is shown."""
+    import zipfile
+
+    if path.stat().st_size > MAX_VIEW_BYTES:
+        raise DocumentError(f"This document is larger than {MAX_VIEW_BYTES // 1_000_000} MB, too large to show.")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            pages = sum(bool(PAGE_IMAGE.match(name)) for name in archive.namelist())
+    except (OSError, zipfile.BadZipFile) as error:
+        raise DocumentError("This document could not be read.") from error
+    return path.read_bytes(), pages

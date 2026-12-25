@@ -191,7 +191,8 @@ Web pages that you or a model read are saved as documents. Type `/library` to se
 
 - **Add web page** reads a page by its address. A model does the same with `read_webpage`, such as "read https://en.wikipedia.org/wiki/Geologic_time_scale and make a table of its periods".
 - [Docling](https://github.com/docling-project/docling) converts the page. Menus, sidebars and footers are left out.
-- **Open** shows the document, and the tables in it. **Save as table** makes one of them a table, which you can query, chart, edit and show on the globe.
+- **Open** shows the document in the [DocLang viewer](https://github.com/doclang-project/viewer). A document with page images, such as a converted PDF, opens beside its pages; one without, such as a web page, opens for reading. The viewer remembers it when you change its panes.
+- Above the viewer are the tables of the document. **Save as table** makes one of them a table, which you can query, chart, edit and show on the globe.
 - **The same page is read again after a day,** as a new version. Ask the model to read it again sooner.
 - Only public web pages are read: not pages on your computer or local network, and not PDFs yet.
 
@@ -340,7 +341,9 @@ The response holds the coordinates, the display name and, when available, a GeoJ
 | `model-panel.js` | The Models view |
 | `service-panel.js` | The Services and Tools views |
 | `asset-panel.js`, `table-view.js` | The Assets view and its tables |
-| `library-panel.js` | The Library view |
+| `library-panel.js` | The Library view, and the DocLang viewer in it |
+| `viewer-protocol.js` | Serves the DocLang viewer to the app, from `vendor/doclang-viewer/` only |
+| `doclang-viewer-config.js`, `scripts/fetch-doclang-viewer.sh` | The viewer's settings, and the script that fetches it at a fixed commit |
 | `chart-view.js` | Draws charts |
 | `results.js` | The results on the globe and the list beside it |
 | `hexagons.js` | Groups many results into hexagons |

@@ -1,10 +1,14 @@
-const { app, BrowserWindow, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, protocol, shell } = require("electron");
 const { randomUUID } = require("node:crypto");
+const { readFile } = require("node:fs/promises");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { startBackend } = require("./backend-process");
 const { createSessionLog, listSessions, readSession, readSessionData, showSessionData } = require("./session-log");
 const { createSessionRecorder } = require("./session-recorder");
+const { ORIGIN: viewerOrigin, handleViewerProtocol, registerViewerScheme } = require("./viewer-protocol");
+
+registerViewerScheme(protocol);
 
 const page = path.join(__dirname, "index.html");
 const pageUrl = pathToFileURL(page).href;
@@ -210,9 +214,9 @@ function createWindow(backend) {
     event.preventDefault();
     openLink(url);
   });
-  // The app has no frames of its own, so none may navigate.
+  // The only frame is the DocLang viewer in the Library. It may load itself, and go nowhere else.
   win.webContents.on("will-frame-navigate", (event) => {
-    if (!event.isMainFrame) {
+    if (!event.isMainFrame && !event.url.startsWith(`${viewerOrigin}/`)) {
       event.preventDefault();
     }
   });
@@ -228,6 +232,7 @@ function createWindow(backend) {
 }
 
 app.whenReady().then(() => {
+  handleViewerProtocol(protocol, (file) => readFile(file));
   const backend = startBackend(__dirname);
   registerHandlers(backend);
   app.once("before-quit", () => {

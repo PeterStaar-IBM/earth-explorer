@@ -1,5 +1,7 @@
 import asyncio
+import base64
 import os
+import re
 import socket
 from contextlib import asynccontextmanager
 from hmac import compare_digest
@@ -12,7 +14,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from backend import models, services, tools
 from backend.assets import AssetStore
-from backend.documents import viewable_html
+from backend.documents import archive_for_viewer
 from backend.geocoding import Geocoder
 from backend.place_cache import PlaceCache
 from backend.settings import AppError
@@ -210,12 +212,18 @@ async def add_to_library(request: Request, payload: dict[str, Any]) -> dict[str,
 
 @app.post("/api/library/view")
 async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """The DCLX file, for the DocLang viewer, with its tables."""
     asset, version = found_document(request, payload.get("reference"))
     box = request.app.state.toolbox
     path = box.assets.document_path(asset, version)
 
     def read() -> dict[str, Any]:
-        return {"html": viewable_html(box.library.html(path), asset["origin"].get("url")), "tables": box.library.tables(path)}
+        data, pages = archive_for_viewer(path)
+        name = re.sub(r"[^\w .-]+", "_", asset["title"]).strip()[:100] or "document"
+        return {
+            "name": f"{name}.dclx", "pages": pages, "data": base64.b64encode(data).decode(),
+            "tables": box.library.tables(path),
+        }
 
     return {"result": await asyncio.to_thread(read)}
 

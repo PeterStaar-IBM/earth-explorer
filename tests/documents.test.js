@@ -6,7 +6,8 @@ const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
 const { startBackend } = require("../backend-process");
-const { tableName } = require("../library-panel");
+const { tableName, viewerAddress } = require("../library-panel");
+const { viewerFile } = require("../viewer-protocol");
 
 const PAGE = `<!DOCTYPE html><html><head><title>Ages of the Earth - Test</title></head><body>
 <nav><ul><li>Main page</li><li>Random article</li></ul></nav>
@@ -207,10 +208,10 @@ test("Wikidata queries, web search and web pages become tables and documents", {
   assert.deepEqual(readdirSync(folder), ["document.dclx"]);
   assert.ok(readFileSync(path.join(folder, "document.dclx")).subarray(0, 2).equals(Buffer.from("PK")));
   assert.ok(!(await backend.assets()).assets.some(({ id }) => id === entry.id));
+  // The viewer gets the DCLX file itself. A web page has no page images, so it opens for reading.
   const view = await backend.viewDocument(document);
-  assert.match(view.html, /Ages of the Earth/);
-  assert.doesNotMatch(view.html, /<script|alert\(1\)/);
-  assert.match(view.html, new RegExp(`href="${host}/wiki/Jurassic"[^>]*target="_blank"`));
+  assert.deepEqual([view.name, view.pages, view.tables.length], ["Ages of the Earth - Test.dclx", 0, 1]);
+  assert.ok(Buffer.from(view.data, "base64").equals(readFileSync(path.join(folder, "document.dclx"))));
   const { reference } = await backend.documentTable(document, 1, "Periods from the library");
   assert.match(reference, /_v1$/);
   await assert.rejects(backend.documentTable(document, 9, "Nothing"), /no table 9/);
@@ -234,4 +235,29 @@ test("a table of a document is named after its caption or its columns", () => {
   assert.equal(tableName("Ages", { table: 2, caption: "Periods", header: [] }), "Periods");
   assert.equal(tableName("Ages", { table: 2, caption: null, header: ["Period", "Start", "0"] }), "Ages — Period, Start");
   assert.equal(tableName("Ages", { table: 3, caption: null, header: ["0", "1"] }), "Ages — table 3");
+});
+
+test("documents with page images open beside them, others for reading", () => {
+  const panes = (pages) => new URL(viewerAddress(pages)).searchParams;
+  assert.equal(panes(8).get("panes"), "original,preview");
+  assert.equal(panes(0).get("panes"), "preview");
+  assert.deepEqual(["source", "header", "editing", "demo"].map((name) => panes(0).get(name)), ["embed", "hide", "never", "never"]);
+  assert.match(viewerAddress(0), /^doclang-viewer:\/\/viewer\/index\.html\?/);
+});
+
+test("the viewer protocol serves only the viewer's folder", () => {
+  const root = path.join(path.sep, "app", "vendor", "doclang-viewer");
+  assert.equal(viewerFile("doclang-viewer://viewer/index.html?source=embed", root), path.join(root, "index.html"));
+  assert.equal(viewerFile("doclang-viewer://viewer/", root), path.join(root, "index.html"));
+  assert.equal(viewerFile("doclang-viewer://viewer/vendor/katex/katex.min.js", root), path.join(root, "vendor", "katex", "katex.min.js"));
+  // The URL parser removes "..", so this stays in the folder.
+  assert.equal(viewerFile("doclang-viewer://viewer/../../etc/passwd.js", root), path.join(root, "etc", "passwd.js"));
+  assert.equal(viewerFile("doclang-viewer://viewer/%2e%2e/%2e%2e/main.js", root), path.join(root, "main.js"));
+  // Encoded slashes are only decoded after parsing: those would leave the folder.
+  for (const address of [
+    "doclang-viewer://viewer/..%2f..%2fmain.js", "doclang-viewer://other/index.html", "file:///app/index.html",
+    "doclang-viewer://viewer/COMMIT", "doclang-viewer://viewer/%E0%A4%A", "not a url",
+  ]) {
+    assert.equal(viewerFile(address, root), null, address);
+  }
 });

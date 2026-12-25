@@ -8,10 +8,10 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 1
 fi
 
-printf '\n[1/3] Installing npm dependencies from the lockfile...\n'
+printf '\n[1/4] Installing npm dependencies from the lockfile...\n'
 npm ci
 
-printf '\n[2/3] Verifying Electron and Cesium...\n'
+printf '\n[2/4] Verifying Electron and Cesium...\n'
 ./node_modules/.bin/electron --version
 for file in node_modules/cesium/Build/Cesium/{Cesium.js,Widgets/widgets.css}; do
   if [[ ! -f "$file" ]]; then
@@ -20,7 +20,10 @@ for file in node_modules/cesium/Build/Cesium/{Cesium.js,Widgets/widgets.css}; do
   fi
 done
 
-printf '\n[3/3] Syncing the Python desktop backend from the lockfile...\n'
+printf '\n[3/4] Syncing the Python desktop backend from the lockfile...\n'
 uv sync --project backend --locked
+
+printf '\n[4/4] Fetching the DocLang viewer...\n'
+./scripts/fetch-doclang-viewer.sh
 
 printf '\nSetup complete. Run npm start.\n'
