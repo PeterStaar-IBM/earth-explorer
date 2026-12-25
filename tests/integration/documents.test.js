@@ -236,10 +236,13 @@ test("a table of a document is named after its caption or its columns", () => {
   assert.equal(tableName("Ages", { table: 3, caption: null, header: ["0", "1"] }), "Ages — table 3");
 });
 
-test("documents with page images open beside them, others for reading", () => {
-  const panes = (pages) => new URL(viewerAddress(pages)).searchParams;
-  assert.equal(panes(8).get("panes"), "original,preview");
+test("documents with page images open on their pages, others for reading", () => {
+  const panes = (pages, show) => new URL(viewerAddress(pages, show)).searchParams;
+  assert.equal(panes(8).get("panes"), "original");
+  assert.equal(panes(8, "text").get("panes"), "preview");
+  assert.equal(panes(8, "both").get("panes"), "original,preview");
   assert.equal(panes(0).get("panes"), "preview");
+  assert.equal(panes(0, "both").get("panes"), "preview");
   assert.deepEqual(["source", "header", "editing", "demo"].map((name) => panes(0).get(name)), ["embed", "hide", "never", "never"]);
   assert.match(viewerAddress(0), /^doclang-viewer:\/\/viewer\/index\.html\?/);
 });

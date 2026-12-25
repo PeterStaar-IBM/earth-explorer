@@ -34,12 +34,13 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     "--border": "#28324a", "--text": "#ebf2ff", "--muted": "#9cb1d4", "--accent": "#4fc3ff",
   };
 
-  // A document with page images opens side by side with them; one without, such as a web page, for reading.
-  // Once someone changes the panes in the viewer, the viewer keeps their choice.
-  function viewerAddress(pages) {
+  // The viewer's panes for each choice above the document. A document with page images opens on its pages; one
+  // without, such as a web page, has only its text.
+  const PANES = { pages: "original", text: "preview", both: "original,preview" };
+  function viewerAddress(pages, show = "pages") {
     const options = new URLSearchParams({
       source: "embed", header: "hide", editing: "never", demo: "never",
-      panes: pages > 0 ? "original,preview" : "preview", preview: "flowing",
+      panes: pages > 0 ? PANES[show] ?? PANES.pages : PANES.text, preview: "flowing",
     });
     return `${VIEWER}/index.html?${options}`;
   }
@@ -54,7 +55,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
   }
 
   // Loads the viewer in the frame, and opens the file in it once it answers. Returns a function that stops waiting.
-  function showInViewer(frame, { name, data, pages }, onError) {
+  function showInViewer(frame, { name, data, pages }, show, onError) {
     let ping = null;
     // Pinged only once the viewer has loaded: before that, the frame holds a blank page of the app's own origin.
     const start = () => {
@@ -82,7 +83,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     }, VIEWER_TIMEOUT_MS);
     window.addEventListener("message", listen);
     frame.addEventListener("load", start);
-    frame.src = viewerAddress(pages);
+    frame.src = viewerAddress(pages, show);
     return stop;
   }
 
@@ -112,6 +113,11 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     const back = details.querySelector("#close-document");
     const frame = details.querySelector(".document-viewer");
     let stopViewer = () => {};
+    // The open document, and what the viewer shows of it: its pages, its text or both.
+    let opened = null;
+    let show = "pages";
+    const showGroup = details.querySelector(".document-show");
+    const showButtons = [...showGroup.querySelectorAll("button")];
     const message = element.querySelector(".page-message");
     const summary = element.querySelector(".library-summary");
     const filterBox = element.querySelector("#library-filter");
@@ -190,7 +196,29 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     function closeDocument() {
       details.hidden = true;
       list.hidden = false;
+      element.classList.remove("reading");
+      opened = null;
       stopViewer();
+    }
+
+    // Loads the open document in the viewer again, with the panes of the current choice.
+    function startViewer() {
+      stopViewer();
+      for (const choice of showButtons) {
+        choice.setAttribute("aria-pressed", String(choice.dataset.show === show));
+      }
+      stopViewer = showInViewer(frame, opened, show, (error) => {
+        message.textContent = error.message;
+      });
+    }
+
+    for (const choice of showButtons) {
+      choice.addEventListener("click", () => {
+        if (opened && show !== choice.dataset.show) {
+          show = choice.dataset.show;
+          startViewer();
+        }
+      });
     }
 
     // The address of a web page, as a link. A file shows its name only: the app doesn't show paths.
@@ -274,12 +302,14 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
         tableBox.hidden = !tables.length;
         tableBox.querySelector("summary").textContent = `${count(tables.length, "table")}: save one as a table to query it, chart it or edit it`;
         tableBox.querySelector(".document-table-list").replaceChildren(...tables.map((table) => drawTable(asset, version, table)));
-        stopViewer();
-        stopViewer = showInViewer(frame, { name, data, pages }, (error) => {
-          message.textContent = error.message;
-        });
+        // Each document opens on its pages. One without page images has only its text, so there is no choice.
+        opened = { name, data, pages };
+        show = "pages";
+        showGroup.hidden = !pages;
+        startViewer();
         list.hidden = true;
         details.hidden = false;
+        element.classList.add("reading");
         element.scrollTop = 0;
         back.focus();
       } catch (error) {

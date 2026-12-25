@@ -1442,6 +1442,117 @@ body {
   background: var(--bg-0);
 }
 
+/* An open document: the whole view, under one bar with the way back, the title and what to show. */
+#library-view.reading {
+  display: flex;
+  flex-direction: column;
+  padding: 0.6rem 0.9rem 0.9rem;
+}
+
+#library-view.reading > * {
+  max-width: none;
+  width: 100%;
+}
+
+#library-view.reading > .library-header,
+#library-view.reading > .page-intro {
+  display: none;
+}
+
+#library-view.reading > #document-details:not([hidden]) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#library-view.reading .document-viewer {
+  flex: 1;
+  height: auto;
+  min-height: 20rem;
+  margin-top: 0.5rem;
+}
+
+.document-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.document-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.document-heading h3,
+.document-heading .document-origin {
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.document-heading h3 {
+  font-size: 0.98rem;
+}
+
+.document-heading .document-origin {
+  margin-top: 0.1rem;
+  font-size: 0.8rem;
+}
+
+.page button.document-back {
+  flex: none;
+  width: 1.9rem;
+  height: 1.9rem;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: none;
+  color: var(--muted);
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.page button.document-back:not(:disabled):hover {
+  background: rgba(79, 195, 255, 0.12);
+  color: var(--text);
+}
+
+.document-show {
+  flex: none;
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.document-show[hidden] {
+  display: none;
+}
+
+.page .document-show button {
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  padding: 0.25rem 0.7rem;
+  font-size: 0.8rem;
+}
+
+.page .document-show button + button {
+  border-left: 1px solid var(--border);
+}
+
+.page .document-show button:not(:disabled):hover {
+  background: rgba(79, 195, 255, 0.08);
+  color: var(--text);
+}
+
+.page .document-show button[aria-pressed="true"] {
+  background: rgba(79, 195, 255, 0.18);
+  color: var(--text);
+}
+
 /* The Jobs view */
 .job-kind {
   width: auto;

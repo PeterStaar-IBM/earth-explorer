@@ -146,11 +146,18 @@
             <div class="card-list document-rows"></div>
           </div>
           <div id="document-details" hidden>
-            <div class="session-actions">
-              <button id="close-document" type="button" class="text-button">← All documents</button>
+            <div class="document-bar">
+              <button id="close-document" type="button" class="document-back" aria-label="All documents" title="All documents">←</button>
+              <div class="document-heading">
+                <h3></h3>
+                <p class="model-detail document-origin"></p>
+              </div>
+              <div class="document-show" role="group" aria-label="Show">
+                <button type="button" data-show="pages">Pages</button>
+                <button type="button" data-show="text">Text</button>
+                <button type="button" data-show="both">Both</button>
+              </div>
             </div>
-            <h3></h3>
-            <p class="model-detail document-origin"></p>
             <details class="document-tables"><summary></summary><div class="document-table-list"></div></details>
             <iframe class="document-viewer" title="DocLang viewer"></iframe>
           </div>

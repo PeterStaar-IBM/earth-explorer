@@ -76,7 +76,7 @@ Web pages that you or a model read, and files that you add, are saved as documen
 - **The filter** above the list keeps the documents with a text in their title, their path or address, or the name of one of their collections. Escape empties it.
 - `/library add https://…` reads a web page. A model does the same with `read_webpage`, such as "read https://en.wikipedia.org/wiki/Geologic_time_scale and make a table of its periods".
 - [Docling](https://github.com/docling-project/docling) converts the page. Menus, sidebars and footers are left out.
-- **Open** shows the document in the [DocLang viewer](https://github.com/doclang-project/viewer). A document with page images, such as a converted PDF, opens beside its pages; one without, such as a web page, opens for reading. The viewer remembers it when you change its panes.
+- **Open** shows the document in the [DocLang viewer](https://github.com/doclang-project/viewer). The document fills the view, under one bar with **←** (back to the list), its title, and **Pages**, **Text** and **Both**. A document with page images, such as a converted PDF, opens on its pages. One without, such as a web page, shows only its text.
 - Above the viewer are the tables of the document. **Save as table** makes one of them a table, which you can query, chart, edit and show on the globe.
 - **The same page is read again after a day,** as a new version. Ask the model to read it again sooner.
 - Only public addresses are read: not pages on your computer or local network. A model reads PDFs too, when Docling's models are installed (below), of at most 100 pages and 50 MB. Larger PDFs and other files are for `/library add`.
