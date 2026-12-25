@@ -2,7 +2,7 @@
 name = "earth-explorer-backend"
 version = "0.1.0"
 description = "FastAPI backend for Earth Explorer geocoding"
-requires-python = ">=3.11"
+requires-python = ">=3.11.5"
 dependencies = [
   "fastapi==0.165.2",
   "uvicorn==0.56.0",
