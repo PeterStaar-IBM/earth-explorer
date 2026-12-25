@@ -1,0 +1,64 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+let chats = 0;
+
+contextBridge.exposeInMainWorld("earthExplorer", {
+  backendStatus: () => ipcRenderer.invoke("backend:status"),
+  geocode: (session, query) => ipcRenderer.invoke("backend:geocode", session, query),
+  models: () => ipcRenderer.invoke("backend:models"),
+  saveServer: (original, server) => ipcRenderer.invoke("backend:saveServer", original, server),
+  removeServer: (name) => ipcRenderer.invoke("backend:removeServer", name),
+  setThinking: (name, level) => ipcRenderer.invoke("backend:setThinking", name, level),
+  useModel: (name) => ipcRenderer.invoke("backend:useModel", name),
+  prepare: (session, name) => ipcRenderer.invoke("backend:prepare", session, name),
+  services: () => ipcRenderer.invoke("backend:services"),
+  saveService: (id, changes) => ipcRenderer.invoke("backend:saveService", id, changes),
+  tools: () => ipcRenderer.invoke("backend:tools"),
+  saveTool: (name, enabled) => ipcRenderer.invoke("backend:saveTool", name, enabled),
+  // The lists come in pages: without a cursor the first one, else the one after it.
+  assets: (cursor) => ipcRenderer.invoke("assets:list", cursor),
+  assetByReference: (reference) => ipcRenderer.invoke("assets:byReference", reference),
+  deleteAsset: (id, version) => ipcRenderer.invoke("assets:delete", id, version),
+  // What the map needs to show datasets, or the rows behind a bar of a chart.
+  assetMarkers: (assets, selection) => ipcRenderer.invoke("backend:assetMarkers", assets, selection),
+  // One page of a table.
+  assetRows: (page) => ipcRenderer.invoke("backend:assetRows", page),
+  // Tables that you make and change. Each save is a new version.
+  createAsset: (title, columns) => ipcRenderer.invoke("backend:createAsset", title, columns),
+  editAsset: (asset, columns, rows) => ipcRenderer.invoke("backend:editAsset", asset, columns, rows),
+  copyAsset: (asset) => ipcRenderer.invoke("backend:copyAsset", asset),
+  // The library: documents such as web pages, converted with Docling.
+  library: (cursor) => ipcRenderer.invoke("library:list", cursor),
+  documentByReference: (reference) => ipcRenderer.invoke("library:byReference", reference),
+  addDocument: (url) => ipcRenderer.invoke("library:add", url),
+  viewDocument: (reference) => ipcRenderer.invoke("backend:viewDocument", reference),
+  documentTable: (reference, table, title) => ipcRenderer.invoke("backend:documentTable", reference, table, title),
+  deleteDocument: (id, version) => ipcRenderer.invoke("library:delete", id, version),
+  // Calls onEvent while the model works. The result has the new messages.
+  chat: async (session, model, messages, onEvent) => {
+    const id = (chats += 1);
+    const listener = (_event, eventId, data) => {
+      if (eventId === id) {
+        onEvent(data);
+      }
+    };
+    ipcRenderer.on("chat-event", listener);
+    try {
+      return await ipcRenderer.invoke("backend:chat", id, session, model, messages);
+    } finally {
+      ipcRenderer.removeListener("chat-event", listener);
+    }
+  },
+  stopChat: (session) => ipcRenderer.invoke("backend:stopChat", session),
+  // Large data, such as results on the map, goes in a separate file.
+  logEntry: (session, entry, data) => ipcRenderer.invoke("session:log", session, entry, data),
+  // For entries that are not worth a file on their own.
+  holdEntry: (session, entry) => ipcRenderer.invoke("session:hold", session, entry),
+  newSession: () => ipcRenderer.invoke("session:new"),
+  openSession: (file) => ipcRenderer.invoke("session:open", file),
+  sessions: (cursor) => ipcRenderer.invoke("session:list", cursor),
+  session: (file) => ipcRenderer.invoke("session:read", file),
+  sessionData: (file, name) => ipcRenderer.invoke("session:data", file, name),
+  showSessionData: (file, name) => ipcRenderer.invoke("session:show", file, name),
+  quit: () => ipcRenderer.invoke("app:quit"),
+});

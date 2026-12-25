@@ -1,0 +1,142 @@
+// The single list of slash commands. It drives parsing, /help and the suggestions.
+const COMMANDS = [
+  { name: "go", argument: "<place>", description: "Fly to a place" },
+  { name: "zoom", argument: "in|out", choices: ["in", "out"], description: "Zoom in or out" },
+  { name: "home", description: "Return to the full globe" },
+  { name: "clear", description: "Remove everything from the map" },
+  { name: "results", description: "Show or hide the list of results" },
+  { name: "globe", description: "Show the globe" },
+  {
+    name: "model",
+    aliases: ["models"],
+    argument: "[name, number or off]",
+    optional: true,
+    description: "Show the models, or use one",
+  },
+  { name: "services", aliases: ["service"], description: "Show the online services" },
+  { name: "tools", aliases: ["tool"], description: "Show what a model can do" },
+  { name: "assets", aliases: ["asset", "data"], description: "Show the saved tables" },
+  { name: "library", aliases: ["documents", "docs"], description: "Show the saved documents, such as web pages" },
+  {
+    name: "sessions",
+    aliases: ["session"],
+    description: "Show, start or switch sessions",
+    // Without a subcommand, /sessions does this one.
+    defaultSubcommand: "list",
+    subcommands: [
+      { name: "list", description: "Show the saved sessions and their logs" },
+      { name: "new", description: "Start a new session" },
+      { name: "switch", argument: "[part of its name]", optional: true, description: "Switch to another session, or show the menu" },
+    ],
+  },
+  { name: "diagnostics", description: "Show the log" },
+  { name: "help", argument: "[command]", optional: true, description: "List the commands, or the subcommands of one" },
+  { name: "bye", aliases: ["quit", "exit"], description: "Close Earth Explorer" },
+];
+
+// The usage of a command, or of one of its subcommands: "/sessions [list|new|switch]", "/sessions switch [part of its name]".
+function commandUsage(command, subcommand = null) {
+  if (subcommand) {
+    return [`/${command.name}`, subcommand.name, subcommand.argument].filter(Boolean).join(" ");
+  }
+  const argument = command.subcommands ? `[${command.subcommands.map(({ name }) => name).join("|")}]` : command.argument;
+  return argument ? `/${command.name} ${argument}` : `/${command.name}`;
+}
+
+function findCommand(typed) {
+  const name = typed.toLowerCase();
+  return COMMANDS.find((item) => item.name === name || item.aliases?.includes(name));
+}
+
+// Checks the argument of a command or a subcommand. Returns the argument, or null when it is wrong.
+function checkedArgument(spec, argument) {
+  const value = spec.choices ? argument.toLowerCase() : argument;
+  const valid = value ? spec.argument && (!spec.choices || spec.choices.includes(value)) : !spec.argument || spec.optional;
+  return valid ? value : null;
+}
+
+// Returns { name, argument }, { name, subcommand, argument }, { error }, or null for empty input. Text without a
+// slash is a place search that also has its full text in "plain", for when a chat model is in use.
+function parseInput(raw) {
+  const input = raw.trim();
+  if (!input) {
+    return null;
+  }
+
+  if (!input.startsWith("/")) {
+    const match = input.match(/^(?:show me|go to|fly to)\s+(.+)$/i);
+    return { name: "go", argument: match ? match[1].trim() : input, plain: input };
+  }
+
+  const [, typed, argument] = input.match(/^\/(\S*)\s*(.*)$/s);
+  const command = findCommand(typed);
+  if (!command) {
+    return { error: `Unknown command /${typed}. Type /help to see the commands.` };
+  }
+
+  if (command.subcommands) {
+    const [, word = "", rest = ""] = argument.match(/^(\S*)\s*(.*)$/s) ?? [];
+    const subcommand = command.subcommands.find(({ name }) => name === (word.toLowerCase() || command.defaultSubcommand));
+    if (!subcommand) {
+      const usages = command.subcommands.map((item) => commandUsage(command, item));
+      return { error: `Unknown subcommand /${command.name} ${word}. Use ${usages.slice(0, -1).join(", ")} or ${usages.at(-1)}.` };
+    }
+    const value = checkedArgument(subcommand, rest);
+    return value === null
+      ? { error: `Usage: ${commandUsage(command, subcommand)}` }
+      : { name: command.name, subcommand: subcommand.name, argument: value };
+  }
+
+  const value = checkedArgument(command, argument);
+  return value === null ? { error: `Usage: ${commandUsage(command)}` } : { name: command.name, argument: value };
+}
+
+// Returns the commands, or the subcommands, that match the input, with the text to fill in.
+function suggestCommands(raw) {
+  const typing = raw.match(/^\/(\S*)$/);
+  if (typing) {
+    return COMMANDS.filter(({ name }) => name.startsWith(typing[1].toLowerCase())).map((command) => ({
+      // A space after a command with subcommands shows them, and one after a command that needs an argument.
+      text: `/${command.name}${command.subcommands || (command.argument && !command.optional) ? " " : ""}`,
+      usage: commandUsage(command),
+      description: command.description,
+    }));
+  }
+  const after = raw.match(/^\/(\S+)\s+(\S*)$/);
+  const command = after && findCommand(after[1]);
+  if (!command?.subcommands) {
+    return [];
+  }
+  return command.subcommands.filter(({ name }) => name.startsWith(after[2].toLowerCase())).map((subcommand) => ({
+    text: `/${command.name} ${subcommand.name}${subcommand.argument && !subcommand.optional ? " " : ""}`,
+    usage: commandUsage(command, subcommand),
+    description: subcommand.description,
+  }));
+}
+
+// One command, with its subcommands below it.
+function commandHelp(command) {
+  return [
+    `${commandUsage(command)}: ${command.description}`,
+    // Non-breaking spaces: the chat collapses ordinary ones.
+    ...(command.subcommands ?? []).map((subcommand) => `\u00a0\u00a0\u00a0\u00a0${commandUsage(command, subcommand)}: ${subcommand.description}`),
+  ];
+}
+
+// All commands, or the one that topic names ("sessions" or "/sessions").
+function helpText(topic = "") {
+  if (topic) {
+    const command = findCommand(topic.replace(/^\//, ""));
+    return command ? commandHelp(command).join("\n") : `Unknown command /${topic.replace(/^\//, "")}. Type /help to see the commands.`;
+  }
+  return [
+    ...COMMANDS.flatMap(commandHelp),
+    "",
+    "Type /help <command> to see one command. You can also type a place name, or “show me Paris”. "
+      + "With a chat model, plain text goes to the model.",
+  ].join("\n");
+}
+
+if (typeof module !== "undefined") {
+  module.exports = { COMMANDS, parseInput, suggestCommands, helpText };
+}

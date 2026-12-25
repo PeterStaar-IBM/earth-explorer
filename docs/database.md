@@ -1,0 +1,355 @@
+# The database
+
+Earth Explorer has two SQLite files in `.local/db/`:
+
+| File | What it holds | If you lose it |
+| --- | --- | --- |
+| `catalogue.sqlite` | What is known of every table, document and session: titles, versions, files, origins, and which session used what | The assets can't be shown. Restore it from `.local/backups/` |
+| `cache.sqlite` | Places that were looked up, for 30 days | Nothing. The app looks the places up again |
+
+The data itself is not in the database: the rows of a table are in Parquet files, a document is a DocLang archive, and a session is a JSONL file. See [data.md](data.md).
+
+A test checks that every table and every column of both files is in this document (`tests/backend/test_docs.py`).
+
+## How the catalogue is used
+
+- **One writer.** The backend writes in one thread, one change at a time, each in a transaction (`BEGIN IMMEDIATE` … `COMMIT`). Reads use their own connection and see the last finished change. See `store/database.py`.
+- **WAL mode,** with foreign keys on, and a wait of 5 seconds when the file is busy.
+- **Only the backend writes.** The Electron app asks the backend; the trash command takes the same lock as the app, so it runs only when the app is closed.
+- **Times** are text in UTC with milliseconds, such as `2026-12-25T07:41:56.123Z`, so that text order is time order.
+- **Folders** are relative to the data home, such as `assets/<asset_id>/v2`, so that you can move or copy the home.
+- **A version** is always known by `(asset_id, number)`. A reference such as `3f0c1a2b_v2` is the first 8 characters of the id and the number.
+- All tables are `STRICT`: a value of the wrong type is refused.
+
+## Migrations
+
+The tables are made by the files in `src/backend/earth_explorer/store/migrations/`, named `NNNN_name.sql`. At start, the backend applies the files that the catalogue doesn't have yet, each in one transaction, in number order.
+
+- `schema_migrations` keeps each applied file with its SHA-256. If an applied file changed later, the backend stops with "changed after it was applied". **Never change a migration that is in a release: add a new one.**
+- If the catalogue has a migration that the backend doesn't know, the backend stops with "needs a newer Earth Explorer". An older app never changes a newer catalogue.
+- Before it applies a migration to a catalogue that has data, the backend copies the catalogue to `.local/backups/catalogue-<time>.sqlite`.
+
+See [development.md](development.md#add-a-migration) for how to add one.
+
+## Assets
+
+An asset is a table or a document. It has one or more versions; the files of a version never change.
+
+### `schema_migrations`
+
+The migrations that were applied. Written by `Catalogue` at start.
+
+| Column | Meaning |
+| --- | --- |
+| `number` | The number at the start of the file name. Primary key |
+| `name` | The file name |
+| `checksum` | SHA-256 of the file as it was applied |
+| `applied` | When |
+
+### `assets`
+
+One row for each table or document, live or in the trash. Written by `AssetStore`; read by all lists and lookups.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id` | A UUID. Primary key. The first 8 characters are unique too (index `assets_short_id`) |
+| `kind` | `table` or `document` |
+| `title` | The title. A document has the title of its latest version |
+| `created` | When the first version was made |
+| `updated` | When the current version was made. The order of the lists |
+| `license` | The license notice of the data, such as "© OpenStreetMap contributors, ODbL 1.0 …", or empty |
+| `origin_type` | How it was made: `search`, `web`, `derived`, `edited`, `copy`, `extracted`, `app` or `chat` |
+| `origin_key` | What makes a new version of this asset, not a new asset: `search:<sha256>` for a search, the address for a web page. Unique among live assets of a kind (index `assets_origin`) |
+| `last_number` | The highest version number given, also to a version that was never finished or is in the trash. Numbers are never used twice |
+| `current_number` | The version that is shown. Empty while the first version is written |
+| `state` | `live` or `trash` |
+
+Index `assets_by_update (kind, state, updated DESC, asset_id DESC)` gives the lists their pages without sorting (see [Pages](#pages)).
+
+### `versions`
+
+One row for each version.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number` | Primary key |
+| `created` | When it was made |
+| `title` | The title of a document version. Empty for a table version |
+| `folder` | Where its files are now: `assets/<id>/v<n>`, or a folder in `trash/` |
+| `bytes` | The size of its files |
+| `state` | `pending` (written, not yet in its folder), `live`, `trash`, or `quarantined` (its files were missing or changed, and went to the trash) |
+
+### `files`
+
+The files of a version, with their size and SHA-256. At start, a version that didn't finish is checked against these.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `name` | Primary key. `name` is the file name in the folder |
+| `role` | `data` (`data.parquet`), `areas` (`areas.json.gz`) or `document` (`document.dclx`) |
+| `bytes` | Its size |
+| `sha256` | Its digest (index `files_by_digest`) |
+
+### `storage_operations`
+
+Each change of files: a new version, or a move to or from the trash. See [data.md](data.md#how-a-version-is-saved) for the steps and the recovery.
+
+| Column | Meaning |
+| --- | --- |
+| `operation_id` | A UUID. Primary key |
+| `action` | `publish`, `trash` or `restore` |
+| `asset_id`, `number` | The version |
+| `source_folder` | Where the files come from: `staging/<operation_id>` for a new version |
+| `target_folder` | Where they go |
+| `state` | `reserved` → `staged` → `committed`; or `abandoned` (stopped before anything changed) or `quarantined` |
+| `created`, `updated` | When it started, and its last change |
+
+Index `storage_operations_open` has only the operations that are `reserved` or `staged`: the ones that the backend reads at start.
+
+### `trash_moves`
+
+Each move to the trash, for the trash command.
+
+| Column | Meaning |
+| --- | --- |
+| `move_id` | A UUID. Primary key. `trash restore <move_id>` uses it |
+| `asset_id`, `number` | The version that moved |
+| `whole_asset` | `1` when it was the last live version, so that the asset went to the trash with it. Older moves took the whole asset folder then; a restore still handles them |
+| `moved` | When |
+| `from_folder`, `to_folder` | Where it was, and where it is in `trash/` |
+| `restored` | When it was put back, or empty |
+
+Index `trash_moves_by_asset (asset_id, number)` finds the moves of a version.
+
+## Tables
+
+### `table_versions`
+
+The facts of a table version. The rows are in `data.parquet`.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number` | Primary key |
+| `rows` | The number of rows |
+| `what` | What a row is, such as "Airports" |
+| `source` | Where the data comes from, in words |
+| `found` | How many the search found. Can be more than `rows` |
+| `years_note` | For the model: which columns are years, and how they are written |
+
+### `table_columns`
+
+The columns of a table version, in order.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `ordinal` | Primary key. `ordinal` is the place of the column, from 0 |
+| `name` | The column name |
+| `type` | The type in the Parquet file, as DuckDB names it |
+| `role` | What the app does with it, such as `label`, `latitude`, `url` or `measure`, or empty |
+| `kind` | The kind of column in the app: `text`, `number`, `integer`, `boolean`, `date`, `timestamp`, `url`, `coordinate` or `choice` |
+| `filled` | How many rows have a value |
+
+### `column_options`
+
+The options of a `choice` column, in order.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `column_ordinal`, `ordinal` | Primary key |
+| `label` | The option, such as `rent` |
+
+### `searches`
+
+The search that made a table version, with `find_features`, `search_wikidata` or `query_wikidata`.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number` | Primary key |
+| `provider` | `overpass`, `wikidata_kind` or `sparql` |
+| `service_url` | The address of the service |
+| `lookup_digest` | SHA-256 of the request in a fixed form (index `searches_by_digest`). The same request makes a new version of the same asset |
+| `kind_text` | The kind that was asked for, in a search by kind |
+| `query_text` | What was sent: Overpass QL or SPARQL |
+| `around_lat`, `around_lon`, `around_km` | The circle of a search near a place |
+| `circle_label` | The name of that place |
+
+### `search_tags`
+
+The OpenStreetMap tags of an Overpass search.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `ordinal` | Primary key |
+| `key` | Such as `aeroway` |
+| `value` | Such as `aerodrome`, or `*` for any value |
+
+### `search_kinds`
+
+The Wikidata kinds that matched the text of a search by kind.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `ordinal` | Primary key |
+| `wikidata_id` | Such as `Q8502` |
+| `label`, `description` | As Wikidata gives them |
+| `used` | `1` for the kind that was searched, `0` for the others |
+
+### `areas`
+
+The areas that a search looked in. Their shapes are GeoJSON in `areas.json.gz` of the version.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `ordinal` | Primary key |
+| `name` | The name of the area |
+| `osm_type`, `osm_id` | The OpenStreetMap object (index `areas_by_osm`) |
+| `wikidata_id` | The Wikidata item (index `areas_by_wikidata`) |
+| `south`, `west`, `north`, `east` | Its bounding box |
+| `found` | How many the search found in it |
+| `geojson_file`, `geojson_index` | The file with the shape, and the place of the shape in its list |
+
+### `recipes`
+
+How a table version was made when it was not a search.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number` | Primary key |
+| `type` | `derived` (by SQL), `edited`, `copy`, `extracted` (from a document), `app` (New table) or `chat` (`create_table`) |
+| `sql` | The SQL of a derived table |
+| `from_number` | The version that was edited or copied |
+| `table_number` | The table of the document that was extracted |
+
+### `recipe_inputs`
+
+The tables that a recipe read. No foreign key to them: an input can go to the trash later.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `ordinal` | Primary key |
+| `input_asset_id`, `input_number` | The version that was read (index `recipe_inputs_by_input`) |
+| `input_title` | Its title at the time |
+
+## Documents
+
+### `document_versions`
+
+The facts of a document version. The document is `document.dclx`.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number` | Primary key |
+| `format` | The format of the original, such as `html` |
+| `pages` | The number of pages, if it has pages |
+| `texts`, `tables` | The number of text items and tables |
+
+### `acquisitions`
+
+Where the original of a document came from, and when.
+
+| Column | Meaning |
+| --- | --- |
+| `acquisition_id` | A UUID. Primary key. One for each version (index `acquisitions_by_version`) |
+| `asset_id`, `number` | The version |
+| `source_kind` | `web` or `file` |
+| `locator` | The address or path as it was given (index `acquisitions_by_locator`) |
+| `final_url` | The address after redirects |
+| `original_sha256` | SHA-256 of the original (index `acquisitions_by_digest`) |
+| `bytes` | The size of the original |
+| `retrieved` | When it was read |
+
+### `conversions`
+
+How the original became a DocLang document.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number` | Primary key |
+| `converter` | Such as `docling` |
+| `docling`, `docling_core` | Their versions |
+| `endpoint` | The Docling Serve address, or empty when Docling ran in the app |
+| `status` | `success` or `partial` |
+
+## Sessions
+
+The logs themselves are files (see [sessions.md](sessions.md)). These tables are their index, and can always be made again from the files. Written by `SessionStore`.
+
+### `sessions`
+
+One row for each log.
+
+| Column | Meaning |
+| --- | --- |
+| `session_id` | The id in the first line of the log. Primary key. A log from before sessions had an id gets `file:<name>`, and the API shows its id as empty |
+| `file` | The name of the log in `sessions/`. Unique |
+| `title` | The first question, or else the first `/go`, or else the commands that were used |
+| `title_source` | `question`, `go` or `commands`: a better source replaces the title |
+| `created`, `updated` | The time of the first and of the last entry |
+| `model` | The model of the last answer |
+| `entries` | The number of lines in the index |
+| `indexed_bytes` | The bytes of the log that the index has read. At start, the index reads from here to the end |
+
+Index `sessions_by_start (created DESC, file DESC)` gives the list its pages.
+
+### `session_asset_events`
+
+Each time a session made, changed, reused or showed a version of an asset: the `asset` entries of the logs.
+
+| Column | Meaning |
+| --- | --- |
+| `session_id`, `seq` | Primary key. `seq` is the line of the log, from 0 |
+| `asset_id`, `number` | The version. No foreign key: the asset can be gone |
+| `action` | `created`, `updated`, `reused`, `used`, `shown`, `attached` or `detached` |
+| `time` | The time of the entry |
+
+Index `session_asset_events_by_asset (asset_id, number, session_id)` answers "which sessions use this version".
+
+## The cache
+
+### `places`
+
+In `cache.sqlite`. Written and read by `PlaceCache`.
+
+| Column | Meaning |
+| --- | --- |
+| `key` | The address of the service and the place name in lower case. Primary key |
+| `saved` | When, in seconds since 1970 |
+| `results` | The matches, as JSON compressed with zlib. Rows older than 30 days are deleted when a new one is saved |
+
+## Pages
+
+The lists of assets and sessions come in pages of 50 (at most 100). A page starts after the last item of the page before it, in the order of the index (keyset paging), so a page costs the same at the start and at the end of a long list:
+
+```sql
+SELECT asset_id FROM assets
+WHERE kind = 'table' AND state = 'live' AND (updated, asset_id) < (:updated, :asset_id)
+ORDER BY updated DESC, asset_id DESC
+LIMIT 51;
+```
+
+The 51st row only tells that there is more. The cursor of the next page holds the list, the last item and the revision of the list: for assets, the number of finished storage operations and the time of the last one; for sessions, the number of sessions and their last change. When the revision changed, the page says `changed`, and the app offers "New items · Refresh". See `store/pages.py`.
+
+With 20,000 assets, the first page takes about 17 ms on a Mac (it also adds up the total size), and a later page or a lookup by reference under 1 ms. `tests/backend/test_pages.py` checks that the query uses the index and doesn't sort.
+
+## Example queries
+
+Open the catalogue read-only while the app is closed, or use Python while it runs (`sqlite3 -readonly` can't read a WAL file after a clean close).
+
+```sql
+-- The live tables, the latest first, with the size of their current version.
+SELECT substr(a.asset_id, 1, 8) || '_v' || a.current_number AS reference, a.title, v.bytes
+FROM assets a JOIN versions v ON v.asset_id = a.asset_id AND v.number = a.current_number
+WHERE a.kind = 'table' AND a.state = 'live'
+ORDER BY a.updated DESC LIMIT 10;
+
+-- The sessions that used a table.
+SELECT DISTINCT s.file, s.title
+FROM session_asset_events e JOIN sessions s USING (session_id)
+WHERE e.asset_id = :asset_id;
+
+-- The tables made from a table.
+SELECT DISTINCT r.asset_id, r.number FROM recipe_inputs r WHERE r.input_asset_id = :asset_id;
+
+-- What is in the trash, and can be restored.
+SELECT move_id, asset_id, number, moved, to_folder FROM trash_moves WHERE restored IS NULL;
+```

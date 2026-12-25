@@ -1,0 +1,913 @@
+const CesiumLib = window.Cesium;
+
+const STARTING_MESSAGE = "Starting the geocoding service…";
+const HOME_VIEW = { longitude: 0, latitude: 15, height: 22_000_000 };
+const MAX_CAMERA_HEIGHT = 50_000_000;
+const MAX_LOG_LINES = 300;
+const debugEl = document.getElementById("diagnostics-view");
+const fatalEl = document.getElementById("fatal-error");
+
+function debug(message, level = "info") {
+  const line = `[${new Date().toLocaleTimeString()}] ${message}`;
+  if (level === "error") {
+    console.error("[Earth Explorer]", message);
+  } else {
+    console.log("[Earth Explorer]", message);
+  }
+
+  if (!debugEl) {
+    return;
+  }
+
+  const existing = debugEl.textContent ? debugEl.textContent.split("\n") : [];
+  existing.push(line);
+  debugEl.textContent = existing.slice(-MAX_LOG_LINES).join("\n");
+  debugEl.scrollTop = debugEl.scrollHeight;
+}
+
+function showFatal(message) {
+  if (!fatalEl) {
+    return;
+  }
+  fatalEl.textContent = message;
+  fatalEl.hidden = false;
+}
+
+window.addEventListener("error", (event) => {
+  debug(`Window error: ${event.message}`, "error");
+});
+
+window.addEventListener("unhandledrejection", (event) => {
+  debug(`Unhandled rejection: ${String(event.reason)}`, "error");
+});
+
+// Calls the main process and turns a reported error into an exception.
+async function call(method, ...args) {
+  const { result, error } = await window.earthExplorer[method](...args);
+  if (error) {
+    throw new Error(error);
+  }
+  return result;
+}
+
+async function boot() {
+  if (!CesiumLib) {
+    throw new Error("Cesium failed to load from local node_modules.");
+  }
+  debug("Boot start");
+
+  const globeContainer = document.getElementById("globe-container");
+  const chatForm = document.getElementById("chat-form");
+  const chatInput = document.getElementById("chat-input");
+  const chats = document.getElementById("chats");
+  const sessionBar = document.getElementById("session-bar");
+  const status = document.getElementById("backend-status");
+  const activity = document.getElementById("activity");
+  const elapsed = document.getElementById("elapsed");
+  const suggestions = document.getElementById("suggestions");
+  const modelsView = document.getElementById("models-view");
+  const modelLabel = document.getElementById("active-model");
+  const servicesView = document.getElementById("services-view");
+  const toolsView = document.getElementById("tools-view");
+  const sessionsView = document.getElementById("sessions-view");
+  const assetsView = document.getElementById("assets-view");
+  const libraryView = document.getElementById("library-view");
+  const resultList = document.getElementById("results");
+
+  if (![globeContainer, chatForm, chatInput, chats, sessionBar, status, suggestions, modelsView, modelLabel,
+    servicesView, toolsView, sessionsView, assetsView, libraryView, resultList].every(Boolean)) {
+    throw new Error("Required DOM elements are missing.");
+  }
+
+  debug("Initializing Cesium viewer");
+
+  const osmProvider = new CesiumLib.OpenStreetMapImageryProvider({
+    url: "https://tile.openstreetmap.org/",
+    credit: new CesiumLib.Credit(
+      '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap contributors</a>',
+      true
+    ),
+  });
+  osmProvider.errorEvent.addEventListener((error) => {
+    debug(`OSM imagery error: ${error.message || "unknown tile error"}`, "error");
+  });
+
+  const viewerOptions = {
+    animation: false,
+    baseLayer: new CesiumLib.ImageryLayer(osmProvider),
+    baseLayerPicker: false,
+    geocoder: false,
+    homeButton: false,
+    infoBox: false,
+    navigationHelpButton: false,
+    sceneModePicker: false,
+    selectionIndicator: false,
+    timeline: false,
+    fullscreenButton: false,
+    shouldAnimate: true,
+    // Use all pixels of high-resolution screens.
+    useBrowserRecommendedResolution: false,
+  };
+
+  const viewer = new CesiumLib.Viewer("globe-container", viewerOptions);
+  viewer.scene.globe.baseColor = CesiumLib.Color.BLACK;
+
+  const homePosition = CesiumLib.Cartesian3.fromDegrees(
+    HOME_VIEW.longitude, HOME_VIEW.latitude, HOME_VIEW.height
+  );
+  viewer.camera.setView({ destination: homePosition });
+
+  debug("Cesium viewer ready");
+
+  const marker = viewer.entities.add({
+    position: CesiumLib.Cartesian3.fromDegrees(0, 0, 0),
+    point: {
+      pixelSize: 10,
+      color: CesiumLib.Color.fromCssColorString("#ff5f5f"),
+      outlineColor: CesiumLib.Color.WHITE,
+      outlineWidth: 2,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+    show: false,
+  });
+  const mapView = createMapView({ viewer, Cesium: CesiumLib });
+  const circleEntities = [];
+
+  // Draws the circles of the current map, each with its center and radius.
+  function drawCircles(circles) {
+    circleEntities.splice(0).forEach((entity) => viewer.entities.remove(entity));
+    const color = CesiumLib.Color.fromCssColorString("#7b2cbf");
+    for (const circle of circles) {
+      const { lat, lon, label } = circle;
+      const ring = circlePositions(circle).map(([x, y]) => CesiumLib.Cartesian3.fromDegrees(x, y));
+      const text = {
+        text: label, font: "26px sans-serif", scale: 0.5, fillColor: CesiumLib.Color.WHITE,
+        outlineColor: color, outlineWidth: 8, style: CesiumLib.LabelStyle.FILL_AND_OUTLINE,
+        pixelOffset: new CesiumLib.Cartesian2(0, -12), disableDepthTestDistance: 2_000_000,
+      };
+      circleEntities.push(
+        viewer.entities.add({
+          polygon: { hierarchy: ring.slice(0, -1), material: color.withAlpha(0.08) },
+          polyline: { positions: ring, width: 3, material: color, clampToGround: true },
+        }),
+        viewer.entities.add({ position: ring[0], label: text }),
+        viewer.entities.add({
+          position: CesiumLib.Cartesian3.fromDegrees(lon, lat),
+          point: { pixelSize: 7, color, outlineColor: CesiumLib.Color.WHITE, outlineWidth: 2, disableDepthTestDistance: 2_000_000 },
+        }),
+      );
+    }
+  }
+
+  const results = createResults({ element: resultList, viewer, Cesium: CesiumLib, fly: mapView.fly });
+  let activeShapeDataSource = null;
+  // Changes whenever the globe is asked to show something else.
+  let latestView = 0;
+  // Until when the globe flies to something new.
+  let flyingUntil = 0;
+
+  function clearActiveShape() {
+    if (activeShapeDataSource) {
+      viewer.dataSources.remove(activeShapeDataSource, true);
+      activeShapeDataSource = null;
+    }
+  }
+
+  async function loadShape(feature) {
+    if (feature.kind !== "shape" || !feature.geometry) {
+      return null;
+    }
+
+    const geojsonFeature = {
+      type: "Feature",
+      geometry: feature.geometry,
+      properties: {
+        name: feature.display_name || "shape",
+      },
+    };
+
+    const ds = await CesiumLib.GeoJsonDataSource.load(geojsonFeature, {
+      stroke: CesiumLib.Color.fromCssColorString("#4fc3ff"),
+      fill: CesiumLib.Color.fromCssColorString("#4fc3ff").withAlpha(0.24),
+      strokeWidth: 3,
+      clampToGround: true,
+    });
+
+    // Normalize styling across polygon and line features.
+    ds.entities.values.forEach((entity) => {
+      if (entity.polygon) {
+        entity.polygon.outline = true;
+        entity.polygon.outlineColor = CesiumLib.Color.fromCssColorString("#7fd6ff");
+        entity.polygon.material = CesiumLib.Color.fromCssColorString("#4fc3ff").withAlpha(0.24);
+      }
+      if (entity.polyline) {
+        entity.polyline.width = 4;
+        entity.polyline.material = CesiumLib.Color.fromCssColorString("#7fd6ff");
+      }
+    });
+
+    return ds;
+  }
+
+  debug("Scene initialized; drag to rotate and scroll to zoom to streets.");
+
+  function stopFlight() {
+    mapView.stop();
+    return ++latestView;
+  }
+
+  function zoom(direction) {
+    layout.showView("globe");
+    stopFlight();
+    const { height } = viewer.camera.positionCartographic;
+    if (direction === "in") {
+      viewer.camera.zoomIn(height / 2);
+    } else if (height < MAX_CAMERA_HEIGHT) {
+      viewer.camera.zoomOut(height);
+    }
+    mapView.update();
+  }
+
+  function sphereAround(positions) {
+    return CesiumLib.BoundingSphere.fromPoints(positions.map(([lon, lat]) => CesiumLib.Cartesian3.fromDegrees(lon, lat)));
+  }
+
+  // Highlights a place and flies there, unless the camera should stay where it is.
+  async function showPlace(result, view, fly = true) {
+    const lat = Number(result.lat);
+    const lon = Number(result.lon);
+    const shape = await loadShape(result).catch((error) => {
+      debug(`Could not load geometry: ${error.message}`, "error");
+      return null;
+    });
+    if (view !== latestView) {
+      return;
+    }
+    if (shape) {
+      shape.show = false;
+      await viewer.dataSources.add(shape);
+      if (view !== latestView) {
+        viewer.dataSources.remove(shape, true);
+        return;
+      }
+    }
+
+    clearActiveShape();
+    const placePoint = CesiumLib.Cartesian3.fromDegrees(lon, lat, 0);
+    marker.position = placePoint;
+    // Among results, a dot in the middle of an area would look like one of them.
+    marker.show = !(shape && results.any);
+
+    if (shape) {
+      activeShapeDataSource = shape;
+      shape.show = true;
+    }
+    if (!fly) {
+      return;
+    }
+    if (shape) {
+      const positions = mainPositions(result.geometry, [lon, lat]) ?? allPositions(result.geometry);
+      const moved = await mapView.fly(sphereAround(positions), { pitch: -50 });
+      if (view !== latestView) {
+        return;
+      }
+      if (!moved) {
+        clearActiveShape();
+      }
+    }
+    if (!activeShapeDataSource) {
+      mapView.fly(new CesiumLib.BoundingSphere(placePoint, 1), { pitch: -45, range: pointRange(result.feature_type) });
+    }
+    debug(
+      `Fly-to target lat=${lat.toFixed(4)} lon=${lon.toFixed(4)} mode=${activeShapeDataSource ? "shape" : "point"}`
+    );
+  }
+
+  async function goTo(location) {
+    const session = active;
+    layout.showView("globe");
+    stopFlight();
+    const isWanted = session.beginSearch();
+    session.setStatus(`Looking for ${location}…`);
+
+    try {
+      debug(`Geocoding: ${location}`);
+      const result = await call("geocode", session.id, location);
+      if (!isWanted()) {
+        return;
+      }
+      if (!result) {
+        session.addMessage(`I could not find '${location}'. Try a more specific name.`);
+      } else {
+        session.addMessage(`Showing ${result.display_name}`);
+        session.record({
+          type: "place", name: result.display_name, lat: Number(result.lat), lon: Number(result.lon),
+        }, result);
+        session.changeMap({ place: result });
+      }
+    } catch (error) {
+      if (isWanted()) {
+        session.addMessage(`Lookup failed. ${error.message}`);
+        debug(`Geocode failed: ${error.message}`, "error");
+      }
+    } finally {
+      if (isWanted()) {
+        session.setStatus("");
+      }
+    }
+  }
+
+  async function showResults({ sets, keep, place }, circles, view) {
+    const positions = [...results.show(sets, keep), ...circles.flatMap((circle) => circlePositions(circle))];
+    if (place) {
+      await showPlace(place, view);
+      return;
+    }
+    clearActiveShape();
+    marker.show = false;
+    await mapView.fly(sphereAround(positions));
+  }
+
+  function clearMap() {
+    drawCircles([]);
+    clearActiveShape();
+    marker.show = false;
+    results.clear();
+  }
+
+  function reportMapError(error) {
+    debug(`Could not change the map: ${error.message}`, "error");
+  }
+
+  // Does what a tool asks for on the globe. Other sessions show their map when they are opened.
+  function changeMap(session, event) {
+    if (session !== active) {
+      return;
+    }
+    layout.showView("globe");
+    const view = stopFlight();
+    flyingUntil = performance.now() + 3000;
+    const { circles } = session.map;
+    drawCircles(circles);
+    if (event.circle) {
+      mapView.fly(sphereAround(circles.flatMap((circle) => circlePositions(circle))));
+    } else if (event.place) {
+      showPlace(event.place, view).catch(reportMapError);
+    } else if (event.markers) {
+      showResults(event.markers, circles, view).catch(reportMapError);
+    } else {
+      clearMap();
+    }
+  }
+
+  // Shows the map of the session as it was left, or flies to what is new on it.
+  function drawMap({ map, camera }) {
+    const view = stopFlight();
+    clearMap();
+    if (camera) {
+      viewer.camera.setView(camera);
+    } else {
+      flyingUntil = performance.now() + 3000;
+    }
+    const { sets, place, circles } = map;
+    drawCircles(circles);
+    if (sets.length && !place && !camera) {
+      showResults({ sets }, circles, view).catch(reportMapError);
+      return;
+    }
+    if (circles.length && !sets.length && !place && !camera) {
+      mapView.fly(sphereAround(circles.flatMap((circle) => circlePositions(circle))));
+    }
+    if (sets.length) {
+      results.show(sets, false);
+    }
+    if (place) {
+      showPlace(place, view, !camera).catch(reportMapError);
+    }
+  }
+
+  // The sessions that are open, by ID. One of them is on screen.
+  const open = new Map();
+  let active = null;
+  let latestOpening = 0;
+
+  function addSession(options) {
+    const session = createConversation({
+      ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
+    });
+    open.set(session.id, session);
+    chats.append(session.element);
+    return session;
+  }
+
+  function updateSession(session) {
+    if (session === active) {
+      status.textContent = session.status;
+      drawActivity();
+    }
+    if (active) {
+      sessionMenu.update();
+    }
+  }
+
+  // Shows how long the current step takes. Short waits need no number.
+  function drawActivity() {
+    activity.classList.toggle("busy", Boolean(active?.status));
+    const seconds = active?.status ? Math.floor((performance.now() - active.statusSince) / 1000) : 0;
+    elapsed.textContent = seconds < 2 ? "" : seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  }
+  setInterval(drawActivity, 1000);
+
+  function showSession(session) {
+    latestOpening += 1;
+    layout.showView("globe");
+    if (session === active) {
+      chatInput.focus();
+      return;
+    }
+    if (active) {
+      const { position, direction, up } = viewer.camera;
+      // While the globe is still flying to something new, remember that instead.
+      active.camera = performance.now() < flyingUntil ? null
+        : { destination: position.clone(), orientation: { direction: direction.clone(), up: up.clone() } };
+      active.draft = chatInput.value;
+      active.hide();
+      if (!active.started) {
+        // Nothing was asked in it, so it isn't worth keeping.
+        open.delete(active.id);
+        active.element.remove();
+      }
+    }
+    active = session;
+    session.show();
+    chatInput.value = session.draft;
+    hideSuggestions();
+    updateSession(session);
+    drawMap(session);
+    chatInput.focus();
+  }
+
+  async function newSession() {
+    const opening = ++latestOpening;
+    if (active && !active.started) {
+      showSession(active);
+      return;
+    }
+    const id = await call("newSession");
+    if (opening === latestOpening) {
+      showSession(addSession({ id }));
+    }
+  }
+
+  // Continues a session from this run, or one that was saved earlier.
+  async function openSession({ id, file, title }) {
+    if (open.has(id)) {
+      showSession(open.get(id));
+      return;
+    }
+    const opening = ++latestOpening;
+    const { entries } = await call("openSession", file);
+    if (opening !== latestOpening) {
+      return;
+    }
+    const session = addSession({ id, title, started: true });
+    session.restore(entries);
+    showSession(session);
+    session.setStatus("Loading the map…");
+    const isWanted = session.beginSearch();
+    try {
+      const { map, complete } = await restoreMap(entries, (entry) =>
+        entry.assets ? call("assetMarkers", entry.assets, entry.selection) : call("sessionData", file, entry.data));
+      if (!isWanted()) {
+        return;
+      }
+      if (!complete) {
+        session.addBubble("Some results can't be shown on the map, because their dataset was deleted or never saved.", "note");
+      }
+      session.map = map;
+      session.camera = null;
+      if (session === active) {
+        drawMap(session);
+      }
+    } finally {
+      if (isWanted()) {
+        session.setStatus("");
+      }
+    }
+  }
+
+  function showError(error) {
+    active.addMessage(error.message);
+  }
+
+  const sessionMenu = createSessionMenu({
+    element: sessionBar,
+    call,
+    getActive: () => active,
+    getOpen: () => [...open.values()],
+    onOpen: (item) => openSession(item).catch(showError),
+    onNew: () => newSession().catch(showError),
+    onAll: () => actions.sessions(),
+  });
+
+  function addMessage(text, role) {
+    active.addMessage(text, role);
+  }
+
+  let activeModel = null;
+
+  // The chosen level, or else the server's default. Null if it isn't known.
+  function thinkingLevel(name) {
+    const thinking = panel.choices().find((item) => item.name === name)?.thinking;
+    return thinking?.level ?? thinking?.default ?? null;
+  }
+
+  function setActiveModel(name) {
+    activeModel = name;
+    drawModelLabel();
+  }
+
+  let preparing = null;
+
+  function drawModelLabel() {
+    const level = thinkingLevel(activeModel);
+    modelLabel.textContent = activeModel
+      ? `Using ${activeModel}${level ? ` · thinking: ${level}` : ""}${preparing === activeModel ? " · getting ready…" : ""}` : "";
+    modelLabel.hidden = !activeModel;
+  }
+
+  // Loads the model in the background, so that the first answer is faster. Questions can already be asked.
+  async function prepareModel(name) {
+    preparing = name;
+    drawModelLabel();
+    const started = performance.now();
+    try {
+      await call("prepare", active.id, name);
+      debug(`${name} was ready after ${((performance.now() - started) / 1000).toFixed(1)} s`);
+    } catch (error) {
+      debug(`Could not prepare ${name}: ${error.message}`, "error");
+    } finally {
+      if (preparing === name) {
+        preparing = null;
+        drawModelLabel();
+      }
+    }
+  }
+
+  const servicePanel = createServicePanel({ element: servicesView, call });
+  const toolPanel = createToolPanel({ element: toolsView, call });
+  const sessionPanel = createSessionPanel({
+    element: sessionsView,
+    call,
+    isOpen: (id) => open.get(id) === active ? "current" : open.has(id) ? "open" : null,
+    onOpen: (session) => openSession(session).catch(showError),
+  });
+  function openDocument(reference) {
+    layout.showView("library");
+    libraryPanel.open(reference).catch(showError);
+  }
+
+  // Opens a table, with a chart of it above, if there is one.
+  function openTable(reference, chart = null) {
+    layout.showView("assets");
+    assetPanel.open(reference, chart).catch(showError);
+  }
+
+  // Puts a saved dataset on the map of a session, which is then linked to it. The selection chooses some rows.
+  async function showRows(session, reference, selection) {
+    const markers = await call("assetMarkers", [reference], selection ?? undefined);
+    if (session !== active) {
+      return;
+    }
+    session.record({
+      type: "markers", keep: false, assets: markers.assets, ...(selection ? { selection } : {}),
+      sets: markers.sets.map(({ title: name, source, found }) => ({ title: name, source, found })),
+    });
+    session.changeMap({ markers });
+  }
+
+  async function showDataset({ id, title }, { number, rows: size, reference }) {
+    active.record({ type: "asset", action: "shown", id, version: number, title, rows: size });
+    await showRows(active, reference, null);
+  }
+
+  // A bar of a chart in the chat was clicked: the globe shows its rows, or all rows again.
+  function showChartRows(session, chart, selection, view) {
+    layout.showView("globe");
+    showRows(session, chart.asset, selection).catch((error) => {
+      view.clearSelection();
+      showError(error);
+    });
+  }
+
+  const assetPanel = createAssetPanel({
+    element: assetsView,
+    call,
+    onShow: showDataset,
+    onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
+  });
+  const libraryPanel = createLibraryPanel({
+    element: libraryView,
+    call,
+    onOpenTable: (reference) => openTable(reference),
+    onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
+  });
+  const panel = createModelPanel({
+    element: modelsView,
+    call,
+    onUse: (name) => useModel(name).catch(showError),
+    onChange: ({ active }) => setActiveModel(active),
+  });
+
+  // All sessions use the same model. Answers in other sessions finish with the model they started with.
+  async function useModel(name) {
+    active.stop();
+    await call("useModel", name);
+    setActiveModel(name);
+    panel.setActive(name);
+    if (!name) {
+      addMessage("No chat model. Plain text searches for places.");
+      return;
+    }
+    const { known, modes } = panel.choices().find((item) => item.name === name) ?? {};
+    addMessage(`Now chatting with ${name}.${known && !modes.includes("Tools")
+      ? " It doesn't support tools, so it can't search or use the globe." : ""}`);
+    prepareModel(name);
+  }
+
+  async function changeModels(wanted) {
+    const text = wanted.toLowerCase();
+    try {
+      if (!text) {
+        layout.showView("models");
+        await panel.load();
+        return;
+      }
+      if (text === "off") {
+        await useModel(null);
+        return;
+      }
+
+      // A number refers to the list on screen, so use that list as it is.
+      const numbered = /^\d+$/.test(text) && panel.choices()[Number(text) - 1];
+      if (!numbered) {
+        await panel.load();
+      }
+      const choices = panel.choices();
+      const exact = choices.filter(({ name, id }) => [name, id].some((item) => item.toLowerCase() === text));
+      const partial = choices.filter(({ name }) => name.toLowerCase().includes(text));
+      const found = numbered ? [numbered] : exact.length ? exact : partial;
+      if (found.length !== 1) {
+        layout.showView("models");
+        addMessage(`${found.length ? "Several models match" : "No model matches"} '${wanted}'. Choose one from the list.`);
+      } else if (!found[0].ready) {
+        addMessage(`${found[0].name} is not available. ${found[0].chat ? found[0].server.status : "It can't chat."}`);
+      } else {
+        await useModel(found[0].name);
+      }
+    } catch (error) {
+      addMessage(error.message);
+    }
+  }
+
+  async function restoreModel() {
+    try {
+      const { active, servers } = await panel.load();
+      const server = servers.find(({ models }) => models.some(({ name }) => name === active));
+      if (active && !server?.ready) {
+        addMessage(`${active} is not available right now. ${server?.status ?? "Its server may not be running."}`);
+      } else if (active) {
+        prepareModel(active);
+      }
+    } catch (error) {
+      addMessage(`Could not load the models. ${error.message}`);
+    }
+  }
+
+  function ask(text) {
+    return active.ask(text, activeModel, preparing === activeModel);
+  }
+
+  const actions = {
+    go: goTo,
+    zoom,
+    home() {
+      layout.showView("globe");
+      stopFlight();
+      viewer.camera.flyTo({ destination: homePosition, duration: 2.0 });
+    },
+    clear() {
+      active.changeMap({ clear: true });
+      active.record({ type: "clear" });
+    },
+    results() {
+      layout.showView("globe");
+      if (!results.toggle()) {
+        addMessage("There are no results yet. With a chat model, try “show the airports in Switzerland”.");
+      }
+    },
+    globe() {
+      layout.showView("globe");
+    },
+    model: changeModels,
+    async services() {
+      layout.showView("services");
+      await servicePanel.load();
+    },
+    async tools() {
+      layout.showView("tools");
+      await toolPanel.load();
+    },
+    async assets() {
+      layout.showView("assets");
+      await assetPanel.load();
+    },
+    async library() {
+      layout.showView("library");
+      await libraryPanel.load();
+    },
+    // A command with subcommands has one action for each.
+    sessions: {
+      async list() {
+        layout.showView("sessions");
+        await sessionPanel.load();
+      },
+      new: () => newSession(),
+      async switch(wanted) {
+        if (!wanted) {
+          await sessionMenu.open();
+          return;
+        }
+        const found = await sessionMenu.find(wanted);
+        if (found) {
+          await openSession(found);
+        } else {
+          active.addMessage(`No other session matches '${wanted}'. Type /sessions to see them all.`);
+        }
+      },
+    },
+    diagnostics() {
+      layout.showView("diagnostics");
+    },
+    help(topic) {
+      addMessage(helpText(topic));
+    },
+    async bye() {
+      active.stop();
+      addMessage("Goodbye!");
+      const { error } = await window.earthExplorer.quit();
+      if (error) {
+        addMessage(error);
+      }
+    },
+  };
+
+  let selected = 0;
+  let navigated = false;
+
+  function renderSuggestions() {
+    const matches = suggestCommands(chatInput.value);
+    selected = Math.max(0, Math.min(selected, matches.length - 1));
+    suggestions.replaceChildren(...matches.map((command, index) => {
+      const option = document.createElement("div");
+      option.id = `suggestion-${index}`;
+      option.className = "suggestion";
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", String(index === selected));
+      const usage = document.createElement("code");
+      usage.textContent = command.usage;
+      option.append(usage, command.description);
+      // Keep the focus in the input while clicking.
+      option.addEventListener("mousedown", (event) => event.preventDefault());
+      option.addEventListener("click", () => complete(command));
+      return option;
+    }));
+    suggestions.hidden = matches.length === 0;
+    chatInput.setAttribute("aria-expanded", String(matches.length > 0));
+    if (matches.length) {
+      chatInput.setAttribute("aria-activedescendant", `suggestion-${selected}`);
+    } else {
+      chatInput.removeAttribute("aria-activedescendant");
+    }
+    return matches;
+  }
+
+  function hideSuggestions() {
+    suggestions.hidden = true;
+    chatInput.setAttribute("aria-expanded", "false");
+    chatInput.removeAttribute("aria-activedescendant");
+  }
+
+  // Fills in a suggestion. After a command with subcommands, they appear at once.
+  function complete(command) {
+    chatInput.value = command.text;
+    selected = 0;
+    navigated = false;
+    renderSuggestions();
+    chatInput.focus();
+  }
+
+  chatInput.addEventListener("input", () => {
+    selected = 0;
+    navigated = false;
+    renderSuggestions();
+  });
+  chatInput.addEventListener("blur", hideSuggestions);
+  chatInput.addEventListener("keydown", (event) => {
+    if (suggestions.hidden || event.isComposing) {
+      return;
+    }
+    const matches = suggestCommands(chatInput.value);
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      navigated = true;
+      selected = (selected + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
+      renderSuggestions();
+    } else if (event.key === "Tab" && !event.shiftKey) {
+      event.preventDefault();
+      complete(matches[selected]);
+    } else if (event.key === "Enter" && (navigated || !parseInput(chatInput.value)?.name)) {
+      // Enter completes a chosen or partly typed command, and runs a complete one.
+      event.preventDefault();
+      complete(matches[selected]);
+    } else if (event.key === "Escape") {
+      hideSuggestions();
+    }
+  });
+
+  chatForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const raw = chatInput.value;
+    const command = parseInput(raw);
+    if (!command || chatInput.disabled) {
+      return;
+    }
+
+    if (!active.started && command.name === "go") {
+      // The first question or place gives the session its name, and its file.
+      active.started = true;
+      active.title = (command.plain ?? command.argument).replace(/\s+/g, " ").slice(0, 140);
+    }
+    // Switching is not part of the conversation.
+    if (!(command.name === "sessions" && ["new", "switch"].includes(command.subcommand))) {
+      addMessage(raw, "user");
+    }
+    chatInput.value = "";
+    hideSuggestions();
+    if (["go", "zoom", "home", "clear"].includes(command.name)) {
+      active.stop();
+    }
+    if (command.error) {
+      addMessage(command.error);
+      return;
+    }
+    if (command.plain && activeModel) {
+      await ask(command.plain);
+    } else {
+      const action = command.subcommand ? actions[command.name][command.subcommand] : actions[command.name];
+      await Promise.resolve(action(command.argument)).catch(showError);
+    }
+  });
+
+  let frames = 0;
+  viewer.scene.preRender.addEventListener(() => {
+    frames += 1;
+    if (frames === 120) {
+      debug("Render heartbeat OK (120 frames)");
+    }
+  });
+
+  if (!window.earthExplorer) {
+    status.textContent = "Launch Earth Explorer with npm start to use place search.";
+    return;
+  }
+  await newSession();
+  // Commands work without the backend; place searches wait until it is ready.
+  chatInput.disabled = false;
+  status.textContent = STARTING_MESSAGE;
+  document.addEventListener("keydown", (event) => {
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (key === "n" || key === "k")) {
+      event.preventDefault();
+      (key === "n" ? newSession() : sessionMenu.open()).catch(showError);
+    }
+  });
+  try {
+    const { error } = await window.earthExplorer.backendStatus();
+    if (error) {
+      status.textContent = error;
+    } else if (status.textContent === STARTING_MESSAGE) {
+      status.textContent = "";
+    }
+    if (!error) {
+      await restoreModel();
+    }
+  } catch (error) {
+    status.textContent = `Could not connect to the geocoding service. ${error.message}`;
+  }
+}
+
+boot().catch((error) => {
+  debug(`Boot failed: ${error.message}`, "error");
+  showFatal(`Startup failed: ${error.message}`);
+});

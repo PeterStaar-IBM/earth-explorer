@@ -1,0 +1,50 @@
+# Setup
+
+## What you need
+
+- [Node.js](https://nodejs.org/) 26.14 or a later 26.x release
+- [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.13 or later. uv installs the right Python for you
+- An internet connection for the map and the searches
+
+## Install and start
+
+```bash
+git clone https://github.com/PeterStaar-IBM/earth-explorer.git
+cd earth-explorer
+npm run setup
+npm start
+```
+
+`npm run setup` (`src/scripts/setup.sh`) installs everything from the lockfiles:
+
+1. the npm packages (`npm ci`), and checks Electron and Cesium;
+2. the Python backend (`uv sync --project src/backend --locked`);
+3. the DocLang viewer, at a fixed commit, into `vendor/doclang-viewer/`.
+
+Run it again after a `git pull` that changed `package-lock.json`, `src/backend/uv.lock` or the viewer commit.
+
+**`launch.sh`** starts the app like `npm start`, but first uses the Node.js and uv in `.tools/` if they are there. Use it if the Node.js or uv of your system is too old.
+
+## Optional parts
+
+| Part | How |
+| --- | --- |
+| Chat models | Start Ollama or LM Studio, or add any OpenAI-compatible server with `/model`. See [guide.md](guide.md#chat-models) |
+| Web search on the whole web | A Brave Search key or a SearXNG server. See [services.md](services.md#web-search) |
+| The PDF tools | `uv run --project src/backend --locked --group documents …`: the first run installs the `documents` group (Docling, GLiNER2, PyTorch). See [guide.md](guide.md#find-places-in-pdfs) |
+
+## Where your data is
+
+All data is in `.local/` in this folder: settings, the catalogue, tables, documents, sessions and the trash. See [data.md](data.md).
+
+To keep it elsewhere, set `EARTH_EXPLORER_HOME` to the absolute path of a new or empty folder before you start the app. The app refuses a folder with other files in it:
+
+```bash
+EARTH_EXPLORER_HOME="$HOME/Earth Explorer" npm start
+```
+
+Only one Earth Explorer at a time can use the same data home. If another one uses it, `launch.sh` asks if it should close that one. The examples of the settings files are [`models.example.yaml`](config/models.example.yaml) and [`services.example.yaml`](config/services.example.yaml).
+
+## Data from an older version
+
+If you used Earth Explorer before 25 December 2026, close it and run `src/scripts/move-legacy-data.sh`. See [data.md](data.md#data-from-before-25-december-2026).

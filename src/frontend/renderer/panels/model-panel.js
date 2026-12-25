@@ -1,0 +1,229 @@
+// The Models view: choose a model and its thinking level, and manage the servers.
+function createModelPanel({ element, call, onUse, onChange }) {
+  const list = element.querySelector("#model-list");
+  const message = element.querySelector("#model-message");
+  const file = element.querySelector("#model-file");
+  const form = element.querySelector("#server-form");
+  const formTitle = element.querySelector("#server-form-title");
+  const formError = element.querySelector("#server-form-error");
+  const removeKey = element.querySelector("#remove-key");
+  const { name, url, model, api_key: apiKey, remove_key: removeKeyBox } = form.elements;
+
+  const LEVEL_NAMES = { xhigh: "very high", max: "maximum" };
+
+  let data = { servers: [], active: null };
+  let editing = null;
+  let latestLoad = 0;
+
+  function create(tag, className, text) {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = text ?? "";
+    return node;
+  }
+
+  function action(text, label, onClick) {
+    const button = create("button", "text-button", text);
+    button.type = "button";
+    button.setAttribute("aria-label", label);
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  // The order on screen, which gives the numbers for /model <number>.
+  function choices() {
+    return data.servers.flatMap((server) => server.models.map((item) => ({ ...item, server })));
+  }
+
+  function levelName(level) {
+    return LEVEL_NAMES[level] ?? level;
+  }
+
+  function thinkingSelect(item) {
+    const { options, default: standard, level } = item.thinking;
+    const label = create("label", "thinking", "Thinking");
+    const select = create("select", "");
+    select.setAttribute("aria-label", `Thinking level for ${item.name}`);
+    // Keep showing a level from the file that the model doesn't list.
+    const levels = level && !options.includes(level) ? [...options, level] : options;
+    select.append(
+      new Option(standard ? `default (${levelName(standard)})` : "default", ""),
+      ...levels.map((value) => new Option(levelName(value), value))
+    );
+    select.value = level ?? "";
+    select.addEventListener("change", async () => {
+      select.disabled = true;
+      try {
+        await call("setThinking", item.name, select.value || null);
+        const target = data.servers.flatMap(({ models }) => models).find(({ name: other }) => other === item.name);
+        if (target?.thinking) {
+          target.thinking.level = select.value || null;
+        }
+        message.textContent = "";
+        onChange(data);
+      } catch (error) {
+        select.value = level ?? "";
+        message.textContent = error.message;
+      } finally {
+        select.disabled = false;
+      }
+    });
+    label.append(select);
+    return label;
+  }
+
+  function row(number, item) {
+    const active = item.name === data.active;
+    const node = create("li", `model-row${active ? " active" : ""}`);
+    const choose = create("button", "model-choice");
+    choose.type = "button";
+    choose.disabled = !item.ready;
+    choose.setAttribute("aria-pressed", String(active));
+    choose.append(
+      create("span", "model-number", number),
+      create("span", "model-name", item.id),
+      create("span", "model-use", active ? "In use" : "")
+    );
+    choose.addEventListener("click", () => onUse(item.name));
+
+    const about = create("div", "model-about");
+    if (!item.chat) {
+      about.append(create("span", "model-detail", "Can't chat"));
+    } else if (!item.known) {
+      about.append(create("span", "model-detail", "Modes not reported by the server"));
+    }
+    // Thinking has its own control, so it isn't repeated as a mode.
+    about.append(...item.modes.filter((mode) => mode !== "Thinking").map((mode) => create("span", "badge", mode)));
+    if (item.thinking) {
+      about.append(thinkingSelect(item));
+    }
+    node.append(choose, about);
+    return node;
+  }
+
+  function card(server, rows) {
+    const section = create("section", "server");
+    const header = create("header", "server-title");
+    header.append(
+      create("h3", "", server.name),
+      create("span", `model-status${server.ready ? " ready" : ""}`, server.status)
+    );
+    const actions = create("span", "server-actions");
+    if (server.detected) {
+      header.append(create("span", "model-detail", "Detected on this computer"));
+      actions.append(action("Customize", `Customize ${server.name}`, () => openForm(server)));
+    } else {
+      actions.append(
+        action("Edit", `Edit ${server.name}`, () => openForm(server)),
+        action("Remove", `Remove ${server.name}`, () => remove(server))
+      );
+    }
+    header.append(actions);
+    const models = create("ol", "models");
+    models.append(...rows);
+    section.append(header, create("p", "model-detail", `${server.url} · API key: ${server.key}`), models);
+    return section;
+  }
+
+  function render() {
+    let number = 0;
+    list.replaceChildren(...data.servers.map((server) =>
+      card(server, server.models.map((item) => row((number += 1), item)))));
+    message.textContent = data.servers.length
+      ? (data.active ? "" : "No model in use. Plain text searches for places.")
+      : "No models found. Start Ollama or LM Studio, or add a server.";
+    file.textContent = data.file ? `Saved in ${data.file}` : "";
+  }
+
+  // Runs a call that returns the list of servers, and displays the result.
+  async function update(method, ...args) {
+    const current = ++latestLoad;
+    const result = await call(method, ...args);
+    if (current === latestLoad) {
+      data = result;
+      render();
+      onChange(result);
+    }
+    return result;
+  }
+
+  function closeForm() {
+    form.hidden = true;
+    editing = null;
+    form.reset();
+  }
+
+  // Editing starts from a saved server. A detected server is saved as a new one.
+  function openForm(server) {
+    form.reset();
+    formError.textContent = "";
+    editing = server && !server.detected ? server : null;
+    formTitle.textContent = editing ? `Edit ${server.name}` : "Add a server";
+    name.value = server?.name ?? "";
+    url.value = server?.url ?? "";
+    model.value = server?.model ?? "";
+    const hasSavedKey = Boolean(editing) && editing.key !== "none" && !editing.key_variable;
+    apiKey.value = editing?.key_variable ? `\${${editing.key_variable}}` : "";
+    apiKey.placeholder = hasSavedKey ? `Saved (${editing.key}). Leave empty to keep it.` : "Optional";
+    removeKey.hidden = !hasSavedKey;
+    form.hidden = false;
+    form.scrollIntoView({ block: "nearest" });
+    name.focus();
+  }
+
+  async function remove(server) {
+    if (!window.confirm(`Remove ${server.name} from your models?`)) {
+      return;
+    }
+    try {
+      await update("removeServer", server.name);
+      closeForm();
+    } catch (error) {
+      message.textContent = error.message;
+    }
+  }
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const server = { name: name.value, url: url.value, model: model.value };
+    const key = apiKey.value.trim();
+    const hadVariable = Boolean(editing?.key_variable);
+    // Without api_key, the backend keeps the saved key, which this page never receives.
+    if (key || hadVariable || removeKeyBox.checked) {
+      server.api_key = key;
+    }
+    const submit = form.querySelector("[type=submit]");
+    submit.disabled = true;
+    formError.textContent = "";
+    try {
+      await update("saveServer", editing?.name ?? null, server);
+      closeForm();
+    } catch (error) {
+      formError.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+
+  element.querySelector("#add-server").addEventListener("click", () => openForm(null));
+
+  return {
+    choices,
+    async load() {
+      message.textContent = "Looking for models…";
+      try {
+        return await update("models");
+      } catch (error) {
+        data = { servers: [], active: null };
+        list.replaceChildren();
+        file.textContent = "";
+        message.textContent = error.message;
+        throw error;
+      }
+    },
+    setActive(value) {
+      data.active = value;
+      render();
+    },
+  };
+}

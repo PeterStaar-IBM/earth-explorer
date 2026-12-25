@@ -362,3 +362,22 @@ poetry.toml
 pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/emacs,python,node
+
+# Local model settings, which may contain API keys
+# Settings can hold API keys: never commit them, in any folder. The examples are in docs/config/.
+models.yaml
+services.yaml
+
+# Saved conversations
+/sessions/
+
+# Saved datasets
+/assets/
+
+# The DocLang viewer, fetched by scripts/fetch-doclang-viewer.sh
+/vendor/doclang-viewer*
+
+# All app data: settings with API keys, databases, assets, sessions (see docs/data.md)
+/.local/
+/.local-*/
+/_legacy/

@@ -1,0 +1,241 @@
+const { spawn } = require("node:child_process");
+const path = require("node:path");
+const { randomBytes } = require("node:crypto");
+const { createInterface } = require("node:readline");
+const { setTimeout: delay } = require("node:timers/promises");
+
+const STARTUP_TIMEOUT_MS = 15_000;
+const QUERY_TIMEOUT_MS = 25_000;
+
+// The folder with all the app's data: .local/ in the repository, or the absolute path in EARTH_EXPLORER_HOME.
+// It is decided once, here, and given to the backend. docs/data.md describes what is in it.
+function dataHome(root) {
+  const wanted = (process.env.EARTH_EXPLORER_HOME ?? "").trim();
+  if (!wanted) {
+    return path.join(root, ".local");
+  }
+  if (!path.isAbsolute(wanted)) {
+    throw new Error(`EARTH_EXPLORER_HOME must be an absolute path, not ${wanted}.`);
+  }
+  return path.normalize(wanted);
+}
+
+// root is the repository. The backend runs in src/backend, where Python finds the package earth_explorer.
+function startBackend(root, home = dataHome(root)) {
+  const token = randomBytes(32).toString("hex");
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const env = { ...process.env, EARTH_EXPLORER_BACKEND_TOKEN: token, EARTH_EXPLORER_HOME: home };
+  // The backend says why it stops, for example when another Earth Explorer uses the same data.
+  let stoppedBecause = null;
+  const project = path.join(root, "src", "backend");
+  const args = ["run", "--project", project, "--no-sync", "python", "-B", "-m", "earth_explorer.main"];
+  const uv = process.platform === "win32" ? "uv.exe" : "uv";
+  const child = spawn(uv, args, { cwd: project, env, stdio: ["ignore", "pipe", "pipe"] });
+  const headers = { Authorization: `Bearer ${token}` };
+
+  child.once("error", (error) => {
+    console.error("[backend]", error.message);
+    lifetime.abort(new Error(error.code === "ENOENT"
+      ? "uv is missing from PATH. Install uv, then restart Earth Explorer."
+      : "The geocoding service could not start."));
+  });
+  // "close" comes after the last line of output, so the reason is known by then.
+  // Whether the backend answered once: then it stopped later, for example after a crash, and setup is not the cause.
+  let started = false;
+  child.once("close", (code, exitSignal) => {
+    console.log(`[backend] exited (${code ?? exitSignal})`);
+    lifetime.abort(new Error(stoppedBecause ?? (started
+      ? "The Earth Explorer backend stopped. Quit Earth Explorer and start it again."
+      : "The geocoding service stopped. Run npm run setup and restart Earth Explorer.")));
+  });
+  child.stderr.on("data", (chunk) => process.stderr.write(`[backend] ${chunk}`));
+
+  const port = new Promise((resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    const lines = createInterface({ input: child.stdout });
+    lines.on("line", (line) => {
+      console.log(`[backend] ${line}`);
+      stoppedBecause = /^Earth Explorer backend stopped: (.+)$/.exec(line)?.[1] ?? stoppedBecause;
+      const match = /^Earth Explorer backend port: (\d{1,5})$/.exec(line);
+      const number = Number(match?.[1]);
+      if (number > 0 && number <= 65_535) {
+        resolve(number);
+      }
+    });
+  });
+
+  // Resolves when the backend has ended, and its lock on the data is free.
+  const closed = new Promise((resolve) => child.once("close", resolve));
+
+  function stop(reason = new Error("The geocoding service stopped.")) {
+    lifetime.abort(reason);
+    child.kill("SIGTERM");
+  }
+
+  const timeout = setTimeout(() => {
+    stop(new Error("The geocoding service timed out during startup. Check setup and restart."));
+  }, STARTUP_TIMEOUT_MS);
+
+  const ready = (async () => {
+    try {
+      const host = `http://127.0.0.1:${await port}`;
+      while (!signal.aborted) {
+        try {
+          const response = await fetch(`${host}/health`, {
+            headers,
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(1_000)]),
+          });
+          if (response.ok && (await response.json()).status === "ok") {
+            started = true;
+            return host;
+          }
+        } catch {
+          // The socket can be open before the application starts accepting requests.
+        }
+        await delay(150, undefined, { signal });
+      }
+    } catch (error) {
+      console.error("[backend]", signal.reason?.message ?? error.message);
+    } finally {
+      clearTimeout(timeout);
+    }
+    return null;
+  })();
+
+  async function getHost() {
+    const host = await ready;
+    signal.throwIfAborted();
+    if (!host) throw new Error("The geocoding service is unavailable.");
+    return host;
+  }
+
+  // Sends a POST when there is a body, and a GET otherwise.
+  async function send(path, body, stopSignal) {
+    const host = await getHost();
+    try {
+      return await fetch(`${host}${path}`, {
+        method: body ? "POST" : "GET",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: body && JSON.stringify(body),
+        redirect: "error",
+        signal: AbortSignal.any([signal, stopSignal]),
+      });
+    } catch (error) {
+      // A backend that ended answers "fetch failed" before its end is known: wait for it, and say why it ended.
+      if (error instanceof TypeError) {
+        await Promise.race([closed, delay(1_000)]);
+      }
+      if (signal.aborted) {
+        throw signal.reason;
+      }
+      throw error;
+    }
+  }
+
+  // The trace has the requests to services, for the session log.
+  async function request(path, body, onTrace) {
+    const response = await send(path, body, AbortSignal.timeout(QUERY_TIMEOUT_MS));
+    const payload = await response.json();
+    if (onTrace) {
+      payload.trace?.forEach(onTrace);
+    }
+    if (!response.ok) {
+      throw new Error(typeof payload.detail === "string" ? payload.detail : "The request failed.");
+    }
+    return payload.result;
+  }
+
+  // Passes each event on as it arrives, and returns the last one.
+  // The backend limits how long a model can stay silent, so there is no limit here.
+  async function stream(path, body, stopSignal, onEvent, onTrace) {
+    const response = await send(path, body, stopSignal);
+    if (!response.ok) {
+      throw new Error("The request failed.");
+    }
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for await (const chunk of response.body) {
+      buffer += decoder.decode(chunk, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const event of lines.map((line) => JSON.parse(line))) {
+        if (event.error) {
+          throw new Error(event.error);
+        }
+        if (event.messages || event.ready) {
+          return event;
+        }
+        if (event.trace) {
+          onTrace?.(event.trace);
+        } else {
+          onEvent?.(event);
+        }
+      }
+    }
+    throw new Error("The reply ended early.");
+  }
+
+  // The result has the new messages.
+  function chat(model, messages, onEvent, onTrace, stopSignal = signal) {
+    return stream("/api/chat", { model, messages }, stopSignal, onEvent, onTrace);
+  }
+
+  let currentPreparation = null;
+
+  // Loads a model, so that its first answer is faster. Choosing another model stops this.
+  function prepare(name, onTrace) {
+    currentPreparation?.abort(new Error("Another model was chosen."));
+    currentPreparation = new AbortController();
+    return stream("/api/models/prepare", { name }, currentPreparation.signal, null, onTrace);
+  }
+
+  return {
+    stop,
+    closed,
+    chat,
+    prepare,
+    async status() {
+      await getHost();
+    },
+    geocode: (query, onTrace) => request("/api/query", { action: "geocode", q: query }, onTrace),
+    models: () => request("/api/models"),
+    saveServer: (original, server) => request("/api/models/save", { original, server }),
+    removeServer: (name) => request("/api/models/remove", { name }),
+    setThinking: (name, level) => request("/api/models/thinking", { name, level }),
+    services: () => request("/api/services"),
+    saveService: (id, { enabled, url, key }) => request("/api/services/save", { id, enabled, url, key }),
+    tools: () => request("/api/tools"),
+    saveTool: (name, enabled) => request("/api/tools/save", { name, enabled }),
+    assets: (cursor) => request(`/api/assets${pageQuery(cursor)}`),
+    byReference: (reference, kind) => request(`/api/assets/by-reference/${encodeURIComponent(reference)}?kind=${kind}`),
+    assetMarkers: (assets, selection) => request("/api/assets/markers", { assets, selection }),
+    assetRows: (page) => request("/api/assets/rows", page),
+    createAsset: (title, columns) => request("/api/assets/create", { title, columns }),
+    editAsset: (asset, columns, rows) => request("/api/assets/edit", { asset, columns, rows }),
+    copyAsset: (asset) => request("/api/assets/copy", { asset }),
+    deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
+    library: (cursor) => request(`/api/library${pageQuery(cursor)}`),
+    addDocument: (url) => request("/api/library/add", { url }),
+    viewDocument: (reference) => request("/api/library/view", { reference }),
+    documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
+    deleteDocument: (id, version) => request("/api/library/delete", { id, version }),
+    useModel: (name) => request("/api/models/use", { name }),
+    // The session logs. The entries of one session must be sent one after the other: see session-log.js.
+    appendSession: (body) => request("/api/sessions/append", body),
+    holdSession: (id, file, entry) => request("/api/sessions/hold", { id, file, entry }),
+    closeSession: (id) => request("/api/sessions/close", { id }),
+    sessions: (cursor) => request(`/api/sessions${pageQuery(cursor)}`),
+    readSession: (file) => request("/api/sessions/read", { file }),
+    sessionData: (file, name) => request("/api/sessions/data", { file, name }),
+    showSessionData: (file, name) => request("/api/sessions/show", { file, name }),
+  };
+}
+
+// The page of a list after the cursor, or its first page.
+function pageQuery(cursor) {
+  return typeof cursor === "string" && cursor ? `?${new URLSearchParams({ cursor })}` : "";
+}
+
+module.exports = { dataHome, startBackend };

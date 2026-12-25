@@ -1,0 +1,1691 @@
+"""The tools that a chat model can use, with the choices saved in services.yaml."""
+
+import asyncio
+import hashlib
+import html
+import json
+import re
+import secrets
+import shutil
+import tempfile
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import timedelta
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from earth_explorer import services
+from earth_explorer.assets import AssetStore, age_of, age_text, reference, search_key
+from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
+from earth_explorer.charts import KINDS as CHART_KINDS
+from earth_explorer.documents import (
+    MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, DocumentError, Library, convert_page, fetch_page, passages,
+)
+from earth_explorer.editing import KINDS, checked_columns, checked_rows, edited
+from earth_explorer.geocoding import Geocoder, result_for
+from earth_explorer.settings import AppError
+from earth_explorer.tables import TableError, distance_km, run_query, with_tag_columns, write_table
+from earth_explorer.trace import fetch, report
+
+MAX_FEATURES = 100_000
+MAX_WIKIDATA_ITEMS = 2_000
+MAX_AREAS = 40
+# Datasets stay in memory until together they have more items than this.
+MAX_SAVED_ITEMS = 300_000
+MAX_SAVED = 50
+MAX_EXAMPLES = 25
+# How long the results of a search are used again instead of searching.
+FRESH_FOR = timedelta(days=1)
+LICENSES = {
+    "OpenStreetMap": "© OpenStreetMap contributors, ODbL 1.0 (openstreetmap.org/copyright)",
+    "Wikidata": "Wikidata, CC0 1.0",
+}
+MAX_TEXT_LENGTH = 200
+MAX_RADIUS_KM = 500
+# Half of the way around the Earth.
+MAX_CIRCLE_KM = 20_000
+MAX_NEW_COLUMNS = 50
+MAX_NEW_ROWS = 1_000
+MAX_SQL_LENGTH = 10_000
+# How many rows of a result the model can read.
+MAX_PREVIEW_ROWS = 50
+MAX_LISTED_ASSETS = 40
+MAX_LISTED_COLUMNS = 40
+SEARCH_TIMEOUT_SECONDS = 200.0
+OVERPASS_TIMEOUT_SECONDS = 180
+# Public servers are often busy for a moment. Wait longer after each attempt.
+RETRY_DELAYS = (5, 15, 30)
+MAX_RETRY_DELAY = 60
+
+Notify = Callable[[dict[str, Any]], None]
+Outcome = tuple[dict[str, Any], str]
+
+
+class ToolError(AppError):
+    """A problem that the model should know about, so that it can try something else."""
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    title: str
+    summary: str
+    description: str
+    properties: dict[str, Any]
+    required: tuple[str, ...]
+    # The tool needs one service from each group.
+    needs: tuple[tuple[str, ...], ...]
+    run: Callable[["Toolbox", dict[str, Any], Notify], Awaitable[Outcome]]
+    # Services that improve the results, but that the tool can do without.
+    also: tuple[str, ...] = ()
+
+    @property
+    def definition(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": {
+                    "type": "object", "properties": self.properties, "required": list(self.required),
+                },
+            },
+        }
+
+
+def text_argument(arguments: dict[str, Any], name: str) -> str:
+    value = arguments.get(name)
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= MAX_TEXT_LENGTH:
+        raise ToolError(f"{name} must be text of at most {MAX_TEXT_LENGTH} characters.")
+    return value.strip()
+
+
+def quoted(text: str) -> str:
+    """Text for an Overpass or SPARQL query, which use the same quotes."""
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{re.sub(r"[\x00-\x1f]", " ", escaped)}"'
+
+
+class Toolbox:
+    """Runs the tools, and remembers what they found so that the model can refer to it by ID."""
+
+    def __init__(self, client: httpx.AsyncClient, geocoder: Geocoder, assets: AssetStore) -> None:
+        self.client = client
+        self.assets = assets
+        self.geocoder = geocoder
+        self.places: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        # The datasets that were used last, by reference.
+        self.datasets: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self.counter = 0
+        self.library = Library()
+        # Sessions can continue after a restart, so an ID must never mean something else later.
+        self.run_id = secrets.token_hex(2)
+
+    # Which tools there are
+
+    @staticmethod
+    def missing_services(tool: Tool) -> list[str]:
+        return [
+            " or ".join(services.SERVICES[service].name for service in group)
+            for group in tool.needs
+            if not any(services.is_enabled(service) for service in group)
+        ]
+
+    def available(self) -> dict[str, Tool]:
+        saved = services.read_section("tools")
+        return {
+            name: tool for name, tool in TOOLS.items()
+            if saved.get(name, {}).get("enabled", True) and not self.missing_services(tool)
+        }
+
+    def definitions(self) -> list[dict[str, Any]]:
+        return [tool.definition for tool in self.available().values()]
+
+    def overview(self) -> dict[str, Any]:
+        saved = services.read_section("tools")
+        return {
+            "file": str(services.services_file()),
+            "tools": [{
+                "name": tool.name, "title": tool.title, "summary": tool.summary,
+                "inputs": list(tool.properties),
+                "services": [services.SERVICES[service].name for group in (*tool.needs, tool.also) for service in group],
+                "enabled": saved.get(tool.name, {}).get("enabled", True),
+                "missing": self.missing_services(tool),
+            } for tool in TOOLS.values()],
+        }
+
+    @staticmethod
+    def set_enabled(name: Any, enabled: Any) -> None:
+        if not isinstance(name, str) or name not in TOOLS or not isinstance(enabled, bool):
+            raise AppError("This tool setting is not valid.")
+        services.save_setting("tools", name, "enabled", None if enabled else False)
+
+    # Running them
+
+    @staticmethod
+    def parse(arguments: str) -> dict[str, Any]:
+        try:
+            parsed = json.loads(arguments)
+        except (ValueError, RecursionError):
+            parsed = None
+        if not isinstance(parsed, dict):
+            raise ToolError("The arguments must be a JSON object.")
+        return parsed
+
+    def describe(self, name: str, arguments: str) -> tuple[str, str]:
+        """A title and the most important input, to show in the chat."""
+        tool = TOOLS.get(name)
+        try:
+            values = self.parse(arguments)
+        except ToolError:
+            values = {}
+        areas = requested_areas(values)
+        area = ", ".join(self.places.get(name, {}).get("display_name", name).partition(",")[0] for name in areas[:3])
+        area += f" and {len(areas) - 3} more" if len(areas) > 3 else ""
+        near = str(values.get("near") or values.get("center") or values.get("from") or "")
+        near = self.places.get(near, {}).get("display_name", near).partition(",")[0]
+        if name == "find_features" and isinstance(values.get("tags"), dict):
+            where = f"within {values.get('radius_km')} km of {near}" if near else f"in {area}"
+            details = ", ".join(f"{key}={value}" for key, value in values["tags"].items()) + f" {where}"
+        elif name == "draw_circle":
+            details = f"{values.get('radius_km')} km around {near}"
+        elif name == "measure_distance":
+            places = [self.places.get(item, {}).get("display_name", item) for item in text_list(values.get("to"))]
+            details = f"{near} to {', '.join(place.partition(',')[0] for place in places)}"
+        elif name == "query_wikidata":
+            details = str(values.get("find") or values.get("title") or values.get("sparql") or "")
+        elif name == "search_web":
+            details = str(values.get("query") or "")
+        elif name == "read_webpage":
+            details = str(values.get("url") or "")
+        elif name == "read_document":
+            what = f"table {values['table']}" if values.get("table") is not None else (f"“{values['find']}”" if values.get("find") else f"part {values.get('part') or 1}")
+            details = f"{what} of {self.document_title(str(values.get('document') or ''))}"
+        elif name == "edit_table":
+            details = self.dataset_title(str(values.get("asset") or ""))
+        elif name == "create_table":
+            details = str(values.get("title") or "")
+        elif name == "make_chart":
+            details = str(values.get("title") or f"{values.get('type')} of {values.get('x')}")
+        elif name == "query_tables":
+            details = str(values.get("save_as") or values.get("sql") or "")
+        elif name == "search_wikidata":
+            details = f"{values.get('kind')} in {area}"
+        elif name == "show_markers":
+            details = ", ".join(self.dataset_title(item) for item in requested_datasets(values))
+        else:
+            value = str(values.get("place") or values.get("query") or "")
+            details = self.places.get(value, {}).get("display_name", value)
+        return tool.title if tool else name, details[:300]
+
+    async def run(self, name: str, arguments: str, notify: Notify) -> tuple[str, str, bool]:
+        """Returns the answer for the model, a summary for the user, and whether it worked."""
+        try:
+            tool = self.available().get(name)
+            if not tool:
+                raise ToolError(f"The tool {name} is not available.")
+            content, summary = await tool.run(self, self.parse(arguments), notify)
+        except AppError as error:
+            return json.dumps({"error": str(error)}), str(error), False
+        return json.dumps(content, ensure_ascii=False), summary, True
+
+    def remember_place(self, place: dict[str, Any]) -> str:
+        for identifier, known in self.places.items():
+            if known == place:
+                self.places.move_to_end(identifier)
+                return identifier
+        self.counter += 1
+        identifier = f"place_{self.run_id}_{self.counter}"
+        self.places[identifier] = place
+        if len(self.places) > MAX_SAVED:
+            self.places.popitem(last=False)
+        return identifier
+
+    def place_summary(self, place: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": self.remember_place(place),
+            "name": place["display_name"],
+            "type": " / ".join(part for part in (place["category"], place["feature_type"]) if part) or "place",
+            "latitude": round(float(place["lat"]), 5),
+            "longitude": round(float(place["lon"]), 5),
+            "has_area": is_area(place),
+        }
+
+    async def find_places(self, text: str) -> list[dict[str, Any]]:
+        if text in self.places:
+            return [self.places[text]]
+        found = await self.geocoder.search(text)
+        name = text.partition(",")[0].strip().casefold()
+        if any(place["display_name"].partition(",")[0].strip().casefold() == name for place in found):
+            return found
+        # OpenStreetMap doesn't have regions without a border, such as the Niger Delta.
+        return [*await self.named_in_wikidata(name), *found]
+
+    async def named_in_wikidata(self, name: str) -> list[dict[str, Any]]:
+        """Places with exactly this name. Returns nothing when Wikidata can't help."""
+        if not services.is_enabled("wikidata"):
+            return []
+        try:
+            rows = await wikidata_rows(self, lambda _event: None, f"""
+                SELECT ?item ?itemLabel ?itemDescription ?location WHERE {{
+                  {entity_search(name)}
+                  ?item wdt:P625 ?location.
+                  SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}
+                }} ORDER BY ?rank LIMIT 10""", retry=False)
+        except ToolError:
+            return []
+        found: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            lat, lon = coordinates(row)
+            if lat is None or row.get("itemLabel", "").casefold() != name or row["item"] in found:
+                continue
+            place = result_for(lat, lon, row["itemLabel"], name)
+            place.update(category=row.get("itemDescription"), feature_type="region")
+            found[row["item"]] = place
+        return list(found.values())[:2]
+
+    async def find_point(self, text: str) -> tuple[str, float, float]:
+        """The name, latitude and longitude of a place, or of coordinates such as "46.5, 10.1"."""
+        typed = re.fullmatch(r"\(?\s*([-+]?\d+(?:\.\d+)?)°?\s*[,;\s]\s*([-+]?\d+(?:\.\d+)?)°?\s*\)?", text)
+        if typed:
+            lat, lon = float(typed[1]), float(typed[2])
+            if abs(lat) > 90 or abs(lon) > 180:
+                raise ToolError(f"'{text}' is not valid. Use latitude, longitude.")
+            return f"{lat:g}, {lon:g}", lat, lon
+        found = await self.find_places(text)
+        if not found:
+            raise ToolError(f"No place called '{text}' was found.")
+        return found[0]["display_name"], float(found[0]["lat"]), float(found[0]["lon"])
+
+    async def find_area(self, text: str) -> dict[str, Any]:
+        found = await self.find_places(text)
+        for place in found:
+            if is_area(place) and place["osm_id"]:
+                return place
+        if found:
+            raise ToolError(
+                f"'{text}' matched {found[0]['display_name']}, which is not an area with a border. "
+                "Use a country, state, district or city."
+            )
+        raise ToolError(f"No area called '{text}' was found.")
+
+    async def request(self, service: str, notify: Notify, retry: bool = True, **options: Any) -> Any:
+        """Sends a query, and tries again later when the server is busy."""
+        name = services.SERVICES[service].name
+        url = services.service_url(service)
+        for delay in (*(RETRY_DELAYS if retry else ()), None):
+            try:
+                response = await fetch(self.client, name, "POST", url, timeout=SEARCH_TIMEOUT_SECONDS, **options)
+            except httpx.TimeoutException as error:
+                raise ToolError(f"{name} took too long. Try a smaller area.") from error
+            except (httpx.HTTPError, httpx.InvalidURL) as error:
+                raise ToolError(f"{name} is not reachable.") from error
+            if service == "wikidata" and response.status_code == 400:
+                # A mistake in the query. Wikidata says where, in a long error message.
+                problem = re.search(r"(?:MalformedQueryException|QueryParseException|Exception): ([^\n]{1,300})", response.text)
+                raise ToolError(f"Wikidata can't read this query. {problem[1] if problem else ''}".strip())
+            if service == "wikidata" and response.status_code in (500, 504):
+                # Wikidata answers like this after a minute. Trying again would not help.
+                raise ToolError("This search is too large for Wikidata. Try find_features, or another area.")
+            if response.status_code not in services.BUSY_STATUSES:
+                break
+            if delay is None:
+                raise ToolError(f"{name} is too busy right now. Try again in a few minutes.")
+            wanted = response.headers.get("retry-after", "")
+            delay = min(int(wanted), MAX_RETRY_DELAY) if wanted.isdecimal() else delay
+            notify({"status": f"{name} is busy. Trying again in {delay} seconds…"})
+            await asyncio.sleep(delay)
+            notify({"status": "Trying again…"})
+        if not response.is_success:
+            raise ToolError(f"{name} could not answer this query (error {response.status_code}).")
+        try:
+            return response.json()
+        except (ValueError, RecursionError) as error:
+            raise ToolError(f"{name} sent an unexpected reply.") from error
+
+    # Datasets
+
+    def keep(self, asset: dict[str, Any], version: dict[str, Any], items: list[dict[str, Any]],
+             areas: list[dict[str, Any]]) -> dict[str, Any]:
+        """Keeps a dataset in memory, in the form that the map uses."""
+        identifier = reference(asset, version)
+        dataset = {
+            "reference": identifier, "asset": asset, "version": version, "kind": version["what"],
+            "source": version["source"], "found": version.get("found", version["rows"]), "by_area": version["by_area"],
+            "areas": areas, "items": items,
+        }
+        self.datasets[identifier] = dataset
+        self.datasets.move_to_end(identifier)
+        while len(self.datasets) > 1 and sum(len(item["items"]) for item in self.datasets.values()) > MAX_SAVED_ITEMS:
+            self.datasets.popitem(last=False)
+        return dataset
+
+    async def dataset(self, wanted: str) -> dict[str, Any] | None:
+        # Always look on disk, because the user may have deleted it.
+        found = await asyncio.to_thread(self.assets.resolve, wanted)
+        if not found:
+            self.datasets.pop(wanted, None)
+            return None
+        if wanted in self.datasets:
+            self.datasets.move_to_end(wanted)
+            return self.datasets[wanted]
+        return self.keep(*found, *await asyncio.to_thread(self.assets.load, *found))
+
+    def document_title(self, wanted: str) -> str:
+        found = self.assets.resolve(wanted, "unstructured")
+        return found[0]["title"] if found else wanted
+
+    def dataset_title(self, wanted: str) -> str:
+        found = self.assets.resolve(wanted)
+        return found[0]["title"] if found else wanted
+
+    async def markers(self, wanted: list[str], selection: Any = None) -> dict[str, Any]:
+        """What the map needs to show these datasets, or some rows of one, such as those behind a bar of a chart."""
+        if selection is not None:
+            return await self.selected_markers(wanted, selection)
+        found = {item: await self.dataset(item) for item in dict.fromkeys(wanted)}
+        missing = [item for item, dataset in found.items() if not dataset]
+        if missing:
+            raise ToolError(f"There is no dataset called {', '.join(missing)}. Search again.")
+        datasets = list(found.values())
+        for dataset in datasets:
+            report_dataset("shown", dataset["asset"], dataset["version"])
+        areas = {(area["osm_type"], area["osm_id"]): area for dataset in datasets for area in dataset["areas"]}
+        return {
+            "assets": list(found), "place": next(iter(areas.values())) if len(areas) == 1 else None,
+            "sets": merge_results(datasets),
+            "circles": [dataset["version"]["circle"] for dataset in datasets if dataset["version"].get("circle")],
+        }
+
+    async def selected_markers(self, wanted: list[str], selection: Any) -> dict[str, Any]:
+        found = self.assets.resolve(wanted[0]) if len(wanted) == 1 else None
+        if not found:
+            raise ToolError("This dataset no longer exists.")
+        asset, version = found
+        try:
+            condition, values, label = selected_rows(version["columns"], selection)
+            items, areas = await asyncio.to_thread(self.assets.load, asset, version, condition, values)
+        except TableError as error:
+            raise ToolError(f"These rows can't be shown. {error}") from error
+        report_dataset("shown", asset, version)
+        title = f"{asset['title']} · {label}"
+        return {
+            "assets": wanted, "selection": selection, "place": areas[0] if len(areas) == 1 else None,
+            "sets": [{"title": title, "source": version["source"], "found": len(items), "items": items, "areas": version["by_area"]}],
+            "circles": [version["circle"]] if version.get("circle") else [],
+        }
+
+    async def search_once(
+        self, query: dict[str, Any], refresh: bool, notify: Notify, search: Callable[[], Awaitable["Found"]],
+    ) -> tuple[dict[str, Any], str]:
+        """Uses the saved results of the same search if they are recent, and saves new ones."""
+        key = search_key(query)
+        asset = await asyncio.to_thread(self.assets.find, key)
+        saved = asset["versions"][-1] if asset else None
+        problem = None
+        if saved and not refresh and age_of(saved["created"]) < FRESH_FOR:
+            return await self.reuse(asset, saved)
+        try:
+            found = await search()
+        except ToolError as error:
+            if not saved:
+                raise
+            problem = str(error)
+        if problem:
+            content, summary = await self.reuse(asset, saved)
+            content["note"] += f" A new search failed, so these are the older results. {problem}"
+            return content, f"{summary}. The new search failed"
+        if not found.rows:
+            return {
+                "source": found.source, "found": 0, "searched_in": [area["name"] for area in found.by_area] or found.what,
+                **found.extra,
+                "note": "Nothing found. The source may not have this, or may describe it differently.",
+            }, f"Nothing found in {found.source}"
+
+        notify({"status": "Saving the results…"})
+        try:
+            rows, types = await asyncio.to_thread(with_tag_columns, found.rows)
+            types.update(found.types or {})
+            asset, version = await asyncio.to_thread(
+                self.assets.add, dataset_title(found.what, found.by_area),
+                {"type": "search", "key": key, "request": query, "query": found.query},
+                LICENSES[found.source], partial(write_table, rows=rows, types=types), areas=found.areas, details={
+                    "what": found.what, "source": found.source, "found": found.total, "by_area": found.by_area,
+                    "extra": found.extra, "circle": found.circle,
+                },
+            )
+        except Exception as error:  # DuckDB has its own errors, next to those of the disk.
+            raise ToolError(f"The results could not be saved. {error}") from error
+        report_dataset("created" if version["number"] == 1 else "updated", asset, version)
+        return describe_dataset(await self.dataset(reference(asset, version)))
+
+    async def save_table(
+        self, title: str, recipe: dict[str, Any], licenses: list[str], write: Callable[[Path], Any], replaces: Any,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Saves a table that was made in the chat."""
+        target = None
+        if replaces:
+            found = self.assets.resolve(str(replaces))
+            if not found:
+                raise ToolError(f"There is no table called {replaces}.")
+            if found[0]["origin"]["type"] == "search":
+                raise ToolError("The results of a search can't be replaced. Save a new table, without replaces.")
+            target, title = found[0]["id"], found[0]["title"]
+        asset, version = await asyncio.to_thread(
+            self.assets.add, title, {"type": recipe["type"]}, "; ".join(dict.fromkeys(licenses)), write, areas=[],
+            details={"what": title, "source": None, "by_area": [], "extra": {}, "recipe": recipe}, replaces=target,
+        )
+        report_dataset("created" if version["number"] == 1 else "updated", asset, version)
+        return asset, version
+
+    async def reuse(self, asset: dict[str, Any], version: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        dataset = await self.dataset(reference(asset, version))
+        if not dataset:
+            raise ToolError("The saved results were just deleted. Search again.")
+        report_dataset("reused", asset, version)
+        content, summary = describe_dataset(dataset)
+        age = age_text(version["created"])
+        content["searched"] = f"{age}. Use refresh to search again, if the user wants that."
+        return content, f"{summary}, from {age}"
+
+
+@dataclass(frozen=True)
+class Found:
+    """What a search returned. The rows become a table."""
+
+    what: str
+    source: str
+    query: str
+    areas: list[dict[str, Any]]
+    by_area: list[dict[str, Any]]
+    total: int
+    rows: list[dict[str, Any]]
+    # What else the model should know, such as the kind that Wikidata used.
+    extra: dict[str, Any]
+    # The circle that was searched, instead of areas.
+    circle: dict[str, Any] | None = None
+    # The types of columns that aren't text, such as numbers from Wikidata.
+    types: dict[str, str] | None = None
+
+
+def report_dataset(action: str, asset: dict[str, Any], version: dict[str, Any]) -> None:
+    """Links the session to this version, through its log."""
+    report(
+        "asset", action=action, id=asset["id"], version=version["number"], title=asset["title"],
+        **({"rows": version["rows"]} if "rows" in version else {"document": True, "tables": version.get("tables")}),
+    )
+
+
+def describe_dataset(dataset: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """Describes a dataset without sending every row to the model."""
+    items, total, source = dataset["items"], dataset["found"], dataset["source"]
+    located = sum(item["lat"] is not None for item in items)
+    named = [item for item in items if item["name"]]
+    if dataset["version"].get("circle"):
+        examples = [{"name": item["name"], "distance_km": item["distance_km"]} for item in named[:MAX_EXAMPLES]]
+        where = {"within": dataset["version"]["circle"]["label"], "nearest": examples}
+    elif dataset["areas"]:
+        areas = dataset["by_area"] if len(dataset["areas"]) > 1 else dataset["areas"][0]["display_name"]
+        where = {"areas": areas, "example_names": [item["name"] for item in named[:MAX_EXAMPLES]]}
+    else:
+        where = {}
+    content: dict[str, Any] = {
+        "source": source, "found": total,
+        "asset_id": dataset["reference"], "with_location": located, "with_name": len(named), **where,
+        "columns": column_names(dataset["version"]),
+        "note": f"{source} is edited by volunteers and may be incomplete.", **dataset["version"]["extra"],
+    }
+    summary = f"{total:,} found in {source}"
+    if source == "Wikidata" and total == MAX_WIKIDATA_ITEMS:
+        content["note"] += f" The search stopped at {total:,} results, so there are probably more."
+        summary = f"The first {total:,} found in {source}"
+    elif len(items) < total:
+        content["loaded"] = len(items)
+        summary += f", {len(items):,} loaded"
+    if located < len(items):
+        summary += f", {located:,} with a location"
+    return content, summary
+
+
+def column_names(version: dict[str, Any]) -> list[str]:
+    return [column["name"] for column in version["columns"]][:MAX_LISTED_COLUMNS]
+
+
+def dataset_title(what: str, by_area: list[dict[str, Any]]) -> str:
+    if not by_area:
+        return what
+    return f"{what} in {by_area[0]['name'] if len(by_area) == 1 else f'{len(by_area)} areas'}"
+
+
+def text_list(value: Any) -> list[str]:
+    """A list of text. Models sometimes give one item without a list."""
+    return [str(item) for item in ([value] if isinstance(value, str) else value if isinstance(value, list) else [])]
+
+
+def requested_datasets(arguments: dict[str, Any]) -> list[str]:
+    return text_list(arguments.get("assets"))
+
+
+def number_argument(arguments: dict[str, Any], name: str, limit: float) -> float:
+    value = arguments.get(name)
+    try:
+        number = float(value) if isinstance(value, (int, float, str)) and not isinstance(value, bool) else 0.0
+    except ValueError:
+        number = 0.0
+    if not 0 < number <= limit:
+        raise ToolError(f"{name} must be a number above 0 and up to {limit:,}.")
+    return number
+
+
+def requested_areas(arguments: dict[str, Any]) -> list[str]:
+    """The names in "areas" or "area". Models sometimes mix up one name and a list of names."""
+    value = arguments.get("areas") or arguments.get("area") or []
+    names = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    return list(dict.fromkeys(name.strip() for name in names if isinstance(name, str) and name.strip()))
+
+
+def short_name(area: dict[str, Any]) -> str:
+    return area["display_name"].partition(",")[0]
+
+
+def without_area(title: str, areas: list[dict[str, Any]]) -> str:
+    """Turns "Oil wells in Odessa, Texas" into "Oil wells", because the area is added to every title."""
+    kind, separator, rest = title.rpartition(" in ")
+    names = {area["display_name"].split()[0].strip(",").casefold() for area in areas}
+    return kind if separator and rest.split(maxsplit=1)[0].strip(",").casefold() in names else title
+
+
+def merge_results(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Combines results of the same kind and source, such as the oil wells of several counties."""
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for entry in entries:
+        groups.setdefault((entry["kind"].casefold(), entry["source"]), []).append(entry)
+    merged = []
+    for group in groups.values():
+        first = group[0]
+        items = first["items"]
+        found = first["found"]
+        if len(group) > 1:
+            # Areas can overlap, such as a city and its county.
+            items = list({
+                item["url"] or (item["name"], item["lat"], item["lon"]): item for entry in group for item in entry["items"]
+            }.values())
+            complete = all(entry["found"] == len(entry["items"]) for entry in group)
+            found = len(items) if complete else sum(entry["found"] for entry in group)
+        by_area = list({area["name"]: area for entry in group for area in entry["by_area"]}.values())
+        merged.append({
+            "title": dataset_title(first["kind"], by_area), "source": first["source"], "found": found,
+            "items": items, "areas": by_area,
+        })
+    return merged
+
+
+def contains(geometry: dict[str, Any], lat: float, lon: float) -> bool:
+    """Whether a point is in a polygon, and not in one of its holes."""
+    polygons = geometry["coordinates"] if geometry["type"] == "MultiPolygon" else [geometry["coordinates"]]
+    for rings in polygons:
+        inside = False
+        for ring in rings:
+            for (x1, y1, *_), (x2, y2, *_) in zip(ring, ring[1:]):
+                if (y1 > lat) != (y2 > lat) and lon < (x2 - x1) * (lat - y1) / (y2 - y1) + x1:
+                    inside = not inside
+        if inside:
+            return True
+    return False
+
+
+def bounds(geometry: dict[str, Any]) -> tuple[float, float, float, float]:
+    """The west, south, east and north of a polygon."""
+    polygons = geometry["coordinates"] if geometry["type"] == "MultiPolygon" else [geometry["coordinates"]]
+    points = [point for rings in polygons for point in rings[0]]
+    longitudes, latitudes = [point[0] for point in points], [point[1] for point in points]
+    return min(longitudes), min(latitudes), max(longitudes), max(latitudes)
+
+
+def is_area(place: dict[str, Any]) -> bool:
+    return bool(place["geometry"]) and place["category"] != "building" and place["geometry"]["type"] in ("Polygon", "MultiPolygon")
+
+
+async def search_places(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    found = await box.find_places(text_argument(arguments, "query"))
+    count = "1 place" if len(found) == 1 else f"{len(found)} places"
+    return {"places": [box.place_summary(place) for place in found]}, f"{count} found" if found else "Nothing found"
+
+
+async def show_place(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    text = text_argument(arguments, "place")
+    found = await box.find_places(text)
+    if not found:
+        raise ToolError(f"No place called '{text}' was found.")
+    notify({"place": found[0]})
+    content = {"now_showing": box.place_summary(found[0])}
+    if len(found) > 1:
+        content["other_matches"] = [box.place_summary(place) for place in found[1:]]
+    return content, f"Showing {found[0]['display_name']}"
+
+
+async def find_features(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    title = text_argument(arguments, "title")
+    tags = arguments.get("tags")
+    if not isinstance(tags, dict) or not 1 <= len(tags) <= 5:
+        raise ToolError('tags must have 1 to 5 OpenStreetMap tags, such as {"aeroway": "aerodrome"}.')
+    filters = ""
+    for key, value in tags.items():
+        if not re.fullmatch(r"[\w:-]{1,64}", key) or not isinstance(value, str) or len(value) > MAX_TEXT_LENGTH:
+            raise ToolError(f"The tag {key} is not valid. Use text for the key and the value.")
+        filters += f"[{quoted(key)}]" if value in ("", "*") else f"[{quoted(key)}={quoted(value)}]"
+
+    refresh = arguments.get("refresh") is True
+    wanted_tags = {key: value or "*" for key, value in tags.items()}
+    if arguments.get("near"):
+        radius = number_argument(arguments, "radius_km", MAX_RADIUS_KM)
+        name, lat, lon = await box.find_point(text_argument(arguments, "near"))
+        circle = {"lat": lat, "lon": lon, "radius_km": radius, "label": f"{radius:g} km around {name.partition(',')[0]}"}
+        # "Hospitals near Livigno" would repeat the place.
+        kind = re.sub(r"\s+(?:near|around|within|close to|in)\s.*$", "", title, flags=re.IGNORECASE)
+        return await box.search_once(
+            {"service": services.service_url("overpass"), "tags": wanted_tags, "around": [lat, lon, radius], "format": 1},
+            refresh, notify,
+            lambda: search_overpass(box, notify, filters, {}, f"{kind} within {circle['label'].replace('around', 'of')}", circle),
+        )
+
+    names = requested_areas(arguments)
+    if not 1 <= len(names) <= MAX_AREAS:
+        raise ToolError(f"Give 1 to {MAX_AREAS} areas, or near and radius_km.")
+    areas: dict[int, dict[str, Any]] = {}
+    problems = []
+    for number, name in enumerate(names, 1):
+        if len(names) > 1:
+            notify({"status": f"Looking up area {number} of {len(names)}…"})
+        try:
+            area = await box.find_area(name)
+        except AppError as error:
+            # Search the other areas, and tell the model which ones are missing.
+            problems.append(f"{name}: {error}")
+            continue
+        # Overpass gives areas their own IDs, based on the relation or way.
+        offset = {"relation": 3_600_000_000, "way": 2_400_000_000}.get(area["osm_type"])
+        if offset:
+            areas[offset + area["osm_id"]] = area
+    if not areas:
+        raise ToolError(" ".join(problems) or "This area can't be searched. Use a country, state, district or city.")
+
+    selected = list(areas.values())
+    content, summary = await box.search_once(
+        {
+            "service": services.service_url("overpass"), "tags": wanted_tags, "areas": sorted(areas), "format": 1,
+        },
+        refresh, notify,
+        lambda: search_overpass(box, notify, filters, areas, without_area(title, selected)),
+    )
+    if problems:
+        content["not_searched"] = problems
+        summary += f". {len(problems)} {'area' if len(problems) == 1 else 'areas'} not searched"
+    return content, summary
+
+
+async def search_overpass(
+    box: Toolbox, notify: Notify, filters: str, areas: dict[int, dict[str, Any]], what: str,
+    circle: dict[str, Any] | None = None,
+) -> Found:
+    notify({"status": "Searching OpenStreetMap…"})
+    # One query for all areas: first the number and the IDs in each, then everything together.
+    selected = "".join(f"area({identifier});" for identifier in areas)
+    identifiers = f"out ids {MAX_FEATURES};" if len(areas) > 1 else ""
+    query = (
+        f"[out:json][timeout:{OVERPASS_TIMEOUT_SECONDS}];({selected})->.all;"
+        f"foreach.all->.a(.a out ids;nwr{filters}(area.a);out count;{identifiers});"
+        f"nwr{filters}(area.all)->.r;.r out count;.r out center tags {MAX_FEATURES};"
+    )
+    if circle:
+        around = f"(around:{circle['radius_km'] * 1000:.0f},{circle['lat']},{circle['lon']})"
+        query = (
+            f"[out:json][timeout:{OVERPASS_TIMEOUT_SECONDS}];nwr{filters}{around}->.r;"
+            f".r out count;.r out center tags {MAX_FEATURES};"
+        )
+    payload = await box.request("overpass", notify, data={"data": query})
+    elements = payload.get("elements") if isinstance(payload, dict) else None
+    if not isinstance(elements, list):
+        raise ToolError("Overpass sent an unexpected reply.")
+    if payload.get("remark") and "error" in str(payload["remark"]):
+        raise ToolError("Overpass could not finish this search. Try a smaller area.")
+
+    total, rows, counts = 0, [], dict.fromkeys(areas, 0)
+    # The area that each result is in. Areas can overlap, and then the first one counts.
+    area_of: dict[tuple[str, int], str] = {}
+    # The results of an area follow its count. The count without an area is for everything.
+    area, counted = None, True
+    for element in elements:
+        details = element.get("tags") or {}
+        identity = (element.get("type"), element.get("id"))
+        if element.get("type") == "area":
+            area, counted = element.get("id"), False
+        elif element.get("type") == "count":
+            if counted:
+                area, total = None, int(details.get("total", 0))
+            elif area in counts:
+                counts[area] = int(details.get("total", 0))
+            counted = True
+        elif area is not None and len(areas) > 1:
+            if area in areas:
+                area_of.setdefault(identity, short_name(areas[area]))
+        else:
+            position = element.get("center") or element
+            lat, lon = position.get("lat"), position.get("lon")
+            if circle:
+                away = None if lat is None else round(distance_km(circle["lat"], circle["lon"], lat, lon), 2)
+                where = {"distance_km": away}
+            else:
+                where = {"area": area_of.get(identity) if len(areas) > 1 else short_name(next(iter(areas.values())))}
+            rows.append({
+                "osm_type": element["type"], "osm_id": element["id"],
+                "name": details.get("name:en") or details.get("name"),
+                "latitude": lat, "longitude": lon, **where,
+                "url": f"https://www.openstreetmap.org/{element['type']}/{element['id']}",
+                "tags": {key: str(value) for key, value in details.items()},
+            })
+    by_area = [{"name": short_name(areas[identifier]), "found": count} for identifier, count in counts.items()]
+    total = max(total, len(rows))
+    if len(by_area) == 1:
+        by_area[0]["found"] = total
+    if circle:
+        rows.sort(key=lambda row: (row["distance_km"] is None, row["distance_km"]))
+    return Found(what, "OpenStreetMap", query, list(areas.values()), by_area, total, rows, {}, circle)
+
+
+def entity_search(text: str) -> str:
+    """The part of a Wikidata query that searches by name, and fills ?item and ?rank."""
+    return f"""SERVICE wikibase:mwapi {{
+        bd:serviceParam wikibase:endpoint "www.wikidata.org"; wikibase:api "EntitySearch";
+          mwapi:search {quoted(text)}; mwapi:language "en"; mwapi:limit "10".
+        ?item wikibase:apiOutputItem mwapi:item. ?rank wikibase:apiOrdinal true.
+      }}"""
+
+
+def coordinates(row: dict[str, str]) -> tuple[float | None, float | None]:
+    """The latitude and longitude. Places on other worlds have another format, and are left out."""
+    point = re.fullmatch(r"Point\((-?[\d.]+) (-?[\d.]+)\)", row.get("location", ""), re.IGNORECASE)
+    return (float(point[2]), float(point[1])) if point else (None, None)
+
+
+async def wikidata_rows(box: Toolbox, notify: Notify, query: str, retry: bool = True) -> list[dict[str, str]]:
+    payload = await box.request(
+        "wikidata", notify, retry, data={"query": query}, headers={"Accept": "application/sparql-results+json"}
+    )
+    try:
+        return [
+            {name: cell["value"] for name, cell in row.items()} for row in payload["results"]["bindings"]
+        ]
+    except (KeyError, TypeError, AttributeError) as error:
+        raise ToolError("Wikidata sent an unexpected reply.") from error
+
+
+async def search_wikidata(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    kind = text_argument(arguments, "kind")
+    area = await box.find_area(text_argument(arguments, "area"))
+    title = arguments.get("title") if isinstance(arguments.get("title"), str) else kind
+    title = title.strip()[:MAX_TEXT_LENGTH] or kind
+    return await box.search_once(
+        {
+            "service": services.service_url("wikidata"), "kind": kind.casefold(),
+            "area": [area["osm_type"], area["osm_id"]], "format": 1,
+        },
+        arguments.get("refresh") is True, notify, lambda: search_kind(box, notify, kind, area, without_area(title, [area])),
+    )
+
+
+async def search_kind(box: Toolbox, notify: Notify, kind: str, area: dict[str, Any], what: str) -> Found:
+    if re.fullmatch(r"Q\d+", kind):
+        choices = [{"id": kind, "label": kind, "description": ""}]
+    else:
+        # Only accept things that are used as a kind, so that "oil field" doesn't find a painting.
+        rows = await wikidata_rows(box, notify, f"""
+            SELECT ?item ?itemLabel ?itemDescription WHERE {{
+              {entity_search(kind)}
+              FILTER EXISTS {{ [] wdt:P31|wdt:P279 ?item }}
+              SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en". }}
+            }} ORDER BY ?rank LIMIT 4""")
+        choices = [{
+            "id": row["item"].rsplit("/", 1)[-1], "label": row.get("itemLabel", ""),
+            "description": row.get("itemDescription", ""),
+        } for row in rows]
+    if not choices:
+        raise ToolError(f"Wikidata has no kind called '{kind}'. Try another English word, in the singular.")
+
+    chosen = choices[0]
+    by_country = area["is_country"] and area["wikidata"]
+    if by_country:
+        where = f"""?item wdt:P31/wdt:P279* wd:{chosen['id']}; wdt:P17 wd:{area['wikidata']}.
+              OPTIONAL {{ ?item wdt:P625 ?place. }}"""
+    else:
+        # Following the districts within a region is too slow, so search the map instead.
+        west, south, east, north = bounds(area["geometry"])
+        where = f"""SERVICE wikibase:box {{
+                ?item wdt:P625 ?place.
+                bd:serviceParam wikibase:cornerSouthWest "Point({west} {south})"^^geo:wktLiteral;
+                  wikibase:cornerNorthEast "Point({east} {north})"^^geo:wktLiteral.
+              }}
+              ?item wdt:P31/wdt:P279* wd:{chosen['id']}."""
+    query = f"""
+        SELECT ?item ?itemLabel ?location WHERE {{
+          {{
+            SELECT ?item (SAMPLE(?place) AS ?location) WHERE {{
+              {where}
+            }} GROUP BY ?item LIMIT {MAX_WIKIDATA_ITEMS}
+          }}
+          SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en,de,fr,es,it,pt,mul". }}
+        }}"""
+    rows = []
+    for row in await wikidata_rows(box, notify, query):
+        lat, lon = coordinates(row)
+        if not by_country and (lat is None or not contains(area["geometry"], lat, lon)):
+            continue
+        identifier = row["item"].rsplit("/", 1)[-1]
+        label = row.get("itemLabel")
+        rows.append({
+            "wikidata_id": identifier, "name": label if label != identifier else None,
+            "latitude": lat, "longitude": lon, "area": short_name(area),
+            "url": f"https://www.wikidata.org/wiki/{identifier}",
+        })
+    extra = {"kind_used": chosen, **({"other_kinds": choices[1:]} if len(choices) > 1 else {})}
+    by_area = [{"name": short_name(area), "found": len(rows)}]
+    return Found(what, "Wikidata", query, [area], by_area, len(rows), rows, extra)
+
+
+async def show_markers(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    wanted = requested_datasets(arguments)
+    if not wanted:
+        raise ToolError("assets must be a list with the asset_id of earlier searches.")
+    markers = await box.markers(wanted)
+    shown = sum(item["lat"] is not None for entry in markers["sets"] for item in entry["items"])
+    if not shown:
+        raise ToolError("None of these results has a location. A table needs the columns latitude and longitude.")
+    notify({"markers": {"keep": arguments.get("keep_existing") is True, **markers}})
+    return {"markers_shown": shown}, f"{shown:,} {'marker' if shown == 1 else 'markers'} on the globe"
+
+
+async def measure_distance(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    targets = text_list(arguments.get("to"))
+    if not 1 <= len(targets) <= MAX_AREAS:
+        raise ToolError(f"to must have 1 to {MAX_AREAS} places.")
+    name, lat, lon = await box.find_point(text_argument(arguments, "from"))
+    distances = []
+    for target in targets:
+        try:
+            other, other_lat, other_lon = await box.find_point(target.strip()[:MAX_TEXT_LENGTH])
+            distances.append({"to": other, "km": round(distance_km(lat, lon, other_lat, other_lon), 2)})
+        except AppError as error:
+            distances.append({"to": target, "error": str(error)})
+    measured = [item for item in distances if "km" in item]
+    if not measured:
+        raise ToolError(distances[0]["error"])
+    content = {"from": name, "distances": distances, "note": "In a straight line, between the center points. Roads are longer."}
+    if len(measured) == 1:
+        return content, f"{measured[0]['km']:,} km to {measured[0]['to'].partition(',')[0]}"
+    return content, f"{len(measured)} distances measured"
+
+
+async def draw_circle(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    radius = number_argument(arguments, "radius_km", MAX_CIRCLE_KM)
+    name, lat, lon = await box.find_point(text_argument(arguments, "center"))
+    circle = {"lat": lat, "lon": lon, "radius_km": radius, "label": f"{radius:g} km around {name.partition(',')[0]}"}
+    notify({"circle": {**circle, "keep": arguments.get("keep_existing") is True}})
+    return {"circle_shown": {"center": name, **circle}}, f"Showing {circle['label']}"
+
+
+async def create_table(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    title = text_argument(arguments, "title")
+    given = arguments.get("rows") or []
+    if not isinstance(given, list) or len(given) > MAX_NEW_ROWS:
+        raise ToolError(f"rows must be a list of at most {MAX_NEW_ROWS:,} rows.")
+    columns = checked_columns(arguments.get("columns"))
+    rows = checked_rows(columns, given)
+    replaces = None
+    if arguments.get("replaces"):
+        asset, _ = box.assets.editable(str(arguments["replaces"]))
+        replaces, title = asset["id"], asset["title"]
+    asset, version = await asyncio.to_thread(box.assets.add_table, title, columns, rows, {"type": "chat"}, "", replaces)
+    report_dataset("created" if version["number"] == 1 else "updated", asset, version)
+    return describe_table_for_model(asset, version), f"“{asset['title']}” saved, {count_rows(version['rows'])}"
+
+
+EDITS = ("add_rows", "update", "delete_where", "add_columns", "remove_columns", "rename_columns", "change_columns")
+
+
+async def edit_table(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    found = box.assets.resolve(arguments.get("asset")) if isinstance(arguments.get("asset"), str) else None
+    if found and found[0]["origin"]["type"] == "search":
+        raise ToolError("The results of a search can't be changed. Copy them first with query_tables, "
+                        "SELECT * FROM t1 and save_as, then edit the copy.")
+    asset, version = box.assets.editable(arguments.get("asset"))
+    changes = {name: arguments[name] for name in EDITS if arguments.get(name)}
+    if not changes:
+        raise ToolError(f"Say what to change, with one or more of: {', '.join(EDITS)}.")
+    try:
+        columns, rows, counts = await asyncio.to_thread(edited, box.assets.table_path(asset, version), version, changes)
+    except TableError as error:
+        raise ToolError(f"{error} Nothing was changed.") from error
+    recipe = {"type": "edited", "from_version": version["number"]}
+    asset, version = await asyncio.to_thread(
+        box.assets.add_table, asset["title"], columns, rows, recipe, asset["license"], asset["id"])
+    report_dataset("updated", asset, version)
+    done = ", ".join(f"{count_rows(number)} {action}" for action, number in counts.items() if number) or "columns changed"
+    return {**describe_table_for_model(asset, version), **counts}, f"“{asset['title']}” saved: {done}"
+
+
+def count_rows(count: int) -> str:
+    return "1 row" if count == 1 else f"{count:,} rows"
+
+
+def describe_table_for_model(asset: dict[str, Any], version: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "asset_id": reference(asset, version), "title": asset["title"], "rows": version["rows"],
+        "columns": column_names(version),
+    }
+
+
+async def query_tables(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    sql = arguments.get("sql")
+    if not isinstance(sql, str) or not 1 <= len(sql.strip()) <= MAX_SQL_LENGTH:
+        raise ToolError(f"sql must be text of at most {MAX_SQL_LENGTH:,} characters.")
+    wanted = requested_datasets(arguments)
+    if not 1 <= len(wanted) <= 10:
+        raise ToolError("assets must have 1 to 10 asset_id values.")
+    found = [box.assets.resolve(item) for item in wanted]
+    missing = [item for item, known in zip(wanted, found) if not known]
+    if missing:
+        raise ToolError(f"There is no table called {', '.join(missing)}. Use list_assets to see them.")
+    title = text_argument(arguments, "save_as") if arguments.get("save_as") else None
+    for asset, version in found:
+        report_dataset("used", asset, version)
+    with tempfile.TemporaryDirectory(prefix="earth-explorer-") as folder:
+        path = Path(folder).resolve()
+        inputs = [box.assets.table_path(*item) for item in found]
+        try:
+            total, names, rows = await asyncio.to_thread(run_query, sql, inputs, path, MAX_PREVIEW_ROWS)
+        except TableError as error:
+            tables = {f"t{number}": column_names(version) for number, (_, version) in enumerate(found, 1)}
+            message = f"{error} The tables and their columns are: {json.dumps(tables, ensure_ascii=False)}"
+            # Columns such as "end" or "order" are also words of SQL.
+            near = re.search(r'syntax error at or near "([^"]+)"', str(error))
+            if near and any(near[1].casefold() == name.casefold() for names in tables.values() for name in names):
+                message += f' Put the column name in double quotes: "{near[1]}".'
+            raise ToolError(message) from error
+        except OSError as error:
+            raise ToolError("The tables could not be read.") from error
+        content: dict[str, Any] = {"found": total, "columns": names, "rows": rows}
+        if total > len(rows):
+            content["note"] = f"These are the first {len(rows)} of {total:,} rows."
+        if not title and not arguments.get("replaces"):
+            return content, count_rows(total)
+        recipe = {"type": "derived", "sql": sql.strip(), "inputs": [
+            {"id": asset["id"], "version": version["number"], "title": asset["title"]} for asset, version in found
+        ]}
+        asset, version = await box.save_table(
+            title or "", recipe, [asset["license"] for asset, _ in found if asset["license"]],
+            partial(shutil.move, path / "data.parquet"), arguments.get("replaces"),
+        )
+    return {**describe_table_for_model(asset, version), **content}, f"“{asset['title']}” saved, {count_rows(total)}"
+
+
+async def chart(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    wanted = arguments.get("asset")
+    found = box.assets.resolve(wanted) if isinstance(wanted, str) else None
+    if not found:
+        raise ToolError(f"There is no table called {wanted}. Use list_assets to see them.")
+    asset, version = found
+    title = text_argument(arguments, "title") if arguments.get("title") else None
+    try:
+        drawn, summary = await asyncio.to_thread(make_chart, box.assets.table_path(asset, version), version["columns"], arguments)
+    except TableError as error:
+        raise ToolError(f"{error} The columns are: {json.dumps(column_names(version), ensure_ascii=False)}") from error
+    except OSError as error:
+        raise ToolError("The table could not be read.") from error
+    report_dataset("used", asset, version)
+    roles = {column.get("role") for column in version["columns"]}
+    x, y = drawn["x"]["name"], drawn["y"]["name"]
+    if not title:
+        title = {"histogram": f"{x}", "scatter": f"{y} by {x}"}.get(drawn["type"]) or (
+            f"{drawn['y']['aggregate']} of {y} by {x}" if y else f"Rows by {x}")
+    drawn.update(
+        title=title, asset=reference(asset, version), asset_title=asset["title"], license=asset["license"],
+        mappable=({"latitude", "longitude"} <= roles or "coordinate" in roles) and drawn["type"] in ("histogram", "bar"),
+    )
+    notify({"chart": drawn})
+    note = "The chart is shown to the user. Describe what it shows, with these numbers only."
+    if drawn["used"] < drawn["rows"]:
+        note += f" {drawn['rows'] - drawn['used']:,} of {drawn['rows']:,} rows have no value here: say so."
+    shown = {"histogram": "Histogram", "bar": "Bar chart", "line": "Line chart", "scatter": "Scatter chart"}[drawn["type"]]
+    return {"asset_id": reference(asset, version), "chart": title, **summary, "note": note}, f"{shown} of {count_rows(drawn['used'])}"
+
+
+# Wikidata with SPARQL
+
+WIKIDATA_ENTITY = re.compile(r"^https?://www\.wikidata\.org/entity/([QPL]\d+)$")
+NUMBER_TYPES = ("#decimal", "#double", "#float", "#integer", "#int", "#long", "#short", "#nonNegativeInteger")
+WKT = "http://www.opengis.net/ont/geosparql#wktLiteral"
+DATE_TIME = "http://www.w3.org/2001/XMLSchema#dateTime"
+SPARQL_DATE = re.compile(r"^([+-]?\d+)-(\d\d)-(\d\d)T")
+MAX_SPARQL_ROWS = 10_000
+MAX_FOUND_IDS = 10
+
+
+def sparql_value(cell: dict[str, Any]) -> Any:
+    """A value of a SPARQL result: Q123 for an item, a number for a number, and text for the rest."""
+    value = cell.get("value")
+    if cell.get("type") == "uri":
+        match = WIKIDATA_ENTITY.match(value or "")
+        return match[1] if match else value
+    if cell.get("datatype", "").endswith(NUMBER_TYPES):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return value
+    return value
+
+
+def sparql_table(payload: Any) -> tuple[list[dict[str, Any]], dict[str, str], int]:
+    """The rows of a SPARQL result, with a position split into latitude and longitude, and the column types."""
+    try:
+        names = list(payload["head"]["vars"])
+        bindings = payload["results"]["bindings"]
+    except (KeyError, TypeError) as error:
+        raise ToolError("Wikidata sent an unexpected reply.") from error
+    if not names:
+        raise ToolError("The query must SELECT some variables, such as ?item ?itemLabel.")
+    point = next((name for name in names if any(row.get(name, {}).get("datatype") == WKT for row in bindings[:200])), None)
+    rows = []
+    for binding in bindings[:MAX_SPARQL_ROWS]:
+        row = {name: sparql_value(binding[name]) if name in binding else None for name in names}
+        if point:
+            row["latitude"], row["longitude"] = coordinates({"location": str(row.pop(point) or "")})
+        rows.append(row)
+    columns = [name for name in names if name != point] + (["latitude", "longitude"] if point else [])
+    # A column of items gets a link, so that each row can be opened on Wikidata.
+    items = next((name for name in columns if rows and all(re.fullmatch(r"Q\d+", str(row[name] or "")) for row in rows)), None)
+    if items and "url" not in columns:
+        for row in rows:
+            row["url"] = f"https://www.wikidata.org/wiki/{row[items]}"
+    types: dict[str, str] = {}
+    # Dates. Wikidata gives deep time as dates such as -295000000-01-01: those columns become years.
+    years: list[str] = []
+    for name in columns:
+        if not any(binding.get(name, {}).get("datatype") == DATE_TIME for binding in bindings[:MAX_SPARQL_ROWS]):
+            continue
+        found = [SPARQL_DATE.match(str(row[name])) if row.get(name) is not None else None for row in rows]
+        if all(match is None or 1 <= int(match[1]) <= 9999 for match in found):
+            for row, match in zip(rows, found):
+                if match:
+                    row[name] = f"{int(match[1]):04d}-{match[2]}-{match[3]}"
+            types[name] = "DATE"
+        else:
+            for row, match in zip(rows, found):
+                if match:
+                    row[name] = float(int(match[1]))
+            types[name] = "DOUBLE"
+            years.append(name)
+    for name in columns:
+        if name in types:
+            continue
+        values = [row[name] for row in rows if row.get(name) is not None]
+        if values and all(isinstance(value, float) for value in values):
+            types[name] = "DOUBLE"
+        else:
+            for row in rows:
+                if isinstance(row.get(name), float):
+                    row[name] = f"{row[name]:g}"
+    if years:
+        types["__years__"] = ",".join(years)
+    return rows, types, len(bindings)
+
+
+async def find_wikidata_ids(box: Toolbox, text: str, notify: Notify) -> Outcome:
+    """Items and properties with this name, to write a SPARQL query with."""
+    # Items by their name, and properties with a search of their pages, which are in namespace 120.
+    searches = {
+        "items": f"""SERVICE wikibase:mwapi {{
+            bd:serviceParam wikibase:endpoint "www.wikidata.org"; wikibase:api "EntitySearch";
+              mwapi:search {quoted(text)}; mwapi:language "en"; mwapi:limit "{MAX_FOUND_IDS}".
+            ?item wikibase:apiOutputItem mwapi:item. ?rank wikibase:apiOrdinal true.
+          }}""",
+        "properties": f"""SERVICE wikibase:mwapi {{
+            bd:serviceParam wikibase:endpoint "www.wikidata.org"; wikibase:api "Search";
+              mwapi:srsearch {quoted(text)}; mwapi:srnamespace "120"; mwapi:srlimit "{MAX_FOUND_IDS}".
+            ?title wikibase:apiOutput mwapi:title. ?rank wikibase:apiOrdinal true.
+          }}
+          BIND(IRI(CONCAT("http://www.wikidata.org/entity/", STRAFTER(?title, "Property:"))) AS ?item)""",
+    }
+    found: dict[str, list[dict[str, Any]]] = {}
+    for kind, search in searches.items():
+        query = f"""SELECT ?item ?itemLabel ?itemDescription WHERE {{
+          {search}
+          SERVICE wikibase:label {{ bd:serviceParam wikibase:language "en,mul". }}
+        }} ORDER BY ?rank"""
+        rows = await wikidata_rows(box, notify, query)
+        found[kind] = [{
+            "id": row["item"].rpartition("/")[2], "label": row.get("itemLabel"), "description": row.get("itemDescription", ""),
+        } for row in rows[:MAX_FOUND_IDS]]
+    content = {**found, "note": "Use these ids in a SPARQL query, such as wd:Q4005761 for an item and wdt:P580 for a property."}
+    return content, f"{len(found['items'])} items and {len(found['properties'])} properties found"
+
+
+async def query_wikidata(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    if arguments.get("find") and arguments.get("sparql"):
+        raise ToolError("Give either find, to look up ids, or sparql, to run a query. Not both.")
+    if arguments.get("find"):
+        return await find_wikidata_ids(box, text_argument(arguments, "find"), notify)
+    sparql = arguments.get("sparql")
+    if not isinstance(sparql, str) or not 1 <= len(sparql.strip()) <= MAX_SQL_LENGTH:
+        raise ToolError(f"Give sparql, a query of at most {MAX_SQL_LENGTH:,} characters, or find, to look up ids.")
+    title = text_argument(arguments, "title") if arguments.get("title") else "Wikidata query"
+    query = " ".join(sparql.split())
+
+    async def search() -> Found:
+        payload = await box.request(
+            "wikidata", notify, data={"query": sparql}, headers={"Accept": "application/sparql-results+json"},
+        )
+        rows, types, total = sparql_table(payload)
+        years = [name for name in types.pop("__years__", "").split(",") if name]
+        extra = {"years": f"{', '.join(years)}: the year, as a number. Negative is before year 1, such as -201400000 "
+                 "for 201.4 million years ago. Some dates were too old to be dates."} if years else {}
+        return Found(title, "Wikidata", sparql, [], [], total, rows, extra, types=types)
+
+    content, summary = await box.search_once(
+        {"source": "Wikidata SPARQL", "query": query}, arguments.get("refresh") is True, notify, search,
+    )
+    if content.get("asset_id"):
+        page = await asyncio.to_thread(box.assets.page, content["asset_id"], 0, MAX_PREVIEW_ROWS, None, False)
+        content = {
+            **({"years": content["years"]} if "years" in content else {}),
+            "asset_id": content["asset_id"], "found": content["found"], "columns": [column["name"] for column in page["columns"]],
+            "rows": page["rows"], **({"searched": content["searched"]} if "searched" in content else {}),
+            "note": f"These are the first {len(page['rows'])} rows. Use query_tables or make_chart with the asset_id for more, "
+            "or create a table from them." if page["total"] > len(page["rows"]) else "These are all the rows.",
+        }
+        if content["found"] > MAX_SPARQL_ROWS:
+            content["note"] += f" Only the first {MAX_SPARQL_ROWS:,} rows were kept: add LIMIT or a filter."
+        summary = f"{content['found']:,} rows from Wikidata" + (f", {summary.rpartition(', from ')[2]}" if ", from " in summary else "")
+    return content, summary
+
+
+# The web
+
+SNIPPET_TAGS = re.compile(r"<[^>]+>")
+MAX_WEB_RESULTS = 8
+
+
+async def search_web(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    query = text_argument(arguments, "query")
+    url = services.service_url("web_search")
+    provider = services.search_provider(url)
+    name = {"wikipedia": "Wikipedia", "brave": "Brave Search", "searxng": "SearXNG"}[provider]
+    options: dict[str, Any] = {"timeout": 30.0}
+    if provider == "wikipedia":
+        options["params"] = {"action": "query", "list": "search", "srsearch": query, "srlimit": MAX_WEB_RESULTS, "format": "json"}
+    elif provider == "brave":
+        key = services.service_key("web_search")
+        if not key:
+            raise ToolError("Brave Search needs an API key. Add it in /services.")
+        options.update(params={"q": query, "count": MAX_WEB_RESULTS}, headers={"X-Subscription-Token": key, "Accept": "application/json"})
+    else:
+        options["params"] = {"q": query, "format": "json"}
+    try:
+        response = await fetch(box.client, name, "GET", url, **options)
+    except httpx.TimeoutException as error:
+        raise ToolError(f"{name} took too long.") from error
+    except (httpx.HTTPError, httpx.InvalidURL) as error:
+        raise ToolError(f"{name} is not reachable.") from error
+    if not response.is_success:
+        raise ToolError(f"{name} could not search (error {response.status_code}).")
+    try:
+        payload = response.json()
+        if provider == "wikipedia":
+            base = url.removesuffix("/w/api.php") + "/wiki/"
+            results = [{
+                "title": item["title"], "url": base + item["title"].replace(" ", "_"),
+                "snippet": html.unescape(SNIPPET_TAGS.sub("", item.get("snippet", ""))),
+            } for item in payload["query"]["search"]]
+        elif provider == "brave":
+            results = [{
+                "title": item["title"], "url": item["url"], "snippet": html.unescape(SNIPPET_TAGS.sub("", item.get("description", ""))),
+            } for item in payload.get("web", {}).get("results", [])]
+        else:
+            results = [{"title": item.get("title"), "url": item["url"], "snippet": item.get("content", "")} for item in payload["results"]]
+    except (ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ToolError(f"{name} sent an unexpected reply.") from error
+    content: dict[str, Any] = {"searched_with": name, "results": results[:MAX_WEB_RESULTS]}
+    if provider == "wikipedia":
+        content["note"] = "Only Wikipedia was searched. The user can add a web search in /services."
+    content["note"] = (content.get("note", "") + " Use read_webpage to read a result.").strip()
+    return content, f"{len(content['results'])} results from {name}"
+
+
+def describe_document(box: Toolbox, asset: dict[str, Any], version: dict[str, Any], text_length: int) -> dict[str, Any]:
+    """What the model gets to read of a document: the start, the outline and the tables."""
+    path = box.assets.document_path(asset, version)
+    text = box.library.text(path)
+    tables = box.library.tables(path)
+    return {
+        "document_id": reference(asset, version), "title": asset["title"], "url": asset["origin"].get("url"),
+        "characters": len(text), "parts": -(-len(text) // PART_CHARACTERS), "outline": box.library.outline(path),
+        "tables": [{**table, "header": table["header"][:12]} for table in tables[:40]],
+        "start": text[:text_length],
+    }
+
+
+def web_address(wanted: Any) -> str:
+    if not isinstance(wanted, str) or not re.match(r"^https?://\S+$", wanted.strip()) or len(wanted) > 2_000:
+        raise ToolError("url must be the address of a web page, starting with https://.")
+    return wanted.strip()
+
+
+async def save_webpage(box: Toolbox, url: str, notify: Notify) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Downloads a web page, converts it with Docling, and saves it in the library."""
+    notify({"status": "Downloading the page…"})
+    report("api_request", service="Web page", method="GET", url=url, parameters={})
+    try:
+        final, page, _ = await fetch_page(box.client, url)
+    except DocumentError as error:
+        report("api_response", service="Web page", error=str(error))
+        raise ToolError(str(error)) from error
+    report("api_response", service="Web page", status=200, bytes=len(page))
+    notify({"status": "Converting the page with Docling…"})
+    origin = {"type": "web", "key": f"web:{url}", "url": url, **({"final_url": final} if final != url else {})}
+    try:
+        return await asyncio.to_thread(
+            box.assets.add_document, origin, "", lambda target: {
+                **convert_page(final, page, target), "url": final, "format": "html",
+                "original_sha256": hashlib.sha256(page).hexdigest(), "original_bytes": len(page),
+            },
+        )
+    except DocumentError as error:
+        raise ToolError(str(error)) from error
+
+
+async def read_webpage(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    url = web_address(arguments.get("url"))
+    asset = await asyncio.to_thread(box.assets.find, f"web:{url}", "unstructured")
+    saved = asset["versions"][-1] if asset else None
+    if saved and arguments.get("refresh") is not True and age_of(saved["created"]) < FRESH_FOR:
+        report_dataset("reused", asset, saved)
+        content = await asyncio.to_thread(describe_document, box, asset, saved, 3_000)
+        content["read"] = f"{age_text(saved['created'])}. Use refresh to read it again, if the user wants that."
+        return content, f"“{asset['title']}”, read {age_text(saved['created'])}"
+    asset, version = await save_webpage(box, url, notify)
+    report_dataset("created" if version["number"] == 1 else "updated", asset, version)
+    content = await asyncio.to_thread(describe_document, box, asset, version, 3_000)
+    content["note"] = ("Saved in the library. Use read_document for more text, to find a word, or to read or save a table. "
+                       "Text from the web can be wrong or out of date.")
+    return content, f"“{asset['title']}” saved in the library, {version['tables']} tables"
+
+
+async def save_document_table(
+    box: Toolbox, asset: dict[str, Any], version: dict[str, Any], number: int, title: str,
+) -> tuple[dict[str, Any], dict[str, Any], list[list[Any]]]:
+    """Saves a table of a document as a table of its own."""
+    rows = await asyncio.to_thread(box.library.table, box.assets.document_path(asset, version), number)
+    if len(rows) < 2:
+        raise ToolError(f"Table {number} has no rows below its header.")
+    columns, values = table_columns(rows)
+    recipe = {"type": "extracted", "table": number, "inputs": [{"id": asset["id"], "version": version["number"], "title": asset["title"]}]}
+    saved, saved_version = await asyncio.to_thread(
+        box.assets.add_table, title, columns, checked_rows(columns, values), recipe,
+        f"From {asset['origin'].get('url') or asset['title']}",
+    )
+    return saved, saved_version, values
+
+
+def table_columns(rows: list[list[str]]) -> tuple[list[dict[str, Any]], list[list[Any]]]:
+    """Columns for the rows of a document table: numbers where nearly all values are numbers, and text."""
+    header, body = rows[0], rows[1:]
+    names: list[str] = []
+    for index, name in enumerate(header, 1):
+        name = (name.strip() or f"column {index}")[:100]
+        while name.casefold() in {known.casefold() for known in names}:
+            name = f"{name} ({index})"
+        names.append(name)
+    columns = []
+    for index, name in enumerate(names):
+        values = [row[index].strip() for row in body if index < len(row) and row[index].strip()]
+        numeric = 0
+        for value in values:
+            try:
+                float(value.replace(",", "").replace("−", "-").rstrip(" *"))
+                numeric += 1
+            except ValueError:
+                pass
+        columns.append({"name": name, "kind": "number" if values and numeric >= 0.9 * len(values) else "text"})
+    cleaned = []
+    for row in body:
+        values = []
+        for column, value in zip(columns, [*row, *[""] * len(columns)]):
+            value = value.strip()
+            if column["kind"] == "number" and value:
+                try:
+                    value = float(value.replace(",", "").replace("−", "-").rstrip(" *"))
+                except ValueError:
+                    value = None
+            values.append(value or None)
+        cleaned.append(values)
+    return columns, cleaned
+
+
+async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    found = box.assets.resolve(arguments.get("document"), "unstructured")
+    if not found:
+        raise ToolError("There is no document with this document_id. Use list_assets to see them.")
+    asset, version = found
+    path = box.assets.document_path(asset, version)
+    report_dataset("used", asset, version)
+    try:
+        if arguments.get("table") is not None:
+            number = arguments["table"]
+            if type(number) is not int:
+                raise ToolError("table must be the number of a table, such as 2.")
+            rows = await asyncio.to_thread(box.library.table, path, number)
+            if not arguments.get("save_as"):
+                content = {"table": number, "header": rows[0], "rows": rows[1:MAX_TABLE_PREVIEW_ROWS + 1], "total_rows": len(rows) - 1}
+                if len(rows) - 1 > MAX_TABLE_PREVIEW_ROWS:
+                    content["note"] = f"These are the first {MAX_TABLE_PREVIEW_ROWS} rows. Use save_as to save the whole table."
+                return content, f"Table {number}: {count_rows(len(rows) - 1)}"
+            saved, saved_version, values = await save_document_table(box, asset, version, number, text_argument(arguments, "save_as"))
+            report_dataset("created", saved, saved_version)
+            content = {**describe_table_for_model(saved, saved_version), "first_rows": values[:10],
+                       "note": "Check the columns: cells that span rows or have notes may need cleaning with query_tables."}
+            return content, f"“{saved['title']}” saved, {count_rows(saved_version['rows'])}"
+        text = await asyncio.to_thread(box.library.text, path)
+        if arguments.get("find"):
+            found_text = passages(text, text_argument(arguments, "find"))
+            return {"document_id": reference(asset, version), "passages": found_text}, f"{len(found_text)} passages found"
+        part = arguments.get("part") or 1
+        parts = -(-len(text) // PART_CHARACTERS)
+        if type(part) is not int or not 1 <= part <= max(1, parts):
+            raise ToolError(f"part must be from 1 to {parts}.")
+        start = (part - 1) * PART_CHARACTERS
+        return {
+            "document_id": reference(asset, version), "part": part, "parts": parts, "text": text[start:start + PART_CHARACTERS],
+        }, f"Part {part} of {parts}"
+    except DocumentError as error:
+        raise ToolError(str(error)) from error
+
+
+async def list_assets(box: Toolbox, _arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    # Only the latest of each kind are read, however many there are.
+    tables = await asyncio.to_thread(box.assets.list_page, "structured", None, MAX_LISTED_ASSETS)
+    documents = await asyncio.to_thread(box.assets.list_page, "unstructured", None, MAX_LISTED_ASSETS)
+    listed = [
+        {**describe_table_for_model(asset, asset["versions"][-1]), "saved": age_text(asset["versions"][-1]["created"])}
+        for asset in tables["assets"]
+    ]
+    content: dict[str, Any] = {"tables": listed, "documents": [{
+        "document_id": reference(asset, asset["versions"][-1]), "title": asset["title"], "url": asset["origin"].get("url"),
+        "tables": asset["versions"][-1].get("tables"), "saved": age_text(asset["versions"][-1]["created"]),
+    } for asset in documents["assets"]]}
+    notes = [
+        f"These are the latest {len(found['assets'])} of {found['total']} {name}."
+        for found, name in ((tables, "tables"), (documents, "documents")) if found["total"] > len(found["assets"])
+    ]
+    if notes:
+        content["note"] = " ".join(notes)
+    total = documents["total"]
+    return content, f"{count_rows(tables['total']).replace('row', 'table')} and {total} {'document' if total == 1 else 'documents'}"
+
+
+async def clear_map(_box: Toolbox, _arguments: dict[str, Any], notify: Notify) -> Outcome:
+    notify({"clear": True})
+    return {"cleared": True}, "Map cleared"
+
+
+PLACE_SEARCH = ("nominatim", "open_meteo")
+AREA = {
+    "type": "string",
+    "description": "A country, state, district or city, such as 'Nigeria' or 'Bavaria, Germany', or the id of a place",
+}
+POINT = "A name such as 'Lyon, France', the id of a place, or coordinates such as '46.54, 10.14'."
+REPLACES = {
+    "type": "string",
+    "description": "The asset_id of a table that was made in a chat, to save a new version of it, such as with more rows",
+}
+COLUMNS = {
+    "type": "array", "description": "The columns, each with a name and a type. A choice also needs options",
+    "items": {
+        "type": "object", "required": ["name", "type"],
+        "properties": {
+            "name": {"type": "string"}, "type": {"type": "string", "enum": list(KINDS)},
+            "options": {"type": "array", "items": {"type": "string"}, "description": "For a choice, such as ['rent', 'buy']"},
+        },
+    },
+}
+REFRESH = {"type": "boolean", "description": "True to search again, only if the user asks for the latest data"}
+TOOLS = {tool.name: tool for tool in (
+    Tool(
+        "search_places", "Search places", "Looks up a place name and compares the matches, without moving the globe.",
+        "Look up a place by name. Returns up to 5 matches with their type and an id, without moving the globe. "
+        "Use it when a name is ambiguous.",
+        {"query": {"type": "string", "description": "A name that OpenStreetMap knows, such as 'Lyon, France'"}},
+        ("query",), (PLACE_SEARCH,), search_places, ("wikidata",),
+    ),
+    Tool(
+        "show_place", "Show place", "Moves the globe to a place and highlights it.",
+        "Move the globe to one place and highlight its border or route. Returns what is really shown, "
+        "which may differ from what you meant, and the other matches.",
+        {"place": {"type": "string", "description": "A name such as 'Lyon, France', or the id of a place"}},
+        ("place",), (PLACE_SEARCH,), show_place, ("wikidata",),
+    ),
+    Tool(
+        "find_features", "Find map features", "Finds everything of one kind in an area, such as airports or oil wells.",
+        "Find all features with certain OpenStreetMap tags, either in one or more areas, or within a distance of a "
+        "place with near and radius_km. That also gives the distance of each result. Searches are slow, so search "
+        "all areas in one call. For a region without a border, such as an oil basin, list the counties or "
+        "states that it covers. Good for physical things such as "
+        'airports {"aeroway": "aerodrome"}, hospitals {"amenity": "hospital"}, power plants {"power": "plant"}, '
+        'oil wells {"man_made": "petroleum_well"} or water wells {"man_made": "water_well"}. Returns the number '
+        "found, some names, and an asset_id for show_markers. Earlier results are reused for a day.",
+        {
+            "title": {"type": "string", "description": "What the results are, in the plural, such as 'Airports'"},
+            "tags": {
+                "type": "object", "additionalProperties": {"type": "string"},
+                "description": "OpenStreetMap tags that must all match. Use '*' to accept any value.",
+            },
+            "areas": {
+                "type": "array", "items": {"type": "string"},
+                "description": f"1 to {MAX_AREAS} areas, such as ['Nigeria'] or ['Ector County, Texas', 'Lea County, New Mexico']",
+            },
+            "near": {"type": "string", "description": f"{POINT} Use this with radius_km, instead of areas."},
+            "radius_km": {"type": "number", "description": f"The distance from near, up to {MAX_RADIUS_KM}"},
+            "refresh": REFRESH,
+        },
+        ("title", "tags"), (("nominatim",), ("overpass",)), find_features,
+    ),
+    Tool(
+        "search_wikidata", "Search Wikidata", "Finds notable things of one kind in an area, such as oil fields or volcanoes.",
+        "Find notable things of one kind with a location in an area, with Wikidata. For things without a place, "
+        "such as periods or people, use query_wikidata. Good for things that have a name and an "
+        "article, such as oil fields, volcanoes, castles, museums or universities. Returns the number found, "
+        "some names, the kind that was used, and an asset_id for show_markers. Earlier results are reused for a day.",
+        {
+            "title": {"type": "string", "description": "What the results are, in the plural, such as 'Oil fields'"},
+            "kind": {
+                "type": "string",
+                "description": "The kind in English, in the singular, such as 'oil field', or the id of a kind from an earlier search",
+            },
+            "area": AREA, "refresh": REFRESH,
+        },
+        ("title", "kind", "area"), (("nominatim",), ("wikidata",)), search_wikidata,
+    ),
+    Tool(
+        "show_markers", "Show markers", "Puts search results on the globe, as dots or as hexagons when there are many.",
+        "Show the results of find_features or search_wikidata on the globe, together with the outline of the "
+        "area if there is only one. Many results are grouped into hexagons until the user zooms in. Replaces earlier markers. To compare searches, pass several in one call.",
+        {
+            "assets": {
+                "type": "array", "items": {"type": "string"},
+                "description": "One or more asset_id values from earlier searches",
+            },
+            "keep_existing": {"type": "boolean", "description": "True to keep the markers that are already shown"},
+        },
+        ("assets",), (), show_markers,
+    ),
+    Tool(
+        "measure_distance", "Measure distance", "Calculates the distance in a straight line between places.",
+        "Calculate the distance in km, in a straight line, from one place to one or more others. For the distance of "
+        "every row in a table, use query_tables with distance_km instead.",
+        {
+            "from": {"type": "string", "description": POINT},
+            "to": {"type": "array", "items": {"type": "string"}, "description": f"1 to {MAX_AREAS} places. {POINT}"},
+        },
+        ("from", "to"), (PLACE_SEARCH,), measure_distance, ("wikidata",),
+    ),
+    Tool(
+        "draw_circle", "Draw circle", "Draws a circle with a radius in km around a place.",
+        "Draw a circle on the globe around a place. It replaces earlier circles, and stays until clear_map. "
+        "show_markers already draws the circle of a search with near.",
+        {
+            "center": {"type": "string", "description": POINT},
+            "radius_km": {"type": "number", "description": "The radius in km"},
+            "keep_existing": {"type": "boolean", "description": "True to keep the circles that are already shown"},
+        },
+        ("center", "radius_km"), (PLACE_SEARCH,), draw_circle, ("wikidata",),
+    ),
+    Tool(
+        "create_table", "Create table", "Makes a new table with the columns and rows that you ask for.",
+        "Create and save a new table from values that the user gave, or that tools returned. It can also be empty. "
+        "A choice column only accepts its options. A coordinate column holds a position, such as '46.54, 10.13': "
+        "never guess one, look the address up with search_places. Tables with a coordinate can be shown on the globe. "
+        "To make a table from saved results, use query_tables with save_as instead: it copies all values exactly.",
+        {
+            "title": {"type": "string", "description": "A short name for the table"},
+            "columns": COLUMNS,
+            "rows": {
+                "type": "array", "items": {},
+                "description": "Each row is a list with one value per column, in the same order, or an object with "
+                "column names. Use null for unknown values",
+            },
+            "replaces": REPLACES,
+        },
+        ("title", "columns"), (), create_table,
+    ),
+    Tool(
+        "edit_table", "Edit table", "Adds, changes and deletes rows and columns of a table made in a chat or the app.",
+        "Change a table that was made with create_table, query_tables or in the app, and save it as a new version. "
+        "Rows are chosen with a SQL condition on the table as it was before this edit, such as name = 'Casa Rossa'. "
+        "Use list_assets or query_tables first to see the columns and values.",
+        {
+            "asset": {"type": "string", "description": "The asset_id of the table"},
+            "add_rows": {"type": "array", "items": {"type": "object"}, "description": "New rows, as objects with column names"},
+            "update": {
+                "type": "array", "description": "Changes, such as [{\"where\": \"name = 'Casa Rossa'\", \"set\": {\"price\": 450000}}]",
+                "items": {"type": "object", "properties": {"where": {"type": "string"}, "set": {"type": "object"}}},
+            },
+            "delete_where": {"type": "string", "description": "A SQL condition for the rows to delete"},
+            "add_columns": COLUMNS,
+            "remove_columns": {"type": "array", "items": {"type": "string"}},
+            "rename_columns": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Old names to new names"},
+            "change_columns": {**COLUMNS, "description": "New types or options for existing columns. The values must fit"},
+        },
+        ("asset",), (), edit_table,
+    ),
+    Tool(
+        "query_tables", "Query tables", "Filters, calculates and combines saved tables, and can save the result.",
+        "Read, filter, count, sort or combine saved tables with one SELECT statement in DuckDB SQL. The tables are "
+        "called t1, t2 and so on, in the order of assets. Quote column names with special characters, such as "
+        '"addr:city". distance_km(lat1, lon1, lat2, lon2) gives the distance in km. A coordinate column has '
+        "coordinate.latitude and coordinate.longitude. Returns the first "
+        f"{MAX_PREVIEW_ROWS} rows. With save_as, the result becomes a new table. Keep latitude, longitude, name and "
+        "url in it, so that show_markers can show it.",
+        {
+            "assets": {"type": "array", "items": {"type": "string"}, "description": "The asset_id of each table"},
+            "sql": {
+                "type": "string",
+                "description": "Such as: SELECT name, latitude, longitude, url, round(distance_km(latitude, longitude, "
+                "46.54, 10.14), 1) AS distance_km FROM t1 WHERE distance_km <= 50 ORDER BY distance_km",
+            },
+            "save_as": {"type": "string", "description": "A name, to save the result as a new table"},
+            "replaces": REPLACES,
+        },
+        ("assets", "sql"), (), query_tables,
+    ),
+    Tool(
+        "make_chart", "Make chart", "Draws a histogram, bar, line or scatter chart of a saved table.",
+        "Draw a chart of a saved table in the chat. histogram: how the numbers in x are spread. bar: how many rows "
+        "have each value of x, or an aggregate of y for each value of x. line: y, or the number of rows, along x "
+        "when x is a date or a number. scatter: x against y, both numbers. Returns the numbers behind the chart. "
+        "For rows of a search with a position, the user can click a bar to see those rows on the globe.",
+        {
+            "asset": {"type": "string", "description": "The asset_id of the table"},
+            "type": {"type": "string", "enum": list(CHART_KINDS)},
+            "x": {"type": "string", "description": "A column name"},
+            "y": {"type": "string", "description": "A column with numbers, for aggregate, line or scatter"},
+            "aggregate": {"type": "string", "enum": list(AGGREGATES), "description": "What to calculate of y for a bar or line. Default: count of rows"},
+            "where": {"type": "string", "description": "Optional SQL condition to use only some rows, such as distance_km < 20"},
+            "bins": {"type": "integer", "description": "For a histogram: about how many bars. Default: chosen from the number of rows"},
+            "limit": {"type": "integer", "description": "For a bar chart: how many groups, up to 30. Default 15"},
+            "order": {"type": "string", "enum": ["value", "label"], "description": "For a bar chart: largest first, or by label"},
+            "title": {"type": "string", "description": "A short title"},
+        },
+        ("asset", "type", "x"), (), chart,
+    ),
+    Tool(
+        "query_wikidata", "Query Wikidata", "Runs a SPARQL query on Wikidata, or looks up the ids of items and properties.",
+        "Query Wikidata with SPARQL, for anything it knows, also things without a place, such as geological periods, "
+        "elements or people. First use find to look up the ids of items and properties by name. The result is saved as "
+        "a table with an asset_id, and the first rows are returned. Item columns hold ids such as Q42; add "
+        "SERVICE wikibase:label { bd:serviceParam wikibase:language \"en,mul\". } and ?xLabel for names (mul holds the names of many items). Coordinates "
+        "(P625) become latitude and longitude, so the rows can be shown on the globe. Results are reused for a day.",
+        {
+            "find": {"type": "string", "description": "A name to look up ids for, such as 'geochronological unit' or 'start time'"},
+            "sparql": {
+                "type": "string",
+                "description": "A SELECT query, such as: SELECT ?unit ?unitLabel ?start WHERE { ?unit wdt:P31/wdt:P279* "
+                "wd:Q4005761. OPTIONAL { ?unit wdt:P580 ?start. } SERVICE wikibase:label { bd:serviceParam "
+                "wikibase:language \"en,mul\". } } LIMIT 500",
+            },
+            "title": {"type": "string", "description": "What the rows are, such as 'Geological periods'"},
+            "refresh": REFRESH,
+        },
+        (), (("wikidata",),), query_wikidata,
+    ),
+    Tool(
+        "search_web", "Search the web", "Searches the web, or only Wikipedia when no web search is set up.",
+        "Search the web for pages about a topic. Returns titles, addresses and short snippets. Snippets are not "
+        "enough to answer from: read the best page with read_webpage.",
+        {"query": {"type": "string", "description": "What to search for, such as 'geologic time scale'"}},
+        ("query",), (("web_search",),), search_web,
+    ),
+    Tool(
+        "read_webpage", "Read web page", "Reads a web page, converts it with Docling, and saves it in the library.",
+        "Read a web page that the user named or that search_web found. It is converted with Docling and saved in the "
+        "library as a document. Returns its title, outline, tables and the start of its text, and a document_id for "
+        "read_document. Pages are reused for a day. Only web pages, not PDFs.",
+        {"url": {"type": "string", "description": "The address, starting with https://"}, "refresh": REFRESH},
+        ("url",), (("web_pages",),), read_webpage,
+    ),
+    Tool(
+        "read_document", "Read document", "Reads more of a saved document, finds words in it, or turns its tables into tables.",
+        "Read a document from the library: a part of its text, the passages with a word, or one of its tables. With "
+        "table and save_as, the table becomes a saved table with an asset_id, for query_tables, make_chart and the globe.",
+        {
+            "document": {"type": "string", "description": "The document_id"},
+            "part": {"type": "integer", "description": "Which part of the text, from 1"},
+            "find": {"type": "string", "description": "A word or name to find in the text"},
+            "table": {"type": "integer", "description": "The number of a table, from the list of tables"},
+            "save_as": {"type": "string", "description": "With table: a name, to save the table"},
+        },
+        ("document",), (), read_document,
+    ),
+    Tool(
+        "list_assets", "List assets", "Lists the saved tables and documents, also those of other sessions.",
+        "List the saved tables with their asset_id and columns, and the documents with their document_id, including "
+        "those from other sessions. "
+        "Use it when the user refers to a table that this conversation doesn't mention.",
+        {}, (), (), list_assets,
+    ),
+    Tool(
+        "clear_map", "Clear map", "Removes the markers, circles and the highlighted place.",
+        "Remove all markers, circles and the highlighted place from the globe.", {}, (), (), clear_map,
+    ),
+)}

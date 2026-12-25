@@ -1,0 +1,28 @@
+# The app creates and updates .local/config/models.yaml when you use the Models panel.
+# To write it by hand, copy this file to .local/config/models.yaml. Git ignores models.yaml in every folder.
+#
+# Ollama and LM Studio don't need an entry: the app finds them when they are running.
+
+# The model in use. The app updates this when you choose a model.
+# default: Gateway
+
+models:
+  # Any OpenAI-compatible API. ${NAME} reads the key from an environment variable,
+  # which is safer than writing the key here.
+  - name: Gateway
+    url: https://gateway.example.com/v1
+    model: my-model
+    api_key: ${GATEWAY_API_KEY}
+
+  # Without a "model", every model on the server is listed, with names like "Workstation/llama3.2".
+  # - name: Workstation
+  #   url: http://192.168.1.20:11434/v1
+
+# How much a model thinks: off, on, minimal, low, medium, high, xhigh or max.
+# Models that aren't listed use the server's default.
+# thinking:
+#   Gateway: low
+#   Workstation/llama3.2: "off"
+
+# How long Ollama keeps an unused model in memory, from 1 to 1440 minutes. The default is 30.
+# keep_loaded_minutes: 10

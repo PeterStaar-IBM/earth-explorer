@@ -1,0 +1,55 @@
+# Tools
+
+A **tool** is something a chat model can do, often with an online [service](services.md). You can turn each tool on or off; a model only gets the tools that are on, and a tool is off when a service that it needs is off.
+
+Type `/tools` to see what a model can do:
+
+| Tool | What it does |
+| --- | --- |
+| `search_places` | Compares the places that match a name |
+| `show_place` | Moves the globe to a place |
+| `find_features` | Finds things on the map, such as airports or oil wells, in areas or within a distance of a place |
+| `search_wikidata` | Finds things with an article, such as oil fields or volcanoes |
+| `show_markers` | Shows results on the globe, with a list beside it |
+| `measure_distance` | Calculates the distance between places, in a straight line |
+| `draw_circle` | Draws a circle with a radius around a place |
+| `create_table` | Makes a new table from values that you give |
+| `edit_table` | Adds, changes and deletes rows and columns of a table |
+| `query_tables` | Filters, calculates and combines tables, and can save the result |
+| `make_chart` | Draws a histogram, bar, line or scatter chart of a table |
+| `query_wikidata` | Runs a SPARQL query on Wikidata and saves the rows as a table, or looks up ids of items and properties |
+| `search_web` | Searches the web |
+| `read_webpage` | Reads a web page, converts it with Docling, and saves it in the library |
+| `read_document` | Reads more of a document, finds words in it, or saves one of its tables as a table |
+| `list_assets` | Finds tables and documents, also from other sessions |
+| `clear_map` | Removes everything from the map |
+
+Good to know:
+
+- A model can take up to 10 steps for one question. The chat shows each tool it uses and what came out.
+- Click a result to fly to it, or **Source** to open its page in your browser.
+- More than 300 results are grouped into hexagons: the darker, the more results. Zoom in or click a hexagon to see single dots.
+- **Results are often incomplete.** Volunteers edit OpenStreetMap and Wikidata, and a search loads at most 100,000 results from OpenStreetMap or 2,000 from Wikidata.
+- The public Overpass server is often busy. The app waits and tries again up to three times.
+
+| Tool | Needs | Better with |
+| --- | --- | --- |
+| `search_places`, `show_place`, `measure_distance`, `draw_circle` | Nominatim or Open-Meteo | Wikidata |
+| `find_features` | Nominatim and Overpass | – |
+| `search_wikidata` | Nominatim and Wikidata | – |
+| `query_wikidata` | Wikidata | – |
+| `search_web` | Web search | – |
+| `read_webpage` | Web pages | – |
+| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `clear_map` | – | – |
+
+## Wikidata queries
+
+A model can write SPARQL for anything in Wikidata, also things without a place, such as "a table of all geological ages with their start and end". You can also give it a query. It looks up the ids it needs, and the rows become a table: items become ids with a link, numbers stay numbers, and coordinates become `latitude` and `longitude`.
+
+## Tables that tools make
+
+`find_features`, `search_wikidata` and `query_wikidata` save their results as tables, and `create_table`, `edit_table`, `query_tables` and `read_document` can make new tables. A tool answers the model with a reference such as `3f0c1a2b_v1`, which other tools and the chat links use. The same search within a day uses the saved table; a new search makes a new version of it.
+
+`list_assets` shows the model the latest 40 tables and 40 documents, with their totals.
+
+A test checks that every tool of `src/backend/earth_explorer/tools.py` is in this document (`tests/backend/test_docs.py`). To add a tool, see [development.md](development.md#add-a-tool).

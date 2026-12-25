@@ -1,0 +1,74 @@
+# The documentation site: docs/ as it is, built with MkDocs Material.
+# Build and look at it:  uvx --from mkdocs-material==9.8.3 mkdocs serve
+# .github/workflows/docs.yml builds it on every push, and publishes it to GitHub Pages from main.
+site_name: Earth Explorer
+site_description: A desktop 3D globe that you fly by typing, with chat models, tables and documents.
+site_url: https://peterstaar-ibm.github.io/earth-explorer/
+repo_url: https://github.com/PeterStaar-IBM/earth-explorer
+repo_name: PeterStaar-IBM/earth-explorer
+edit_uri: edit/main/docs/
+docs_dir: docs
+strict: true
+
+# A test checks that every document of docs/ is in this menu (tests/backend/test_docs.py).
+nav:
+  - Home: README.md
+  - Using it:
+      - Setup: setup.md
+      - Guide: guide.md
+      - Commands: commands.md
+      - Tools: tools.md
+      - Services and settings: services.md
+  - How it works:
+      - Architecture: architecture.md
+      - Your data: data.md
+      - Database: database.md
+      - Session logs: sessions.md
+      - API: api.md
+      - Code: code.md
+  - Changing it:
+      - Development: development.md
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      toggle:
+        icon: material/weather-night
+        name: Dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Light mode
+  features:
+    - navigation.sections
+    - navigation.top
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+
+# Broken links and anchors stop the build.
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn

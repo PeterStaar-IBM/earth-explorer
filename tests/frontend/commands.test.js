@@ -1,0 +1,95 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { COMMANDS, parseInput, suggestCommands, helpText } = require("../../src/frontend/renderer/commands");
+
+test("plain text and travel phrases search for a place", () => {
+  for (const input of ["Paris", "show me Paris", "GO TO  Paris", " fly to Paris "]) {
+    assert.deepEqual(parseInput(input), { name: "go", argument: "Paris", plain: input.trim() });
+  }
+  for (const input of ["/go Paris", "/GO  Paris"]) {
+    assert.deepEqual(parseInput(input), { name: "go", argument: "Paris" });
+  }
+  assert.equal(parseInput("   "), null);
+});
+
+test("slash commands are never searched as places", () => {
+  assert.deepEqual(parseInput("/zoom IN"), { name: "zoom", argument: "in" });
+  for (const input of ["/bye", "/quit", "/exit"]) {
+    assert.equal(parseInput(input).name, "bye");
+  }
+  assert.deepEqual(parseInput("/model"), { name: "model", argument: "" });
+  for (const [input, name] of [["/models", "model"], ["/services", "services"], ["/tools", "tools"]]) {
+    assert.deepEqual(parseInput(input), { name, argument: "" });
+  }
+  assert.deepEqual(parseInput("/model Ollama/qwen"), { name: "model", argument: "Ollama/qwen" });
+  for (const input of ["/", "/nope", "/nope Paris", "/new", "/switch"]) {
+    assert.match(parseInput(input).error, /Unknown command/);
+  }
+  for (const input of ["/go", "/zoom", "/zoom sideways", "/bye now"]) {
+    assert.match(parseInput(input).error, /^Usage: /);
+  }
+});
+
+test("a command can have subcommands", () => {
+  // Without a subcommand, a command does its default one.
+  for (const input of ["/sessions", "/session", "/SESSIONS  "]) {
+    assert.deepEqual(parseInput(input), { name: "sessions", subcommand: "list", argument: "" });
+  }
+  assert.deepEqual(parseInput("/sessions list"), { name: "sessions", subcommand: "list", argument: "" });
+  assert.deepEqual(parseInput("/sessions NEW"), { name: "sessions", subcommand: "new", argument: "" });
+  assert.deepEqual(parseInput("/sessions switch"), { name: "sessions", subcommand: "switch", argument: "" });
+  assert.deepEqual(parseInput("/session switch  Swiss Lakes "), { name: "sessions", subcommand: "switch", argument: "Swiss Lakes" });
+  const unknown = parseInput("/sessions delete");
+  assert.match(unknown.error, /^Unknown subcommand \/sessions delete\./);
+  for (const usage of ["/sessions list", "/sessions new", "/sessions switch [part of its name]"]) {
+    assert.ok(unknown.error.includes(usage), usage);
+  }
+  for (const input of ["/sessions new now", "/sessions list all"]) {
+    assert.match(parseInput(input).error, /^Usage: \/sessions (new|list)$/);
+  }
+  // A command without subcommands still takes its whole argument.
+  assert.deepEqual(parseInput("/go New York"), { name: "go", argument: "New York" });
+});
+
+test("suggestions match the command being typed", () => {
+  assert.equal(suggestCommands("/").length, COMMANDS.length);
+  assert.deepEqual(suggestCommands("/h").map(({ text }) => text), ["/home", "/help"]);
+  assert.deepEqual(suggestCommands("/go "), []);
+  assert.deepEqual(suggestCommands("Paris"), []);
+  // A command with subcommands completes with a space, so that its subcommands appear.
+  assert.deepEqual(suggestCommands("/sess").map(({ text, usage }) => [text, usage]),
+    [["/sessions ", "/sessions [list|new|switch]"]]);
+});
+
+test("suggestions show the subcommands after the command", () => {
+  for (const input of ["/sessions ", "/session ", "/sessions  "]) {
+    assert.deepEqual(suggestCommands(input).map(({ text }) => text),
+      ["/sessions list", "/sessions new", "/sessions switch"], input);
+  }
+  assert.deepEqual(suggestCommands("/sessions s").map(({ text, usage, description }) => [text, usage, description]),
+    [["/sessions switch", "/sessions switch [part of its name]", "Switch to another session, or show the menu"]]);
+  assert.deepEqual(suggestCommands("/sessions SW").map(({ text }) => text), ["/sessions switch"]);
+  for (const input of ["/sessions x", "/sessions switch ", "/sessions switch Swiss", "/go Paris", "/nope "]) {
+    assert.deepEqual(suggestCommands(input), [], input);
+  }
+});
+
+test("help lists the commands with their subcommands, or one group", () => {
+  const help = helpText();
+  for (const { name } of COMMANDS) {
+    assert.ok(help.includes(`/${name}`), name);
+  }
+  for (const usage of ["/sessions list", "/sessions new", "/sessions switch [part of its name]"]) {
+    assert.ok(help.includes(`\n\u00a0\u00a0\u00a0\u00a0${usage}: `), usage);
+  }
+  assert.ok(help.includes("/help [command]"));
+  for (const topic of ["sessions", "/sessions", "SESSION"]) {
+    const group = helpText(topic);
+    assert.match(group, /^\/sessions \[list\|new\|switch\]: /, topic);
+    assert.ok(group.includes("/sessions switch [part of its name]"));
+    assert.ok(!group.includes("/go"));
+  }
+  assert.match(helpText("zoom"), /^\/zoom in\|out: Zoom in or out$/);
+  assert.match(helpText("nope"), /^Unknown command \/nope\. Type \/help to see the commands\.$/);
+  assert.deepEqual(parseInput("/help sessions"), { name: "help", argument: "sessions" });
+});

@@ -23,4 +23,6 @@ jobs:
       - run: npm run setup
       - run: npm test
       - run: npm audit
-      - run: uv audit --project backend --locked --no-default-groups
+      # GHSA-rr9w-vmjp-9cg9: Pillow ImageMath, with no fixed version yet. Neither the app nor its packages use
+      # ImageMath. The skip ends by itself when a fix comes out: then update Pillow.
+      - run: uv audit --project src/backend --locked --no-default-groups --ignore-until-fixed GHSA-rr9w-vmjp-9cg9

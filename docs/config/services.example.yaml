@@ -1,0 +1,27 @@
+# The app creates and updates .local/config/services.yaml when you use /services and /tools.
+# To write it by hand, copy this file to .local/config/services.yaml. Git ignores services.yaml in every folder.
+#
+# Only what differs from the defaults is needed. Each service is on, with its default URL, unless it says
+# otherwise here. Environment variables such as EARTH_EXPLORER_OVERPASS_URL also change a URL.
+
+services:
+  # Your own Overpass server instead of the public one.
+  overpass:
+    url: https://overpass.example.com/api/interpreter
+
+  # Searching the whole web. Without a key the app searches only Wikipedia.
+  # ${NAME} reads the key from an environment variable, which is safer than writing the key here.
+  web_search:
+    url: https://api.search.brave.com/res/v1/web/search
+    api_key: ${BRAVE_SEARCH_API_KEY}
+
+  # A service that is turned off.
+  # open_meteo:
+  #   enabled: false
+
+  # The other services: nominatim, wikidata, web_pages (reading web pages). map_tiles can't be changed.
+
+# Tools that a chat model may not use. All tools are on unless they are turned off here.
+tools:
+  # query_wikidata:
+  #   enabled: false

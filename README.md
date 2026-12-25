@@ -1,133 +1,56 @@
-# Earth Explorer (Desktop)
+# 🌍 Earth Explorer
 
-A desktop globe explorer using Electron + CesiumJS + FastAPI with:
+**Type a place name and fly there.** Earth Explorer is a desktop 3D globe that takes you from orbit to street level, and highlights countries, cities and rivers along the way.
 
-- OpenStreetMap cartography
-- Continuous zoom from globe scale toward street scale
-- Right-side chat panel for navigation commands (for example: `show me Paris`)
-- Python backend query API
-- Shape rendering for countries, rivers, and regions when geometry is available
+![Earth Explorer after searching for Switzerland, with the country highlighted](docs/images/switzerland.jpg)
 
-## Setup
+- **Fly by typing:** `show me Paris`, `go to Mount Everest`, or just `Switzerland`
+- **Use commands:** type `/` to see them all
+- **See shapes, not just pins:** borders and rivers are drawn on the globe when OpenStreetMap has them
+- **Zoom all the way in:** OpenStreetMap detail from the whole planet down to single streets
+- **No API keys needed:** maps and search use free, public services
+- **Chat with your own model:** optionally connect Ollama, LM Studio or any OpenAI-compatible API
+- **Ask for many places at once:** with a model, try `show the airports in Switzerland`
+- **Mine PDFs for places:** optional command-line tools extract location names from documents
 
-Use the Node 26 LTS version in [`.node-version`](.node-version) with its bundled npm. Install
-[uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.13 or later. uv selects the
-Python version in [`backend/.python-version`](backend/.python-version).
+## Quick start
 
-From this directory:
+You need [Node.js](https://nodejs.org/) 26.14 or a later 26.x release, and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.13 or later. uv takes care of Python for you.
 
 ```bash
+git clone https://github.com/PeterStaar-IBM/earth-explorer.git
+cd earth-explorer
 npm run setup
-```
-
-Setup installs the locked npm and Python dependencies and verifies the Electron launcher and Cesium assets.
-
-## Run
-
-```bash
 npm start
 ```
 
-Electron starts its own FastAPI process on a private loopback port. The search form becomes available
-when the backend is ready. Expand **Diagnostics** in the globe panel to see map and search logs.
+Maps and search need an internet connection. See [docs/setup.md](docs/setup.md) for more.
 
-## Commands
+**Your data** is in `.local/` in this folder: settings, tables, documents, sessions, and what you deleted. Git ignores it, and only you can read it. See [docs/data.md](docs/data.md).
 
-You can type:
+If you used Earth Explorer before 25 December 2026, close it and run `src/scripts/move-legacy-data.sh`: the app no longer reads the old data. It is moved aside, not deleted.
 
-- `show me <place>`
-- `go to <place>`
-- `fly to <place>`
-- or just a place name
+## What you can do
 
-Chat requests go to backend query endpoint:
+- **Fly:** type a place name, `show me Paris`, or `/go Mount Everest`. Type `/` for all [commands](docs/commands.md).
+- **Ask a chat model:** type `/model` to choose one, then ask *"What is the highest mountain in Switzerland? Show it to me."* The model uses [tools](docs/tools.md) to search and to change the map. See [chat models](docs/guide.md#chat-models).
+- **Keep tables:** searches are saved as tables. Type `/assets` to open, edit, chart and query them, or show them on the globe. See [tables](docs/guide.md#tables).
+- **Read web pages:** type `/library` to add a page; Docling converts it, and its tables can become tables of your own. See [library](docs/guide.md#library).
+- **Work in sessions:** each session has its own chat and map, and continues after a restart. Type `/sessions` to see what happened, step by step. See [sessions](docs/guide.md#sessions).
+- **Choose your services:** type `/services` to see them, and to use your own addresses or a web search key. See [services](docs/services.md).
 
-- `POST /api/query`
+## Documentation
 
-Example body:
+| | |
+| --- | --- |
+| Using it | [Setup](docs/setup.md) · [Guide](docs/guide.md) · [Commands](docs/commands.md) · [Tools](docs/tools.md) · [Services and settings](docs/services.md) |
+| How it works | [Architecture](docs/architecture.md) · [Data](docs/data.md) · [Database](docs/database.md) · [Session logs](docs/sessions.md) · [API](docs/api.md) · [Code](docs/code.md) |
+| Changing it | [Development](docs/development.md): tests, and how to add a migration, a command or a tool |
 
-```json
-{ "action": "geocode", "q": "France" }
-```
+The documentation is also a website: <https://peterstaar-ibm.github.io/earth-explorer/>.
 
-Response includes point coordinates and, when available, GeoJSON geometry (`Polygon`, `MultiPolygon`, `LineString`, etc.).
-The frontend renders geometry overlays and flies camera to the shape extent.
+Run the tests with `npm test`. They need no internet connection.
 
-## Manual backend run (optional)
+## Credits
 
-```bash
-uv run --project backend --locked uvicorn backend.main:app --host 127.0.0.1 --port 8000
-```
-
-## Offline PDF Processing (Docling)
-
-The standalone document tools use the optional `documents` dependency group. The first run with
-this group installs the document and inference libraries.
-
-```bash
-uv run --project backend --locked --group documents python backend/scripts/process_pdf_docling.py \
-  --input /absolute/path/to/file.pdf \
-  --output-dir backend/output
-```
-
-Output file format:
-
-- `backend/output/<input-stem>.docling.json`
-
-## Offline Location Extraction (Docling JSON -> CSV via GLiNER2)
-
-Standalone script:
-
-```bash
-uv run --project backend --locked --group documents python backend/scripts/extract_locations_gliner2.py \
-  --input-json backend/output/<input-stem>.docling.json \
-  --output-csv backend/output/<input-stem>.locations.csv
-```
-
-Notes:
-
-- First run downloads the GLiNER2 model from Hugging Face.
-- Default model: `fastino/gliner2-base-v1` (override with `--model`).
-- Default labels include cities, countries, rivers, oil fields, and related location types.
-
-## Offline Location Extraction (Docling JSON -> CSV via NuExtract2)
-
-Standalone script:
-
-```bash
-uv run --project backend --locked --group documents python backend/scripts/extract_locations_nuextract2.py \
-  --input-json backend/output/<input-stem>.docling.json \
-  --output-csv backend/output/<input-stem>.nuextract.locations.csv
-```
-
-Notes:
-
-- Default model: `numind/NuExtract-2.0-2B` (override with `--model`).
-- First run downloads model weights from Hugging Face.
-
-## Offline Location Extraction (Docling JSON -> CSV via GPT-OSS on LM Studio)
-
-Standalone script:
-
-```bash
-uv run --project backend --locked --group documents python backend/scripts/extract_locations_gpt_oss_lmstudio.py \
-  --input-json backend/output/<input-stem>.docling.json \
-  --output-csv backend/output/<input-stem>.gptoss.locations.csv \
-  --model openai/gpt-oss-20b \
-  --base-url http://127.0.0.1:1234/v1
-```
-
-Notes:
-
-- Ensure LM Studio is running with an OpenAI-compatible local server enabled.
-- Ensure the selected GPT-OSS model is loaded in LM Studio.
-
-## Map and geocoding services
-
-- Street-level map detail requires access to the OpenStreetMap tile service.
-- Location searches use [Nominatim](https://operations.osmfoundation.org/policies/nominatim/) with [Open-Meteo](https://open-meteo.com/en/docs/geocoding-api) as a fallback.
-- Set `EARTH_EXPLORER_NOMINATIM_URL` or `EARTH_EXPLORER_OPEN_METEO_URL` before starting the app to change a geocoding endpoint. Set `EARTH_EXPLORER_USER_AGENT` to identify your application to the geocoding providers.
-
-## Verify
-
-Run `npm test` after setup. The smoke test starts the backend and submits searches against local provider fixtures.
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). Globe by [CesiumJS](https://cesium.com/platform/cesiumjs/). Search by [Nominatim](https://nominatim.org/), [Open-Meteo](https://open-meteo.com/), [Overpass](https://overpass-api.de/) and [Wikidata](https://www.wikidata.org/). The public services have usage policies ([tiles](https://operations.osmfoundation.org/policies/tiles/), [Nominatim](https://operations.osmfoundation.org/policies/nominatim/)), so use your own endpoints for heavy traffic.
