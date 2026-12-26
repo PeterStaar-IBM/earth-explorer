@@ -41,7 +41,7 @@ class DataHomeTest(unittest.TestCase):
         (settings / "config").mkdir(parents=True)
         self.prepare(settings)
         used = self.base / "used"
-        for name in ("config", "db", "assets", "sessions", "staging", "trash", "backups", "_legacy"):
+        for name in ("config", "db", "assets", "sessions", "staging", "trash", "backups", "thumbnails", "_legacy"):
             (used / name).mkdir(parents=True)
         (used / "app.lock").write_text("123\n")
         self.prepare(used)

@@ -1,6 +1,9 @@
 // One session: its chat, what the model remembers, and what is on its map.
 // Sessions that aren't on screen keep working, and are up to date when they are shown again.
-function createConversation({ id, title = null, started = false, call, debug, onChange, onMap, onTable, onDocument, onChart }) {
+function createConversation({
+  id, title = null, started = false, call, debug, onChange, onMap, onTable, onDocument, onChart, onCollection,
+  home = () => "", screen = () => null,
+}) {
   const element = document.createElement("section");
   element.className = "chat-log";
   element.setAttribute("aria-label", "Messages");
@@ -46,11 +49,11 @@ function createConversation({ id, title = null, started = false, call, debug, on
   }
 
   // Adds an entry to this session's log file. Problems only show up in the diagnostics.
-  // Commands that only open a panel don't start a file by themselves.
+  // Commands that only open a panel don't start a file by themselves. Returns when the entry is saved, or not.
   function record(entry, data) {
     conversation.updated = Date.now();
     const saved = conversation.started ? call("logEntry", id, entry, data) : call("holdEntry", id, entry);
-    saved.catch((error) => debug(`Could not save to the session log: ${error.message}`, "error"));
+    return saved.catch((error) => debug(`Could not save to the session log: ${error.message}`, "error"));
   }
 
   function setStatus(text) {
@@ -70,10 +73,29 @@ function createConversation({ id, title = null, started = false, call, debug, on
     }
   }
 
+  // A command that only opens a view is one quiet line. Other commands show their paths short; the tooltip has
+  // the whole command.
   function addBubble(text, role) {
     const bubble = document.createElement("div");
-    bubble.className = `msg ${role}`;
-    bubble.textContent = text;
+    const view = role === "user" ? openedView(text) : null;
+    if (view && element.lastElementChild?.matches(".msg.quiet") && element.lastElementChild.textContent === `Opened ${view}`) {
+      // The same view again, right after: one line is enough.
+      return element.lastElementChild;
+    }
+    if (view) {
+      bubble.className = "msg quiet";
+      bubble.textContent = `Opened ${view}`;
+      bubble.title = text;
+    } else if (role === "user" && text.trim().startsWith("/")) {
+      bubble.className = "msg user command";
+      bubble.textContent = shortCommand(text, home());
+      if (bubble.textContent !== text) {
+        bubble.title = text;
+      }
+    } else {
+      bubble.className = `msg ${role}`;
+      bubble.textContent = text;
+    }
     element.append(bubble);
     return bubble;
   }
@@ -133,8 +155,8 @@ function createConversation({ id, title = null, started = false, call, debug, on
           onLarger: () => onTable(chart.asset, chart),
         });
       },
-      // The output of some tools is a table.
-      finish(text, ok, output) {
+      // The output of some tools is a table. A restored step shows a proposal without its buttons.
+      finish(text, ok, output, restored = false) {
         outcome.textContent = text;
         step.classList.toggle("failed", !ok);
         if (typeof output?.asset_id === "string") {
@@ -150,9 +172,57 @@ function createConversation({ id, title = null, started = false, call, debug, on
           open.textContent = "Open document";
           open.addEventListener("click", () => onDocument?.(output.document_id));
           step.append(open);
+        } else if (output?.proposal && typeof output.proposal.collection === "string") {
+          step.append(drawProposal(output.proposal, restored));
         }
       },
     };
+  }
+
+  // A description of a collection that a model drafted: nothing is saved until Save is clicked.
+  function drawProposal({ collection, name, description, topics }, restored) {
+    const box = document.createElement("div");
+    box.className = "collection-proposal";
+    const text = document.createElement("p");
+    text.textContent = description;
+    const topicLine = document.createElement("p");
+    topicLine.className = "model-detail";
+    topicLine.textContent = topics.length ? `Topics: ${topics.join(", ")}` : "No topics";
+    const actions = document.createElement("p");
+    box.append(text, topicLine, actions);
+    if (restored) {
+      actions.className = "model-detail";
+      actions.textContent = `A proposed description of “${name}”.`;
+      return box;
+    }
+    const save = document.createElement("button");
+    save.type = "button";
+    save.textContent = `Save as the description of “${name}”`;
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "text-button";
+    cancel.textContent = "Cancel";
+    actions.append(save, " · ", cancel);
+    cancel.addEventListener("click", () => {
+      actions.replaceChildren("Not saved.");
+    });
+    save.addEventListener("click", async () => {
+      save.disabled = true;
+      try {
+        const saved = await call("changeCollection", { action: "describe", collection, description, topics });
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "text-button";
+        open.textContent = "Open the collection";
+        open.addEventListener("click", () => onCollection?.(saved.id.slice(0, 8)));
+        actions.replaceChildren(`Saved, version ${saved.description_version}. `, open);
+        record({ type: "app", text: `Saved the description of “${saved.name}”, version ${saved.description_version}.` });
+      } catch (error) {
+        save.disabled = false;
+        actions.append(` ${error.message}`);
+      }
+    });
+    return box;
   }
 
   // Returns a function that tells whether this search is still wanted.
@@ -251,7 +321,7 @@ function createConversation({ id, title = null, started = false, call, debug, on
     conversation.answering = true;
     setStatus(loading ? `Loading ${model} into memory…` : `Waiting for ${model}…`);
     try {
-      const { messages } = await call("chat", id, model, [...turns.flat(), question], (event) => {
+      const { messages } = await call("chat", id, model, [...turns.flat(), question], screen(), (event) => {
         if (current === latestAnswer) {
           handle(event);
         }
@@ -298,7 +368,7 @@ function createConversation({ id, title = null, started = false, call, debug, on
       } else if (entry.type === "chart") {
         steps.get(entry.id)?.addChart(entry.chart);
       } else if (entry.type === "tool_result") {
-        steps.get(entry.id)?.finish(entry.summary, entry.ok, entry.output);
+        steps.get(entry.id)?.finish(entry.summary, entry.ok, entry.output, true);
       } else if (entry.type === "tool") {
         // This and "model" are from before every step was saved.
         addStep({ title: entry.title ?? entry.name, details: entry.details }).finish(entry.result, entry.ok);

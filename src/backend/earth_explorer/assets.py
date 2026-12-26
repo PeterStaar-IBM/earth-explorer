@@ -5,7 +5,8 @@ assets/<uuid>/v<N>/ and never change: a change is a new version. A version is wr
 stop at any point, without a half version that the app shows and without losing files (docs/database.md):
 
 1. reserve: the number of the version, in storage_operations;
-2. stage: the files in staging/<operation>/, and then all rows, with the version still pending;
+2. stage: the files in staging/<operation>/, and then all rows, with the version still pending. A document is
+   converted before, in staging/convert_<id>/, without the store lock, and then moved in;
 3. place: the staging folder is renamed to assets/<uuid>/v<N>/;
 4. publish: the version becomes live.
 
@@ -36,11 +37,13 @@ import duckdb
 from earth_explorer import paths
 from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
 from earth_explorer.settings import AppError
-from earth_explorer.store import pages
+from earth_explorer.store import pages, sources
 from earth_explorer.store.database import Catalogue, now
 from earth_explorer.tables import describe_table, read_items, read_rows
 
 MAX_PAGE_ROWS = 500
+# The text that a list is filtered by.
+MAX_QUERY_LENGTH = 200
 STRUCTURED = "structured"
 UNSTRUCTURED = "unstructured"
 # The API says structured and unstructured, the catalogue says table and document.
@@ -63,9 +66,8 @@ def with_references(asset: dict[str, Any]) -> dict[str, Any]:
 
 
 def list_revision(db: sqlite3.Connection) -> str:
-    """Changes when an asset is saved, moved to the trash or restored."""
-    count, last = db.execute("SELECT count(*), max(updated) FROM storage_operations WHERE state = 'committed'").fetchone()
-    return f"{count}:{last}"
+    """Changes when an asset is saved, moved to the trash or restored (raised in refresh_asset)."""
+    return pages.revision_of(db, "assets")
 
 
 def timestamp() -> str:
@@ -238,6 +240,31 @@ def write_table_facts(
             })
 
 
+class PartialNotSaved(AppError):
+    """A partial conversion of the original of a complete current version, which stays current."""
+
+
+def keep_complete(db: sqlite3.Connection, asset_id: str, details: dict[str, Any]) -> None:
+    """A partial conversion, such as when Docling Serve fails on some pages, does not replace a complete current
+    version of the same original (with --again or /library reconvert). Of new or changed content it is saved: it is
+    then the only conversion there is."""
+    if details.get("status") != "partial":
+        return
+    row = db.execute("""
+        SELECT a.current_number FROM assets a
+        JOIN acquisitions q ON q.asset_id = a.asset_id AND q.number = a.current_number
+        WHERE a.asset_id = ? AND a.state = 'live' AND q.original_sha256 = ?
+          AND NOT EXISTS (SELECT 1 FROM conversions c WHERE c.asset_id = a.asset_id AND c.number = a.current_number
+                          AND c.status = 'partial')""", (asset_id, details.get("original_sha256"))).fetchone()
+    if row:
+        warnings = details.get("warnings") or []
+        problem = f" The first problem: {str(warnings[0])[:200]}" if warnings else ""
+        raise PartialNotSaved(
+            f"Only part of it was converted ({len(warnings) or 'some'} problems), so it was not saved. Version "
+            f"{row[0]} is complete and stays the current version.{problem}"
+        )
+
+
 def write_document_facts(db: sqlite3.Connection, key: dict[str, Any], origin: dict[str, Any], details: dict[str, Any]) -> None:
     insert(db, "document_versions", {
         **key, "format": details.get("format", "html"), "pages": details.get("pages"), "texts": details["texts"],
@@ -245,14 +272,19 @@ def write_document_facts(db: sqlite3.Connection, key: dict[str, Any], origin: di
     })
     insert(db, "acquisitions", {
         "acquisition_id": str(uuid4()), **key, "source_kind": "web" if origin["type"] == "web" else "file",
-        "locator": origin["url"], "final_url": details.get("url"), "original_sha256": details["original_sha256"],
-        "bytes": details["original_bytes"], "retrieved": now(),
+        "locator": origin.get("url") or origin["path"], "final_url": details.get("url"),
+        "original_sha256": details["original_sha256"], "bytes": details["original_bytes"], "retrieved": now(),
     })
     insert(db, "conversions", {
-        # The app runs docling-slim; the command-line tools run docling.
-        **key, "converter": "docling", "docling": package_version("docling-slim") or package_version("docling"),
-        "docling_core": package_version("docling-core"), "endpoint": None, "status": "success",
+        # The worker says which Docling converted it. The app runs docling-slim; the command-line tools run docling.
+        **key, "converter": details.get("converter", "docling"),
+        "docling": details.get("docling") or package_version("docling-slim") or package_version("docling"),
+        "docling_core": details.get("docling_core") or package_version("docling-core"), "endpoint": details.get("endpoint"),
+        "status": details.get("status", "success"),
+        **({"job_no": details["job_no"], "ordinal": details["ordinal"]} if details.get("job_no") else {}),
     })
+    for ordinal, message in enumerate(details.get("warnings") or [], 1):
+        insert(db, "conversion_warnings", {**key, "ordinal": ordinal, "message": str(message)[:500]})
 
 
 # Reading assets back, in the form that the API and the tools use
@@ -330,11 +362,17 @@ def table_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
 
 def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
     key = row["asset_id"], row["number"]
-    document, acquisition = facts["document_versions"][key][0], facts["acquisitions"][key][0]
+    # The description of a collection was written by the app: it has no acquisition.
+    document, acquisition = facts["document_versions"][key][0], next(iter(facts["acquisitions"][key]), None)
     version = {
         "number": row["number"], "created": row["created"], "bytes": row["bytes"], "title": row["title"],
-        "texts": document["texts"], "tables": document["tables"], "url": acquisition["final_url"] or acquisition["locator"],
+        "texts": document["texts"], "tables": document["tables"], "format": document["format"],
     }
+    # A file's path is for the app only: the tools give models the address of a web page, never a path.
+    if acquisition and acquisition["source_kind"] == "web":
+        version["url"] = acquisition["final_url"] or acquisition["locator"]
+    elif acquisition:
+        version["path"] = acquisition["locator"]
     if document["pages"] is not None:
         version["pages"] = document["pages"]
     return version
@@ -351,6 +389,10 @@ def origin_of(asset: sqlite3.Row, versions: list[sqlite3.Row], facts: dict[str, 
         origin.update(key=asset["origin_key"], url=acquisition["locator"])
         if acquisition["final_url"] and acquisition["final_url"] != acquisition["locator"]:
             origin["final_url"] = acquisition["final_url"]
+    elif asset["origin_type"] == "file" and facts["acquisitions"][first]:
+        origin["path"] = facts["acquisitions"][first][0]["locator"]
+    elif asset["origin_type"] == "collection":
+        origin["key"] = asset["origin_key"]
     return origin
 
 
@@ -366,6 +408,13 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
     ):
         versions[row["asset_id"]].append(row)
     facts = {table: grouped(db, table, ids, order) for table, order in FACT_TABLES}
+    memberships = defaultdict(list)
+    for member in db.execute("""
+            SELECT m.asset_id, c.collection_id, c.name, m.path FROM collection_members m
+            JOIN collections c ON c.collection_id = m.collection_id AND c.state = 'live'
+            WHERE m.asset_id IN (SELECT value FROM json_each(?)) ORDER BY c.name_key""", (ids,)):
+        memberships[member["asset_id"]].append(
+            {"id": member["collection_id"], "name": member["name"], "path": member["path"]})
     assets = []
     for row in rows:
         live = versions[row["asset_id"]]
@@ -376,6 +425,7 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
             "id": row["asset_id"], "kind": API_KINDS[row["kind"]], "title": row["title"], "created": row["created"],
             "origin": origin_of(row, live, facts), "license": row["license"], "last_version": row["last_number"],
             "versions": [build(version, facts) for version in live],
+            "collections": memberships[row["asset_id"]],
         })
     return assets
 
@@ -385,6 +435,7 @@ def refresh_asset(db: sqlite3.Connection, asset_id: str) -> None:
 
     A document has the title of its current version. A table version has no title of its own, so a table keeps its.
     """
+    pages.raise_revision(db, "assets")
     db.execute("""
         UPDATE assets SET
           current_number = (SELECT max(number) FROM versions WHERE asset_id = ?1 AND state = 'live'),
@@ -394,6 +445,23 @@ def refresh_asset(db: sqlite3.Connection, asset_id: str) -> None:
             (SELECT created FROM versions WHERE asset_id = ?1 AND state = 'live' ORDER BY number DESC LIMIT 1), updated),
           state = CASE WHEN EXISTS (SELECT 1 FROM versions WHERE asset_id = ?1 AND state = 'live') THEN 'live' ELSE 'trash' END
         WHERE asset_id = ?1""", (asset_id,))
+    follow_description(db, asset_id)
+
+
+def follow_description(db: sqlite3.Connection, asset_id: str) -> None:
+    """A collection is in the trash when its description document is, and comes back with it. A collection that
+    comes back while another has its name gets "(restored)" after its name."""
+    state = db.execute("SELECT state FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()
+    collection = db.execute("SELECT * FROM collections WHERE description_asset = ?", (asset_id,)).fetchone()
+    if not state or not collection or collection["state"] == state[0]:
+        return
+    name = collection["name"]
+    while state[0] == "live" and db.execute(
+            "SELECT 1 FROM collections WHERE name_key = ? AND state = 'live'", (name.casefold(),)).fetchone():
+        name = f"{name} (restored)"
+    db.execute("UPDATE collections SET state = ?, name = ?, name_key = ?, updated = ? WHERE collection_id = ?",
+               (state[0], name, name.casefold(), now(), collection["collection_id"]))
+    pages.raise_revision(db, "collections")
 
 
 def set_state(db: sqlite3.Connection, operation: dict[str, Any], state: str) -> None:
@@ -405,12 +473,13 @@ def set_state(db: sqlite3.Connection, operation: dict[str, Any], state: str) -> 
 
 def new_operation(
     db: sqlite3.Connection, action: str, asset_id: str, number: int, source: str | None, target: str,
+    job_item: str | None = None,
 ) -> dict[str, Any]:
     identifier = str(uuid4())
     operation = {
         "operation_id": identifier, "action": action, "asset_id": asset_id, "number": number,
         "source_folder": source or f"staging/{identifier}", "target_folder": target, "state": "reserved",
-        "created": now(), "updated": now(),
+        "created": now(), "updated": now(), "job_item": job_item,
     }
     insert(db, "storage_operations", operation)
     return operation
@@ -454,6 +523,10 @@ def commit_move(db: sqlite3.Connection, operation: dict[str, Any]) -> None:
     db.execute("UPDATE versions SET state = ?, folder = ? WHERE asset_id = ? AND number = ?", (state, folder, asset_id, number))
     refresh_asset(db, asset_id)
     set_state(db, operation, "committed")
+
+
+# The folders in staging/ of conversions that run outside the store lock.
+CONVERTING = "convert_"
 
 
 class AssetStore:
@@ -511,9 +584,10 @@ class AssetStore:
     def save(
         self, existing: dict[str, Any] | None, kind: str, title: str | None, origin: dict[str, Any], license_text: str,
         stage: Callable[[Path], dict[str, Any]], facts: Callable[[sqlite3.Connection, dict[str, Any], dict[str, Any]], None],
+        job_item: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Writes a new version, of the existing asset or of a new one. stage writes the files in a folder."""
-        operation = self.reserve(existing["id"] if existing else None)
+        operation = self.reserve(existing["id"] if existing else None, job_item)
         asset_id, number = operation["asset_id"], operation["number"]
         key = {"asset_id": asset_id, "number": number}
         folder = self.home / operation["source_folder"]
@@ -552,7 +626,7 @@ class AssetStore:
         asset = self.read(asset_id)
         return asset, next(version for version in asset["versions"] if version["number"] == number)
 
-    def reserve(self, asset_id: str | None) -> dict[str, Any]:
+    def reserve(self, asset_id: str | None, job_item: str | None = None) -> dict[str, Any]:
         def change(db: sqlite3.Connection) -> dict[str, Any]:
             if asset_id:
                 number = db.execute(
@@ -561,7 +635,7 @@ class AssetStore:
                 identifier = asset_id
             else:
                 identifier, number = new_asset_id(db), 1
-            return new_operation(db, "publish", identifier, number, None, f"assets/{identifier}/v{number}")
+            return new_operation(db, "publish", identifier, number, None, f"assets/{identifier}/v{number}", job_item)
 
         return self.catalogue.write(change)
 
@@ -616,13 +690,18 @@ class AssetStore:
         self.catalogue.write(change)
 
     def recover(self) -> None:
-        """Finishes the operations that a crash stopped, or puts their files in the trash. Reads no other folder."""
+        """Finishes the operations that a crash stopped, or puts their files in the trash.
+
+        Of the other folders, it reads only staging/: a conversion that a crash stopped left a convert_ folder there.
+        """
         with self.catalogue.reading() as db:
             operations = [dict(row) for row in db.execute(
                 "SELECT * FROM storage_operations WHERE state IN ('reserved', 'staged') ORDER BY created")]
         for operation in operations:
             with self.lock:
                 self.recover_operation(operation)
+        for folder in sorted(self.staging.glob(f"{CONVERTING}*")):
+            self.discard_staged(folder, "unfinished_")
 
     def recover_operation(self, operation: dict[str, Any]) -> None:
         source, target = self.home / operation["source_folder"], self.home / operation["target_folder"]
@@ -653,11 +732,15 @@ class AssetStore:
     def trash_folder(self, name: str) -> Path:
         """A new folder in the trash. Nothing in the trash is ever deleted by the app."""
         stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        self.trash.mkdir(parents=True, exist_ok=True, mode=0o700)
         for number in count(1):
             folder = self.trash / f"{stamp}{f'_{number}' if number > 1 else ''}" / name
-            if not folder.parent.exists():
-                folder.parent.mkdir(parents=True, mode=0o700)
-                return folder
+            # mkdir itself decides: jobs move folders to the trash from several threads in the same second.
+            try:
+                folder.parent.mkdir(mode=0o700)
+            except FileExistsError:
+                continue
+            return folder
         raise AssertionError
 
     def move(self, action: str, asset_id: str, number: int, source: str, target: str) -> None:
@@ -693,6 +776,71 @@ class AssetStore:
                 self.move("trash", identifier, number, f"assets/{identifier}/v{number}", str(target.relative_to(self.home)))
             except OSError as error:
                 raise AppError("This dataset could not be moved to the trash.") from error
+
+    def named_documents(self, ids: Any, number: Any = None) -> list[tuple[dict[str, Any], list[int]]]:
+        """The documents that /library delete or /library reconvert names: full ids, their first 8 characters, or
+        references such as 08ea0d35_v2. Returns each with the numbers of its versions that are meant: number, the
+        version in a reference, or all. Tables and descriptions of collections are refused."""
+        if isinstance(ids, str):
+            ids = [ids]
+        if not isinstance(ids, list) or not 0 < len(ids) <= 100 or not all(isinstance(item, str) for item in ids):
+            raise AppError("Give 1 to 100 documents, such as 08ea0d35.")
+        if number is not None and (type(number) is not int or number < 1):
+            raise AppError("--version is the number of a version, such as 2.")
+        found: list[tuple[dict[str, Any], list[int]]] = []
+        for wanted in ids:
+            base, _, given = wanted.strip().lower().partition("_v")
+            if given and not given.isdigit():
+                base = ""
+            with self.catalogue.reading() as db:
+                row = db.execute(f"SELECT * FROM assets WHERE {LIVE} AND substr(asset_id, 1, 8) = ? "
+                                 "AND (length(?) = 8 OR asset_id = ?)", (base[:8], base, base)).fetchone() \
+                    if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f-]{27})?", base) else None
+                asset = with_references(assemble(db, [row])[0]) if row else None
+            if not asset:
+                raise AppError(f"There is no document {wanted} in the library. It may be in the trash.")
+            if asset["kind"] == STRUCTURED:
+                raise AppError(f"{wanted} is a table: delete it in /assets.")
+            if asset["origin"]["type"] == "collection":
+                raise AppError(f"{wanted} is the description of a collection: use /collections.")
+            numbers = [version["number"] for version in asset["versions"]]
+            chosen = number if number is not None else int(given) if given else None
+            if chosen is not None and chosen not in numbers:
+                raise AppError(f"“{asset['title']}” has no version {chosen}. Its versions: "
+                               f"{', '.join(str(item) for item in numbers)}.")
+            if asset["id"] not in [item["id"] for item, _ in found]:
+                found.append((asset, [chosen] if chosen is not None else numbers))
+        return found
+
+    def busy_with(self, asset_id: str) -> str | None:
+        """The job that writes to a document now, such as “#12”, or None."""
+        with self.catalogue.reading() as db:
+            row = db.execute("""
+                SELECT i.job_no FROM library_add_items i
+                JOIN job_items j ON j.job_no = i.job_no AND j.ordinal = i.ordinal JOIN jobs b ON b.job_no = i.job_no
+                WHERE i.expected_asset = ? AND b.state = 'running' AND j.state IN ('waiting', 'running')
+                UNION
+                SELECT r.job_no FROM library_reconvert_items r
+                JOIN job_items j ON j.job_no = r.job_no AND j.ordinal = r.ordinal JOIN jobs b ON b.job_no = r.job_no
+                WHERE r.asset_id = ? AND b.state IN ('scanning', 'waiting_for_start', 'running')
+                  AND j.state IN ('planned', 'waiting', 'running')
+                LIMIT 1""", (asset_id, asset_id)).fetchone()
+            return f"#{row[0]}" if row else None
+
+    def delete_documents(self, ids: Any, number: Any = None) -> int:
+        """/library delete: moves the versions to the trash, all of a document or one. Refused while a job writes
+        to one of them. Returns how many versions moved."""
+        found = self.named_documents(ids, number)
+        for asset, _ in found:
+            job = self.busy_with(asset["id"])
+            if job:
+                raise AppError(f"Job {job} writes to “{asset['title']}”. Wait for it, or stop it, and delete then.")
+        moved = 0
+        for asset, numbers in found:
+            for version_number in numbers:
+                self.move_to_trash(asset["id"], version_number)
+                moved += 1
+        return moved
 
     def in_trash(self) -> list[dict[str, Any]]:
         """What was moved to the trash and not restored, latest first."""
@@ -852,33 +1000,206 @@ class AssetStore:
     def add_document(
         self, origin: dict[str, Any], license_text: str, convert: Callable[[Path], dict[str, Any]],
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Saves a document, as a new version if the same source was saved before.
+        """Converts and saves a document, as a new version if the same source was saved before.
 
         convert writes the DCLX file, and returns its title, its counts, the address after redirects, the format of
-        the original and the size and SHA-256 of the original.
+        the original and the size and SHA-256 of the original. It runs without the store lock, so a long conversion
+        doesn't stop other saves (Astra's review, S1).
         """
+        folder = self.stage_document()
+        try:
+            details = convert(folder / "document.dclx")
+        except BaseException:
+            self.discard_staged(folder, "failed_")
+            raise
+        return self.publish_document(origin, license_text, folder, details)
+
+    def stage_document(self) -> Path:
+        """A new folder in staging/, for a converter to write a document in."""
+        folder = self.staging / f"{CONVERTING}{uuid4()}"
+        folder.mkdir(mode=0o700)
+        return folder
+
+    def publish_document(
+        self, origin: dict[str, Any], license_text: str, staged: Path, details: dict[str, Any],
+        job_item: str | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Saves a document that a converter wrote in a folder of stage_document(). Holds the lock only for this.
+
+        The asset is found again inside the lock, so two conversions of the same source give two versions of it.
+        With job_item, a job item that was saved before (such as before a crash) is not saved again: its version is
+        returned, and the new files go to the trash.
+        """
+        def move_in(folder: Path) -> dict[str, Any]:
+            for path in staged.iterdir():
+                path.rename(folder / path.name)
+            staged.rmdir()
+            return details
+
+        try:
+            with self.lock:
+                saved = self.saved_by(job_item) if job_item else None
+                if saved:
+                    self.discard_staged(staged, "again_")
+                    return saved
+                asset = self.find(origin["key"], UNSTRUCTURED)
+                return self.save(
+                    asset, "document", None, origin, license_text, move_in,
+                    lambda db, key, facts: write_document_facts(db, key, origin, facts), job_item,
+                )
+        except BaseException:
+            if staged.exists():
+                self.discard_staged(staged, "failed_")
+            raise
+
+    def publish_source(
+        self, kind: str, locator: str, staged: Path, details: dict[str, Any], job_item: str, again: bool,
+    ) -> tuple[sources.Decision, dict[str, Any] | None, dict[str, Any] | None]:
+        """Saves a document that a job converted from a file or an address (kind file or web), as plan §6.2 decides
+        inside the lock. An address keeps the key web:<address>, so read_webpage finds the same document.
+
+        Returns what was done, and the asset and version. When nothing is saved (the same content is in the library,
+        or this job item was saved before), the staged folder goes to the trash.
+        """
+        def move_in(folder: Path) -> dict[str, Any]:
+            for path in staged.iterdir():
+                path.rename(folder / path.name)
+            staged.rmdir()
+            return details
+
+        origin = {"type": "web", "key": f"web:{locator}", "url": locator} if kind == "web" else {"type": "file", "path": locator}
+
+        def facts(db: sqlite3.Connection, key: dict[str, Any], measured: dict[str, Any]) -> None:
+            write_document_facts(db, key, origin, measured)
+            sources.bind(db, kind, locator, key["asset_id"])
+
+        try:
+            with self.lock:
+                saved = self.saved_by(job_item)
+                if saved:
+                    self.discard_staged(staged, "again_")
+                    return sources.Decision("new" if saved[1]["number"] == 1 else "version", saved[0]["id"]), *saved
+                with self.catalogue.reading() as db:
+                    decision = sources.decide(db, kind, locator, details["original_sha256"], again)
+                    if decision.expected == "version":
+                        keep_complete(db, decision.asset_id, details)
+                if decision.expected in ("unchanged", "link", "trash"):
+                    self.discard_staged(staged, "same_")
+                    if decision.expected == "link":
+                        self.catalogue.write(lambda db: sources.bind(db, kind, locator, decision.asset_id))
+                    found = self.read(decision.asset_id)
+                    return decision, found, found["versions"][-1] if found else None
+                existing = {"id": decision.asset_id} if decision.expected == "version" else None
+                asset, version = self.save(existing, "document", None, origin, "", move_in, facts, job_item)
+                return decision, asset, version
+        except BaseException:
+            if staged.exists():
+                self.discard_staged(staged, "failed_")
+            raise
+
+    def publish_reconverted(
+        self, asset_id: str, staged: Path, details: dict[str, Any], job_item: str,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Saves a new conversion of a document's original as its new version (/library reconvert). The source and
+        the original stay the same."""
+        def move_in(folder: Path) -> dict[str, Any]:
+            for path in staged.iterdir():
+                path.rename(folder / path.name)
+            staged.rmdir()
+            return details
+
+        try:
+            with self.lock:
+                saved = self.saved_by(job_item)
+                if saved:
+                    self.discard_staged(staged, "again_")
+                    return saved
+                asset = self.read(asset_id)
+                if not asset:
+                    raise AppError("The document went to the trash after the scan.")
+                with self.catalogue.reading() as db:
+                    keep_complete(db, asset_id, details)
+                origin = asset["origin"]
+                return self.save(
+                    {"id": asset_id}, "document", None, origin, asset["license"], move_in,
+                    lambda db, key, facts: write_document_facts(db, key, origin, facts), job_item,
+                )
+        except BaseException:
+            if staged.exists():
+                self.discard_staged(staged, "failed_")
+            raise
+
+    def link_source(self, kind: str, locator: str, sha256: str, again: bool) -> sources.Decision:
+        """Before a conversion: a source whose content is in the library only gets bound to it, without converting."""
         with self.lock:
-            asset = self.find(origin["key"], UNSTRUCTURED)
-            return self.save(
-                asset, "document", None, origin, license_text, lambda folder: convert(folder / "document.dclx"),
-                lambda db, key, details: write_document_facts(db, key, origin, details),
-            )
+            def change(db: sqlite3.Connection) -> sources.Decision:
+                decision = sources.decide(db, kind, locator, sha256, again)
+                if decision.expected == "link":
+                    sources.bind(db, kind, locator, decision.asset_id)
+                return decision
+
+            return self.catalogue.write(change)
+
+    def saved_by(self, job_item: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """The asset and version that a job item saved, also if they are in the trash now."""
+        with self.catalogue.reading() as db:
+            row = db.execute(
+                "SELECT asset_id, number FROM storage_operations WHERE job_item = ? AND state = 'committed'", (job_item,),
+            ).fetchone()
+            if not row:
+                return None
+            found = db.execute("SELECT * FROM assets WHERE asset_id = ?", (row["asset_id"],)).fetchall()
+            assembled = assemble(db, found)
+        if not assembled:  # The whole asset is in the trash now.
+            return {"id": row["asset_id"], "title": found[0]["title"], "state": "trash", "versions": []}, \
+                {"number": row["number"], "state": "trash"}
+        asset = assembled[0]
+        version = next((version for version in asset["versions"] if version["number"] == row["number"]), None)
+        return asset, version or {"number": row["number"], "state": "trash"}
+
+    def discard_staged(self, folder: Path, prefix: str) -> None:
+        """A conversion folder that will not be saved goes to the trash, as the app never deletes files."""
+        folder.rename(self.trash_folder(f"{prefix}{folder.name}"))
 
     # Lists in pages, and one item by its reference
 
-    def list_page(self, kind: str = STRUCTURED, cursor: Any = None, limit: Any = None) -> dict[str, Any]:
-        """The assets of one kind, latest first, a page at a time. The first page also has the total count and size."""
-        size, name, key = pages.page_size(limit), f"assets:{kind}", ("updated", "asset_id")
+    def list_page(self, kind: str = STRUCTURED, cursor: Any = None, limit: Any = None,
+                  collection: str | None = None, query: Any = None) -> dict[str, Any]:
+        """The assets of one kind, latest first, a page at a time. The first page also has the total count and size.
+
+        The descriptions of collections are left out: they show with their collection. collection: only the members
+        of the collection with this id. query: only the assets with this text in their title, their path or address,
+        or the name of a collection that they are in (case is ignored for A to Z).
+        """
+        query = query.strip()[:MAX_QUERY_LENGTH] if isinstance(query, str) else ""
+        name = f"assets:{kind}{':' + collection if collection else ''}"
+        if query:
+            name += f":q{hashlib.sha256(query.encode()).hexdigest()[:16]}"
+        size, key = pages.page_size(limit), ("updated", "asset_id")
         after = pages.decode(cursor, name, key)
-        condition, values = "kind = ?", [KINDS[kind]]
+        # Which assets: the same for the page and for the total.
+        chosen, values = "kind = ? AND origin_type != 'collection'", [KINDS[kind]]
+        if collection:
+            chosen += " AND asset_id IN (SELECT asset_id FROM collection_members WHERE collection_id = ?)"
+            values.append(collection)
+        if query:
+            pattern = "%" + re.sub(r"([\\%_])", r"\\\1", query) + "%"
+            chosen += (
+                " AND (title LIKE ? ESCAPE '\\'"
+                " OR asset_id IN (SELECT asset_id FROM acquisitions WHERE locator LIKE ? ESCAPE '\\')"
+                " OR asset_id IN (SELECT m.asset_id FROM collection_members m JOIN collections c USING (collection_id)"
+                " WHERE c.state = 'live' AND c.name LIKE ? ESCAPE '\\'))"
+            )
+            values += [pattern] * 3
+        condition, page_values = chosen, list(values)
         if after:
             condition += " AND (updated, asset_id) < (?, ?)"
-            values += after["last"]
+            page_values += after["last"]
         with self.catalogue.reading() as db:
             revision = list_revision(db)
             rows = db.execute(
                 f"SELECT * FROM assets WHERE {LIVE} AND {condition} ORDER BY updated DESC, asset_id DESC LIMIT ?",
-                (*values, size + 1),
+                (*page_values, size + 1),
             ).fetchall()
             found = {
                 "directory": str(self.directory),
@@ -887,9 +1208,10 @@ class AssetStore:
             }
             if not after:
                 total, size_on_disk = db.execute(
-                    f"SELECT count(DISTINCT a.asset_id), coalesce(sum(v.bytes), 0) FROM assets a "
-                    f"JOIN versions v ON v.asset_id = a.asset_id AND v.state = 'live' WHERE a.{LIVE} AND a.kind = ?",
-                    (KINDS[kind],),
+                    f"SELECT count(DISTINCT a.asset_id), coalesce(sum(v.bytes), 0) "
+                    f"FROM (SELECT asset_id FROM assets WHERE {LIVE} AND {chosen}) a "
+                    f"JOIN versions v ON v.asset_id = a.asset_id AND v.state = 'live'",
+                    values,
                 ).fetchone()
                 found.update(total=total, bytes=size_on_disk)
         return found

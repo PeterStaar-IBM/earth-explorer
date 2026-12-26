@@ -18,18 +18,21 @@ from typing import Any
 
 import httpx
 
-from earth_explorer import services
+from earth_explorer import pdf_models, services
 from earth_explorer.assets import AssetStore, age_of, age_text, reference, search_key
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
+from earth_explorer.collection_store import checked_description, checked_topics
 from earth_explorer.documents import (
-    MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, DocumentError, Library, convert_page, fetch_page, passages,
+    MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, PDF_TYPE, DocumentError, Library, convert_page, download_name, fetch_page,
+    passages,
 )
 from earth_explorer.editing import KINDS, checked_columns, checked_rows, edited
 from earth_explorer.geocoding import Geocoder, result_for
 from earth_explorer.settings import AppError
 from earth_explorer.tables import TableError, distance_km, run_query, with_tag_columns, write_table
 from earth_explorer.trace import fetch, report
+from earth_explorer.workers import ConversionFailed, WorkerStopped
 
 MAX_FEATURES = 100_000
 MAX_WIKIDATA_ITEMS = 2_000
@@ -117,6 +120,12 @@ class Toolbox:
         self.client = client
         self.assets = assets
         self.geocoder = geocoder
+        # The background jobs (jobs.py), set by the backend when it starts.
+        self.jobs: Any = None
+        # The collections (collection_store.py), set by the backend when it starts.
+        self.collections: Any = None
+        # The worker process that converts PDFs (workers.py), shared with the jobs; set by the backend.
+        self.worker: Any = None
         self.places: OrderedDict[str, dict[str, Any]] = OrderedDict()
         # The datasets that were used last, by reference.
         self.datasets: OrderedDict[str, dict[str, Any]] = OrderedDict()
@@ -1283,18 +1292,31 @@ def web_address(wanted: Any) -> str:
     return wanted.strip()
 
 
+# A PDF that a model reads (plan §9): larger ones are for /library add. The time limit is that of a job.
+MAX_PDF_PAGES = 100
+PDF_SECONDS = 600
+
+
+def too_many_pages(pages: int | None) -> str | None:
+    if pages and pages > MAX_PDF_PAGES:
+        return f"This PDF has {pages} pages, more than {MAX_PDF_PAGES}. Ask the user to add it with /library add."
+    return None
+
+
 async def save_webpage(box: Toolbox, url: str, notify: Notify) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Downloads a web page, converts it with Docling, and saves it in the library."""
+    """Downloads a web page or a PDF, converts it with Docling, and saves it in the library."""
     notify({"status": "Downloading the page…"})
     report("api_request", service="Web page", method="GET", url=url, parameters={})
     try:
-        final, page, _ = await fetch_page(box.client, url)
+        final, page, kind = await fetch_page(box.client, url, pdf=True)
     except DocumentError as error:
         report("api_response", service="Web page", error=str(error))
         raise ToolError(str(error)) from error
     report("api_response", service="Web page", status=200, bytes=len(page))
-    notify({"status": "Converting the page with Docling…"})
     origin = {"type": "web", "key": f"web:{url}", "url": url, **({"final_url": final} if final != url else {})}
+    if kind == PDF_TYPE:
+        return await save_pdf(box, origin, final, page, notify)
+    notify({"status": "Converting the page with Docling…"})
     try:
         return await asyncio.to_thread(
             box.assets.add_document, origin, "", lambda target: {
@@ -1306,10 +1328,42 @@ async def save_webpage(box: Toolbox, url: str, notify: Notify) -> tuple[dict[str
         raise ToolError(str(error)) from error
 
 
+async def save_pdf(box: Toolbox, origin: dict[str, Any], final: str, content: bytes,
+                   notify: Notify) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A PDF from an address: converted in the worker with Docling's models, when they are installed."""
+    why = pdf_models.missing()
+    if why or box.worker is None:
+        raise ToolError(f"{why or 'PDFs cannot be read here.'} Or ask the user to add it with /library add.")
+    # The PDF waits in staging/ while it converts, and then goes to the trash: the DCLX keeps the original.
+    folder = box.assets.stage_document()
+    name = download_name(final, "")
+    path = folder / (name if name.lower().endswith(".pdf") else f"{name}.pdf")
+    try:
+        path.write_bytes(content)
+        pages = pdf_models.pdf_pages(path)
+        if too_many_pages(pages):
+            raise ToolError(too_many_pages(pages))
+        notify({"status": f"Converting the PDF ({pages or 'unknown number of'} pages) with Docling…"})
+        return await asyncio.to_thread(
+            box.assets.add_document, origin, "", lambda target: {
+                **box.worker.convert(path, "pdf", target, PDF_SECONDS), "url": final, "format": "pdf",
+            },
+        )
+    except (ConversionFailed, WorkerStopped) as error:
+        raise ToolError(str(error)) from error
+    except DocumentError as error:
+        raise ToolError(str(error)) from error
+    finally:
+        box.assets.discard_staged(folder, "read_")
+
+
 async def read_webpage(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
     url = web_address(arguments.get("url"))
     asset = await asyncio.to_thread(box.assets.find, f"web:{url}", "unstructured")
     saved = asset["versions"][-1] if asset else None
+    if saved and too_many_pages(saved.get("pages")):
+        # Also when /library add saved it: a model reads at most 100 pages.
+        raise ToolError(too_many_pages(saved["pages"]))
     if saved and arguments.get("refresh") is not True and age_of(saved["created"]) < FRESH_FOR:
         report_dataset("reused", asset, saved)
         content = await asyncio.to_thread(describe_document, box, asset, saved, 3_000)
@@ -1413,26 +1467,126 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
         raise ToolError(str(error)) from error
 
 
-async def list_assets(box: Toolbox, _arguments: dict[str, Any], _notify: Notify) -> Outcome:
-    # Only the latest of each kind are read, however many there are.
-    tables = await asyncio.to_thread(box.assets.list_page, "structured", None, MAX_LISTED_ASSETS)
-    documents = await asyncio.to_thread(box.assets.list_page, "unstructured", None, MAX_LISTED_ASSETS)
-    listed = [
-        {**describe_table_for_model(asset, asset["versions"][-1]), "saved": age_text(asset["versions"][-1]["created"])}
-        for asset in tables["assets"]
-    ]
-    content: dict[str, Any] = {"tables": listed, "documents": [{
-        "document_id": reference(asset, asset["versions"][-1]), "title": asset["title"], "url": asset["origin"].get("url"),
-        "tables": asset["versions"][-1].get("tables"), "saved": age_text(asset["versions"][-1]["created"]),
-    } for asset in documents["assets"]]}
+async def list_assets(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """The latest tables and documents, 40 of each at a time; or only those of a collection. A cursor gives the
+    next page of one kind (Astra's review, S4)."""
+    collection, cursor, kind = arguments.get("collection"), arguments.get("cursor"), arguments.get("kind")
+    if kind not in (None, "tables", "documents"):
+        raise ToolError("kind is tables or documents.")
+    if cursor is not None and (not isinstance(cursor, str) or not kind):
+        raise ToolError("With cursor, give kind: tables or documents, as the note of the last answer says.")
+    chosen = None
+    if collection is not None:
+        if not isinstance(collection, str):
+            raise ToolError("collection is the name of a collection. Use list_collections to see them.")
+        try:
+            chosen = await asyncio.to_thread(box.collections.read, collection)
+        except AppError as error:
+            raise ToolError(f"{error} Use list_collections to see them.") from error
+    kinds = [kind] if kind else ["tables", "documents"]
+    found = {}
+    for name in kinds:
+        found[name] = await asyncio.to_thread(
+            box.assets.list_page, "structured" if name == "tables" else "unstructured", cursor, MAX_LISTED_ASSETS,
+            chosen["id"] if chosen else None)
+    content: dict[str, Any] = {}
+    if "tables" in found:
+        content["tables"] = [{
+            **describe_table_for_model(asset, asset["versions"][-1]), "saved": age_text(asset["versions"][-1]["created"]),
+            **({"collections": [item["name"] for item in asset["collections"]]} if asset["collections"] else {}),
+        } for asset in found["tables"]["assets"]]
+    if "documents" in found:
+        content["documents"] = [{
+            "document_id": reference(asset, asset["versions"][-1]), "title": asset["title"],
+            "url": asset["origin"].get("url"), "tables": asset["versions"][-1].get("tables"),
+            "saved": age_text(asset["versions"][-1]["created"]),
+            **({"collections": [item["name"] for item in asset["collections"]]} if asset["collections"] else {}),
+        } for asset in found["documents"]["assets"]]
+    if chosen:
+        content["collection"] = {"name": chosen["name"], "description": chosen["description"], "topics": chosen["topics"]}
     notes = [
-        f"These are the latest {len(found['assets'])} of {found['total']} {name}."
-        for found, name in ((tables, "tables"), (documents, "documents")) if found["total"] > len(found["assets"])
+        f"There are more {name}: call list_assets with kind {name} and cursor {page['next_cursor']}."
+        for name, page in found.items() if page["has_more"]
     ]
     if notes:
         content["note"] = " ".join(notes)
-    total = documents["total"]
-    return content, f"{count_rows(tables['total']).replace('row', 'table')} and {total} {'document' if total == 1 else 'documents'}"
+    counts = [f"{len(page['assets'])} {name}" for name, page in found.items()]
+    return content, " and ".join(counts) + (f" in “{chosen['name']}”" if chosen else "")
+
+
+async def list_collections(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Read only: the collections, with their descriptions, topics and the number of members."""
+    cursor, topic = arguments.get("cursor"), arguments.get("topic")
+    if cursor is not None and not isinstance(cursor, str):
+        raise ToolError("cursor is the cursor from the note of the last answer.")
+    try:
+        page = await asyncio.to_thread(box.collections.list_page, cursor, MAX_LISTED_ASSETS, topic)
+    except AppError as error:
+        raise ToolError(str(error)) from error
+    content: dict[str, Any] = {"collections": [{
+        "name": found["name"], "description": found["description"], "topics": found["topics"],
+        "documents": found["documents"], "tables": found["tables"],
+    } for found in page["collections"]]}
+    if page["has_more"]:
+        content["note"] = f"There are more: call list_collections with cursor {page['next_cursor']}."
+    return content, f"{len(page['collections'])} {'collection' if len(page['collections']) == 1 else 'collections'}"
+
+
+async def propose_collection_description(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Writes nothing: the chat shows the draft with Save and Cancel, and only Save makes a new version."""
+    try:
+        current = await asyncio.to_thread(box.collections.read, arguments.get("collection"))
+        description = checked_description(arguments.get("description"))
+        topics = checked_topics(arguments.get("topics")) if arguments.get("topics") is not None else current["topics"]
+    except AppError as error:
+        raise ToolError(str(error)) from error
+    if not description:
+        raise ToolError("Write a short description of the collection.")
+    proposal = {"collection": current["id"][:8], "name": current["name"], "description": description, "topics": topics}
+    return {
+        "proposal": proposal, "current": {"description": current["description"], "topics": current["topics"]},
+        "note": "Shown to the user with Save and Cancel. Nothing is saved until the user clicks Save.",
+    }, f"A description of “{current['name']}”, to save or cancel"
+
+
+MAX_LISTED_JOBS = 20
+
+
+def job_for_model(job: dict[str, Any]) -> dict[str, Any]:
+    counts = job["counts"]
+    return {
+        "job": job["number"], "kind": job["kind"], "title": job["title"], "state": job["state"].replace("_", " "),
+        "items": job["total"], "done": counts.get("done", 0), "failed": counts.get("failed", 0),
+        "to_review": counts.get("needs_review", 0), "skipped": counts.get("skipped", 0),
+        "waiting": counts.get("waiting", 0) + counts.get("retry_wait", 0) + counts.get("planned", 0),
+        "running": counts.get("running", 0), "minutes_left": round(job["seconds_left"] / 60) if job["seconds_left"] else None,
+        "message": job["message"], "started": age_text(job["started"]) if job["started"] else None,
+    }
+
+
+async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Read only: the jobs and their counts, or the failed items of one job. Never paths or keys."""
+    if box.jobs is None:
+        raise ToolError("Background jobs are not available.")
+    kind, number = arguments.get("kind"), arguments.get("job")
+    if number is not None:
+        if type(number) is not int:
+            raise ToolError("job is the number of a job, such as 12.")
+        job = await asyncio.to_thread(box.jobs.read, number)
+        describe = getattr(box.jobs.kinds.get(job["kind"]), "describe_items", None)
+        failed = await asyncio.to_thread(box.jobs.items_page, number, "failed", None, MAX_LISTED_JOBS, describe)
+        items = [{"name": item.get("name") or f"item {item['ordinal']}", "reason": item["reason"]} for item in failed["items"]]
+        content = {**job_for_model(job), "failed_items": items}
+        if failed["has_more"]:
+            content["note"] = f"These are the first {len(items)} failed items."
+        return content, f"Job #{number}: {job['state'].replace('_', ' ')}"
+    if kind is not None and not isinstance(kind, str):
+        raise ToolError("kind is the kind of job, such as library_add.")
+    page = await asyncio.to_thread(box.jobs.list_page, kind or None, None, MAX_LISTED_JOBS)
+    content = {"jobs": [job_for_model(job) for job in page["jobs"]]}
+    if page["has_more"]:
+        content["note"] = f"These are the latest {len(page['jobs'])} jobs."
+    return content, f"{len(page['jobs'])} {'job' if len(page['jobs']) == 1 else 'jobs'}"
 
 
 async def clear_map(_box: Toolbox, _arguments: dict[str, Any], notify: Notify) -> Outcome:
@@ -1657,10 +1811,11 @@ TOOLS = {tool.name: tool for tool in (
         ("query",), (("web_search",),), search_web,
     ),
     Tool(
-        "read_webpage", "Read web page", "Reads a web page, converts it with Docling, and saves it in the library.",
-        "Read a web page that the user named or that search_web found. It is converted with Docling and saved in the "
-        "library as a document. Returns its title, outline, tables and the start of its text, and a document_id for "
-        "read_document. Pages are reused for a day. Only web pages, not PDFs.",
+        "read_webpage", "Read web page", "Reads a web page or a PDF, converts it with Docling, and saves it in the library.",
+        "Read a web page or a PDF that the user named or that search_web found. It is converted with Docling and saved "
+        "in the library as a document. Returns its title, outline, tables and the start of its text, and a document_id "
+        "for read_document. Pages are reused for a day. PDFs need Docling's models, and at most 100 pages and 50 MB; "
+        "other files are for the user to add with /library add.",
         {"url": {"type": "string", "description": "The address, starting with https://"}, "refresh": REFRESH},
         ("url",), (("web_pages",),), read_webpage,
     ),
@@ -1680,9 +1835,51 @@ TOOLS = {tool.name: tool for tool in (
     Tool(
         "list_assets", "List assets", "Lists the saved tables and documents, also those of other sessions.",
         "List the saved tables with their asset_id and columns, and the documents with their document_id, including "
-        "those from other sessions. "
+        "those from other sessions, 40 of each at a time, latest first. With collection, only the members of that "
+        "collection. When there are more, the note gives a cursor: call again with that cursor and its kind. "
         "Use it when the user refers to a table that this conversation doesn't mention.",
-        {}, (), (), list_assets,
+        {
+            "collection": {"type": "string", "description": "The name of a collection, from list_collections"},
+            "kind": {"type": "string", "enum": ["tables", "documents"], "description": "Only tables or documents"},
+            "cursor": {"type": "string", "description": "The cursor from the note of the last answer, with its kind"},
+        },
+        (), (), list_assets,
+    ),
+    Tool(
+        "list_collections", "List collections", "Shows the collections of documents and tables, with their topics.",
+        "List the collections: named groups of documents and tables, with a short description, topics and the number "
+        "of members, 40 at a time. With topic, only the collections with that topic. Use list_assets with collection "
+        "to see the members of one. It only reads.",
+        {
+            "topic": {"type": "string", "description": "Only collections with this topic"},
+            "cursor": {"type": "string", "description": "The cursor from the note of the last answer"},
+        },
+        (), (), list_collections,
+    ),
+    Tool(
+        "propose_collection_description", "Propose a description",
+        "Drafts the description and topics of a collection, for the user to save.",
+        "Draft a short description (at most 2000 characters) and topics of a collection. It saves nothing: the user "
+        "sees the draft and clicks Save or Cancel. Use it only when the user asks for a description of a collection, "
+        "after you read its members with list_assets and read_document.",
+        {
+            "collection": {"type": "string", "description": "The name of the collection"},
+            "description": {"type": "string", "description": "A few sentences on what the collection holds"},
+            "topics": {"type": "array", "items": {"type": "string"}, "description": "Short topics, such as basins"},
+        },
+        ("collection", "description"), (), propose_collection_description,
+    ),
+    Tool(
+        "list_jobs", "List jobs", "Shows the background jobs, such as documents that are being added, and why items failed.",
+        "List the background jobs, newest first, with their state and counts: how many items are done, failed or "
+        "waiting, and the minutes left. With job, the failed items of that job and why they failed. It only reads: "
+        "it can't start, stop or change a job. Use it when the user asks about work in the background, such as "
+        "'is the conversion of my papers done?'.",
+        {
+            "kind": {"type": "string", "description": "Only jobs of this kind, such as library_add"},
+            "job": {"type": "integer", "description": "The number of one job, for its failed items"},
+        },
+        (), (), list_jobs,
     ),
     Tool(
         "clear_map", "Clear map", "Removes the markers, circles and the highlighted place.",

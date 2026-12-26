@@ -21,6 +21,7 @@ import httpx
 
 from earth_explorer import paths
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
+from earth_explorer.assets import reference
 from earth_explorer.tools import Toolbox
 from earth_explorer.trace import listening, trace_entry
 
@@ -79,6 +80,31 @@ SYSTEM_PROMPT = (
 def system_prompt() -> str:
     """The prompt with today's date, so that "listed today" or "last month" can be written down."""
     return f"{SYSTEM_PROMPT}\nToday is {date.today().strftime('%A, %Y-%m-%d')}."
+
+
+def screen_note(toolbox: Toolbox, screen: Any) -> str:
+    """What the user sees left of the chat: the open document or table, so that "this document" means it.
+
+    The app sends only a reference. The title and size come from the library, and nothing if it is not there.
+    """
+    if not isinstance(screen, dict):
+        return ""
+    if found := toolbox.assets.resolve(screen.get("document"), "unstructured"):
+        asset, version = found
+        pages = f", {version['pages']} pages" if version.get("pages") else ""
+        return (
+            f"On screen now, the user is reading the document {json.dumps(asset['title'], ensure_ascii=False)} "
+            f"(document_id {reference(asset, version)}{pages}). \"This document\", \"the current document\" or "
+            "\"it\" without another name mean this one: read it with read_document."
+        )
+    if found := toolbox.assets.resolve(screen.get("table")):
+        asset, version = found
+        return (
+            f"On screen now, the user sees the table {json.dumps(asset['title'], ensure_ascii=False)} "
+            f"(asset_id {reference(asset, version)}, {version['rows']:,} rows). \"This table\" or \"it\" without "
+            "another name mean this one: read it with query_tables."
+        )
+    return ""
 
 
 class ModelError(AppError):
@@ -751,11 +777,12 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> Asy
 
 
 async def chat(
-    client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any
+    client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any, screen: Any = None
 ) -> AsyncIterator[dict[str, Any]]:
     """Yields events while the model thinks, writes and uses tools. Trace events are for the session log.
 
-    The last event has the new messages, which belong in the next request.
+    screen is the document or table that the user has open, such as {"document": "3f0c1a2b_v1"}. The last event has
+    the new messages, which belong in the next request.
     """
     global questions_asked
     conversation = check_messages(messages)
@@ -767,8 +794,12 @@ async def chat(
             {"role": message["role"], "content": message["content"]} for message in conversation
             if message["role"] != "tool" and (message["content"] or not message.get("tool_calls"))
         ]
-    history: list[dict[str, Any]] = [{"role": "system", "content": system_prompt()}, *conversation]
+    note = screen_note(toolbox, screen)
+    prompt = f"{system_prompt()}\n{note}" if note else system_prompt()
+    history: list[dict[str, Any]] = [{"role": "system", "content": prompt}, *conversation]
     start = len(history)
+    if note:
+        yield {"trace": trace_entry("screen", note=note)}
 
     if runs_in_ollama(server, model) and not await is_loaded(client, server, model):
         yield {"status": f"Loading {name} into memory…"}

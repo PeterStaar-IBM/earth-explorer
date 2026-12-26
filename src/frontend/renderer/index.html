@@ -94,32 +94,70 @@
           </div>
         </section>
 
-        <section id="library-view" class="view page hidden-view" aria-label="Library">
+        <section id="jobs-view" class="view page hidden-view" aria-label="Jobs">
           <header class="page-header">
-            <h2>Library</h2>
-            <button id="add-document" type="button">Add web page</button>
+            <h2>Jobs</h2>
+            <label class="model-detail">Show
+              <select class="job-kind">
+                <option value="">All jobs</option>
+                <option value="library_add">Adding to the library</option>
+                <option value="library_reconvert">Converting again</option>
+              </select>
+            </label>
+            <button class="clear-jobs secondary" type="button">Clear finished jobs</button>
           </header>
-          <p class="model-detail page-intro">Documents, such as web pages that you or a model read. Docling converts them, and they are saved as DocLang archives (DCLX) with the original page. Their tables can become tables of their own.</p>
-          <form id="add-document-form" class="server-form" autocomplete="off" hidden>
-            <h3>Add web page</h3>
-            <label>Address <input name="url" type="url" placeholder="https://en.wikipedia.org/wiki/Geologic_time_scale" maxlength="2000" required /></label>
-            <p class="model-detail">The page is downloaded once and converted with Docling. PDFs are not supported yet.</p>
+          <p class="model-detail page-intro">Background work, such as converting a folder of documents. Each job shows an overview first, and waits for Start.</p>
+          <p class="page-message" role="status"></p>
+          <div class="job-list"><div class="card-list"></div></div>
+          <div class="job-details" hidden></div>
+        </section>
+
+        <section id="collections-view" class="view page hidden-view" aria-label="Collections">
+          <header class="page-header">
+            <h2>Collections</h2>
+            <button id="new-collection" type="button">New collection</button>
+          </header>
+          <p class="model-detail page-intro">Named groups of documents and tables. A document or table can be in several collections. Each collection has a short description and topics, saved as a document of its own with all its versions.</p>
+          <form id="new-collection-form" class="server-form" autocomplete="off" hidden>
+            <h3>New collection</h3>
+            <label>Name <input name="name" type="text" placeholder="Tarim Basin" maxlength="100" required /></label>
+            <label>Description <textarea name="description" rows="3" maxlength="2000" placeholder="Optional: what the collection holds"></textarea></label>
+            <label>Topics, with commas <input name="topics" type="text" placeholder="basins, Xinjiang" /></label>
             <div class="form-actions">
-              <button type="button" class="secondary" id="cancel-add-document">Cancel</button>
-              <button type="submit">Add</button>
+              <button type="button" class="secondary" id="cancel-new-collection">Cancel</button>
+              <button type="submit">Create</button>
             </div>
           </form>
           <p class="page-message" role="status"></p>
+          <div class="collection-list"><div class="card-list"></div></div>
+          <div class="collection-details" hidden></div>
+        </section>
+
+        <section id="library-view" class="view page hidden-view" aria-label="Library">
+          <header class="page-header library-header">
+            <h2>Library</h2>
+            <span class="model-detail library-summary"></span>
+            <input id="library-filter" type="search" placeholder="Filter by title, file or collection"
+              aria-label="Filter the documents by title, file or collection" maxlength="200" autocomplete="off" />
+          </header>
+          <p class="model-detail page-intro">Add files, folders and web pages with <code>/library add</code> in the chat, or drop them here. Click a document to read it.</p>
+          <p class="page-message" role="status"></p>
           <div id="document-list">
-            <div class="card-list"></div>
-            <p class="model-detail page-file"></p>
+            <div class="card-list document-rows"></div>
           </div>
           <div id="document-details" hidden>
-            <div class="session-actions">
-              <button id="close-document" type="button" class="text-button">← All documents</button>
+            <div class="document-bar">
+              <button id="close-document" type="button" class="document-back" aria-label="All documents" title="All documents">←</button>
+              <div class="document-heading">
+                <h3></h3>
+                <p class="model-detail document-origin"></p>
+              </div>
+              <div class="document-show" role="group" aria-label="Show">
+                <button type="button" data-show="pages">Pages</button>
+                <button type="button" data-show="text">Text</button>
+                <button type="button" data-show="both">Both</button>
+              </div>
             </div>
-            <h3></h3>
-            <p class="model-detail document-origin"></p>
             <details class="document-tables"><summary></summary><div class="document-table-list"></div></details>
             <iframe class="document-viewer" title="DocLang viewer"></iframe>
           </div>
@@ -230,10 +268,13 @@
     <script defer src="./layout.js"></script>
     <script defer src="./list-pager.js"></script>
     <script defer src="./panels/model-panel.js"></script>
+    <script defer src="./panels/job-panel.js"></script>
+    <script defer src="./job-card.js"></script>
     <script defer src="./panels/service-panel.js"></script>
     <script defer src="./panels/session-panel.js"></script>
     <script defer src="./chart-view.js"></script>
     <script defer src="./table-view.js"></script>
+    <script defer src="./panels/collection-panel.js"></script>
     <script defer src="./panels/asset-panel.js"></script>
     <script defer src="./panels/library-panel.js"></script>
     <script defer src="./session-menu.js"></script>

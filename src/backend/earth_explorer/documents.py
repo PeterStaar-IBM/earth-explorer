@@ -5,17 +5,19 @@ the outline and the tables are all read from it.
 """
 
 import asyncio
+import hashlib
 import html
 import ipaddress
 import os
 import re
 import socket
 from collections import OrderedDict
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from threading import Lock
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
@@ -64,8 +66,13 @@ async def check_public(url: str) -> None:
         raise DocumentError("Pages on this computer or the local network can't be read.")
 
 
-async def fetch_page(client: httpx.AsyncClient, url: str) -> tuple[str, bytes, str]:
-    """Downloads a web page. Returns the final address, the page and its type.
+# read_webpage reads PDFs too (plan §9), but not large ones: those are for /library add.
+MAX_PDF_BYTES = 50_000_000
+PDF_TYPE = "application/pdf"
+
+
+async def fetch_page(client: httpx.AsyncClient, url: str, pdf: bool = False) -> tuple[str, bytes, str]:
+    """Downloads a web page, or with pdf also a PDF. Returns the final address, the content and its type.
 
     Each redirect is checked again, so that a public page can't send the request to a local one.
     """
@@ -82,20 +89,94 @@ async def fetch_page(client: httpx.AsyncClient, url: str) -> tuple[str, bytes, s
                 if not response.is_success:
                     raise DocumentError(f"The site answered with error {response.status_code}.")
                 kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-                if kind not in PAGE_TYPES:
-                    raise DocumentError(f"This is not a web page but {kind or 'an unknown type'}. Only web pages can be read so far, not PDFs.")
+                # A PDF by its type, or by its first bytes when the site gives a general type.
+                maybe_pdf = pdf and (kind == PDF_TYPE or kind in ("", "application/octet-stream", "binary/octet-stream"))
+                if kind not in PAGE_TYPES and not maybe_pdf:
+                    raise DocumentError(
+                        f"This address is not a web page{' or a PDF' if pdf else ''} but {kind or 'an unknown type'}. "
+                        "Ask the user to add it with /library add.")
+                limit = MAX_PDF_BYTES if maybe_pdf else MAX_PAGE_BYTES
                 chunks, size = [], 0
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
-                    if size > MAX_PAGE_BYTES:
-                        raise DocumentError(f"The page is larger than {MAX_PAGE_BYTES // 1_000_000} MB.")
+                    if size > limit:
+                        raise DocumentError(
+                            f"This is larger than {limit // 1_000_000} MB. Ask the user to add it with /library add.")
                     chunks.append(chunk)
-                return str(response.url), b"".join(chunks), kind
+                content = b"".join(chunks)
+                if maybe_pdf:
+                    if not content.startswith(b"%PDF-"):
+                        raise DocumentError("This address is not a web page or a PDF. Ask the user to add it with /library add.")
+                    kind = PDF_TYPE
+                return str(response.url), content, kind
         except httpx.TimeoutException as error:
             raise DocumentError("The site took too long to answer.") from error
         except (httpx.HTTPError, httpx.InvalidURL) as error:
             raise DocumentError("The site is not reachable.") from error
     raise DocumentError("The page redirects too often.")
+
+
+# /library add downloads more than web pages (plan §3.4): one document from each address, and no links on it.
+MAX_DOWNLOAD_BYTES = 200_000_000
+DOWNLOAD_TIMEOUT_SECONDS = 300.0
+
+
+@dataclass(frozen=True)
+class Download:
+    final_url: str
+    # The content type without its parameters, and the file name that the site gives or the address ends with.
+    content_type: str
+    name: str
+    path: Path
+    bytes: int
+    sha256: str
+
+
+def download_name(url: str, disposition: str) -> str:
+    """The file name from Content-Disposition, or the last part of the address, without folders."""
+    found = re.search(r"filename\*\s*=\s*[\w-]+'[^']*'([^;]+)", disposition, re.IGNORECASE) or re.search(
+        r'filename\s*=\s*"?([^";]+)"?', disposition, re.IGNORECASE)
+    name = unquote(found[1]).strip() if found else unquote(urlsplit(url).path.rstrip("/").rpartition("/")[2])
+    name = re.sub(r"[^\w.-]+", "_", name.replace("\\", "/").rpartition("/")[2]).strip("._")
+    return name[:120] or "download"
+
+
+async def download(client: httpx.AsyncClient, url: str, target: Path) -> Download:
+    """Downloads what is at a public address to target, as fetch_page does, but of any type: at most 15 MB of HTML,
+    or 200 MB of anything else. Each redirect is checked again."""
+    for _ in range(MAX_REDIRECTS + 1):
+        await check_public(url)
+        try:
+            async with client.stream(
+                "GET", url, follow_redirects=False, timeout=httpx.Timeout(FETCH_TIMEOUT_SECONDS, read=DOWNLOAD_TIMEOUT_SECONDS),
+                headers={"User-Agent": USER_AGENT, "Accept": "*/*"},
+            ) as response:
+                if response.is_redirect and "location" in response.headers:
+                    url = urljoin(url, response.headers["location"])
+                    continue
+                if not response.is_success:
+                    raise DocumentError(f"The site answered with error {response.status_code}.")
+                kind = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                limit = MAX_PAGE_BYTES if kind in PAGE_TYPES else MAX_DOWNLOAD_BYTES
+                declared = response.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > limit:
+                    raise DocumentError(f"It is larger than {limit // 1_000_000} MB.")
+                sha, size = hashlib.sha256(), 0
+                with target.open("wb") as file:
+                    async for chunk in response.aiter_bytes():
+                        size += len(chunk)
+                        if size > limit:
+                            raise DocumentError(f"It is larger than {limit // 1_000_000} MB.")
+                        sha.update(chunk)
+                        file.write(chunk)
+                final = str(response.url)
+                return Download(final, kind, download_name(final, response.headers.get("content-disposition", "")),
+                                target, size, sha.hexdigest())
+        except httpx.TimeoutException as error:
+            raise DocumentError("The site took too long to answer.") from error
+        except (httpx.HTTPError, httpx.InvalidURL) as error:
+            raise DocumentError("The site is not reachable.") from error
+    raise DocumentError("The address redirects too often.")
 
 
 def name_for(url: str) -> str:
@@ -377,6 +458,31 @@ def passages(text: str, wanted: str, size: int = 700) -> list[str]:
 
 PAGE_IMAGE = re.compile(r"^pages/(\d+)\.(?:png|jpe?g|webp)$", re.IGNORECASE)
 MAX_VIEW_BYTES = 200_000_000
+# A thumbnail fits in this box (twice the size that the Library shows, for sharp screens), from a page image of at
+# most this many bytes.
+THUMBNAIL_BOX = (96, 128)
+MAX_PAGE_IMAGE_BYTES = 50_000_000
+
+
+def page_thumbnail(path: Path) -> bytes | None:
+    """A small WebP picture of the first page image in a DCLX file, or None if it has no page images."""
+    import zipfile
+
+    from PIL import Image
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            pages = sorted((int(match[1]), name) for name in archive.namelist() if (match := PAGE_IMAGE.match(name)))
+            if not pages or archive.getinfo(pages[0][1]).file_size > MAX_PAGE_IMAGE_BYTES:
+                return None
+            data = archive.read(pages[0][1])
+        with Image.open(BytesIO(data)) as image:
+            image.thumbnail(THUMBNAIL_BOX)
+            output = BytesIO()
+            image.convert("RGB").save(output, "WEBP", quality=80)
+        return output.getvalue()
+    except (OSError, zipfile.BadZipFile, ValueError, Image.DecompressionBombError) as error:
+        raise DocumentError("The first page of this document could not be read.") from error
 
 
 def archive_for_viewer(path: Path) -> tuple[bytes, int]:

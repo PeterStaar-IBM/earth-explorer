@@ -83,6 +83,7 @@ class StoreTest(unittest.TestCase):
                 "number": version["number"], "created": version["created"], "rows": rows,
                 "bytes": sum(file.stat().st_size for file in path.parent.iterdir()), "columns": columns, **details,
             }],
+            "collections": [],
         }
 
     def check_round_trip(self, asset):
@@ -185,7 +186,8 @@ class StoreTest(unittest.TestCase):
             "id": asset["id"], "kind": "unstructured", "title": "A page", "created": version["created"],
             "origin": {**origin, "final_url": "https://example.org/b"}, "license": "", "last_version": 1,
             "versions": [{"number": 1, "created": version["created"], "bytes": 4, "title": "A page", "texts": 3,
-                          "tables": 1, "url": "https://example.org/b"}],
+                          "tables": 1, "format": "html", "url": "https://example.org/b"}],
+            "collections": [],
         })
         self.check_round_trip(asset)
         again, version = self.store.add_document(origin, "", convert("https://example.org/a"))
@@ -443,6 +445,101 @@ class StoreTest(unittest.TestCase):
         with self.assertRaisesRegex(AppError, "exists already"):
             self.store.restore(move["move_id"])
 
+    # Conversions outside the store lock (Astra S1)
+
+    def web_origin(self, name):
+        return {"type": "web", "key": f"web:https://example.org/{name}", "url": f"https://example.org/{name}"}
+
+    def converter(self, title, started=None, release=None):
+        def write(target):
+            if started:
+                started.set()
+                self.assertTrue(release.wait(10))
+            target.write_bytes(title.encode())
+            return {"title": title, "texts": 1, "tables": 0, "url": "https://example.org/", "format": "html",
+                    "original_sha256": "ab" * 32, "original_bytes": 1}
+        return write
+
+    def test_a_conversion_does_not_hold_the_store_lock(self):
+        started, release = threading.Event(), threading.Event()
+        results = []
+        slow = threading.Thread(target=lambda: results.append(
+            self.store.add_document(self.web_origin("slow"), "", self.converter("slow", started, release))))
+        slow.start()
+        try:
+            self.assertTrue(started.wait(10))
+            # While Docling works, a table and another document are saved at once.
+            saved = []
+            others = threading.Thread(target=lambda: saved.extend([
+                self.search(), self.store.add_document(self.web_origin("fast"), "", self.converter("fast"))]))
+            others.start()
+            others.join(5)
+            self.assertFalse(others.is_alive(), "a save waited for a conversion")
+            self.assertEqual(len(saved), 2)
+        finally:
+            release.set()
+            slow.join(10)
+        [(document, version)] = results
+        self.assertEqual((document["title"], version["number"]), ("slow", 1))
+        self.assertEqual(list(self.store.staging.iterdir()), [])
+
+    def test_the_same_document_converted_twice_at_once_gives_two_versions(self):
+        started, release = threading.Event(), threading.Event()
+        results = []
+        first = threading.Thread(target=lambda: results.append(
+            self.store.add_document(self.web_origin("page"), "", self.converter("one", started, release))))
+        first.start()
+        self.assertTrue(started.wait(10))
+        results.append(self.store.add_document(self.web_origin("page"), "", self.converter("two")))
+        release.set()
+        first.join(10)
+        self.assertEqual(sorted(version["number"] for _, version in results), [1, 2])
+        self.assertEqual(len({asset["id"] for asset, _ in results}), 1)
+
+    def test_a_job_item_is_saved_once(self):
+        """A job item saved again, such as after a crash, gives its first version (Astra R3, for jobs)."""
+        def save():
+            folder = self.store.stage_document()
+            details = self.converter("one")(folder / "document.dclx")
+            return self.store.publish_document(self.web_origin("job"), "", folder, details, job_item="item-1")
+
+        first, version = save()
+        again, same = save()
+        self.assertEqual((again["id"], same["number"]), (first["id"], version["number"]))
+        self.assertEqual(len(self.store.read(first["id"])["versions"]), 1)
+        self.assertTrue(any(name.startswith("again_convert_") for name in self.trash_names()))
+        self.assertEqual(list(self.store.staging.iterdir()), [])
+        # Also after a restart, and when the version is in the trash now.
+        self.reopen()
+        self.store.move_to_trash(first["id"], 1)
+        _, trashed = save()
+        self.assertEqual((trashed["number"], trashed["state"]), (1, "trash"))
+        # Another item is a new version.
+        folder = self.store.stage_document()
+        details = self.converter("two")(folder / "document.dclx")
+        _, other = self.store.publish_document(self.web_origin("job"), "", folder, details, job_item="item-2")
+        self.assertEqual(other["number"], 1)
+
+    def test_a_failed_conversion_leaves_nothing_but_the_trash(self):
+        def fail(target):
+            target.write_bytes(b"half")
+            raise AppError("Docling could not convert this page.")
+
+        with self.assertRaisesRegex(AppError, "could not convert"):
+            self.store.add_document(self.web_origin("bad"), "", fail)
+        self.assertEqual(list(self.store.staging.iterdir()), [])
+        self.assertEqual(self.operations(), [])
+        [kept] = self.trash_names()
+        self.assertTrue(kept.startswith("failed_convert_"), kept)
+
+    def test_a_conversion_folder_left_by_a_crash_goes_to_the_trash(self):
+        folder = self.store.stage_document()
+        (folder / "document.dclx").write_bytes(b"half")
+        self.reopen()
+        self.assertEqual(list(self.store.staging.iterdir()), [])
+        [kept] = self.trash_names()
+        self.assertTrue(kept.startswith("unfinished_convert_"), kept)
+
     def test_the_title_of_a_document_follows_its_current_version(self):
         origin = {"type": "web", "key": "web:https://example.org/t", "url": "https://example.org/t"}
 
@@ -529,6 +626,63 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(copy.execute("SELECT max(number) FROM schema_migrations").fetchone()[0], len(known))
         copy.close()
 
+
+    def test_the_assets_table_is_made_again_with_its_data(self):
+        """Migration 4 makes assets again for new origin types: on a catalogue of migration 3 with assets, versions
+        and the trash, written as that version of the app wrote them."""
+        self.store.close()
+        self.home = Path(tempfile.mkdtemp(dir=HOMES))
+        environment = mock.patch.dict(os.environ, {"EARTH_EXPLORER_HOME": str(self.home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        stamp = "2026-12-24T10:00:00.000Z"
+        first = [migration for migration in database.migrations() if migration[0] <= 3]
+        with mock.patch.object(database, "migrations", return_value=first):
+            catalogue = database.Catalogue(self.home / "db" / "catalogue.sqlite")
+
+        def old_rows(db):
+            for asset_id, kind, origin, state, current in (
+                    ("a" * 8 + "-table", "table", "search", "live", 1), ("b" * 8 + "-page", "document", "web", "live", 2),
+                    ("c" * 8 + "-gone", "document", "web", "trash", None)):
+                db.execute("INSERT INTO assets VALUES (?, ?, 'T', ?, ?, '', ?, ?, 2, ?, ?)",
+                           (asset_id, kind, stamp, stamp, origin, f"key:{asset_id}", current, state))
+                for number in (1, 2):
+                    db.execute("INSERT INTO versions (asset_id, number, created, title, folder, bytes, state) "
+                               "VALUES (?, ?, ?, NULL, ?, 1, ?)", (asset_id, number, stamp, f"assets/{asset_id}/v{number}",
+                                                                   "live" if state == "live" else "trash"))
+            return [tuple(row) for row in db.execute("SELECT * FROM assets ORDER BY asset_id")]
+
+        before = catalogue.write(old_rows)
+        catalogue.close()
+        catalogue = database.Catalogue(self.home / "db" / "catalogue.sqlite")
+        self.addCleanup(catalogue.close)
+        with catalogue.reading() as db:
+            after = [tuple(row) for row in db.execute("SELECT * FROM assets ORDER BY asset_id")]
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+            indexes = {row[0] for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE tbl_name = 'assets' AND type = 'index'")}
+        self.assertEqual(after, before)
+        self.assertLessEqual({"assets_short_id", "assets_origin", "assets_by_update"}, indexes)
+        # The new origin types, and the foreign key of versions to the new table.
+        catalogue.write(lambda db: db.execute("UPDATE assets SET origin_type = 'file' WHERE kind = 'document'"))
+        with self.assertRaises(sqlite3.IntegrityError):
+            catalogue.write(lambda db: db.execute(
+                "INSERT INTO versions (asset_id, number, created, folder, bytes, state) "
+                "VALUES ('nothing', 1, 'x', 'x', 0, 'live')"))
+        self.store = AssetStore()
+
+    def test_a_rebuild_that_breaks_a_reference_is_rolled_back(self):
+        self.search()
+        self.store.close()
+        known = database.migrations()
+        broken = database.FOREIGN_KEYS_OFF + "DELETE FROM assets;"
+        later = [*known, (len(known) + 1, "broken", broken, "d" * 64)]
+        with mock.patch.object(database, "migrations", return_value=later), \
+                self.assertRaisesRegex(AppError, "rows refer to rows that are not there"):
+            AssetStore()
+        self.store = AssetStore()
+        self.assertEqual(len(self.store.all()), 1)
 
 if __name__ == "__main__":
     unittest.main()

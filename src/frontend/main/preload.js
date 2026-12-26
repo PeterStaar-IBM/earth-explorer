@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 let chats = 0;
 
@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   tools: () => ipcRenderer.invoke("backend:tools"),
   saveTool: (name, enabled) => ipcRenderer.invoke("backend:saveTool", name, enabled),
   // The lists come in pages: without a cursor the first one, else the one after it.
-  assets: (cursor) => ipcRenderer.invoke("assets:list", cursor),
+  assets: (cursor, collection) => ipcRenderer.invoke("assets:list", cursor, collection),
   assetByReference: (reference) => ipcRenderer.invoke("assets:byReference", reference),
   deleteAsset: (id, version) => ipcRenderer.invoke("assets:delete", id, version),
   // What the map needs to show datasets, or the rows behind a bar of a chart.
@@ -28,14 +28,36 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   editAsset: (asset, columns, rows) => ipcRenderer.invoke("backend:editAsset", asset, columns, rows),
   copyAsset: (asset) => ipcRenderer.invoke("backend:copyAsset", asset),
   // The library: documents such as web pages, converted with Docling.
-  library: (cursor) => ipcRenderer.invoke("library:list", cursor),
+  library: (cursor, collection, query) => ipcRenderer.invoke("library:list", cursor, collection, query),
+  // Collections of documents and tables. changeCollection takes { action, collection, name, description, topics, ids }.
+  collections: (cursor, topic) => ipcRenderer.invoke("backend:collections", cursor, topic),
+  collectionMembers: (collection, cursor, kind) => ipcRenderer.invoke("backend:collectionMembers", collection, cursor, kind),
+  changeCollection: (body) => ipcRenderer.invoke("backend:changeCollection", body),
   documentByReference: (reference) => ipcRenderer.invoke("library:byReference", reference),
   addDocument: (url) => ipcRenderer.invoke("library:add", url),
   viewDocument: (reference) => ipcRenderer.invoke("backend:viewDocument", reference),
+  // A small picture of the first page: { image } as a data address, or null.
+  thumbnail: (reference) => ipcRenderer.invoke("backend:thumbnail", reference),
   documentTable: (reference, table, title) => ipcRenderer.invoke("backend:documentTable", reference, table, title),
   deleteDocument: (id, version) => ipcRenderer.invoke("library:delete", id, version),
-  // Calls onEvent while the model works. The result has the new messages.
-  chat: async (session, model, messages, onEvent) => {
+  // Background work: jobs of all kinds, each with an overview that waits for Start.
+  jobs: (kind, cursor, hidden) => ipcRenderer.invoke("backend:jobs", kind, cursor, hidden),
+  job: (number) => ipcRenderer.invoke("backend:job", number),
+  jobItems: (number, state, cursor) => ipcRenderer.invoke("backend:jobItems", number, state, cursor),
+  // action: start (with the revision of the overview), cancel, stop, resume, retry, or hide (the finished jobs).
+  // select also needs the selection, such as { docx: false }.
+  changeJob: (action, job, revision, kind, selection) =>
+    ipcRenderer.invoke("backend:changeJob", action, job, revision, kind, selection),
+  // Files and folders for the library: { sources, only, skip, flat, via, again, collection, dry_run, session }.
+  addFiles: (body) => ipcRenderer.invoke("library:addFiles", body),
+  // { ids, version, check } and { ids, version, via, session }.
+  deleteDocuments: (body) => ipcRenderer.invoke("library:deleteDocuments", body),
+  reconvert: (body) => ipcRenderer.invoke("library:reconvert", body),
+  homeFolder: () => ipcRenderer.invoke("app:homeFolder"),
+  // The path of a file that was dropped on the window.
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  // Calls onEvent while the model works. The result has the new messages. screen: what is open left of the chat.
+  chat: async (session, model, messages, screen, onEvent) => {
     const id = (chats += 1);
     const listener = (_event, eventId, data) => {
       if (eventId === id) {
@@ -44,7 +66,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
     };
     ipcRenderer.on("chat-event", listener);
     try {
-      return await ipcRenderer.invoke("backend:chat", id, session, model, messages);
+      return await ipcRenderer.invoke("backend:chat", id, session, model, messages, screen);
     } finally {
       ipcRenderer.removeListener("chat-event", listener);
     }

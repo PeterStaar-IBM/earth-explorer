@@ -58,6 +58,11 @@ def cache_file() -> Path:
     return db_dir() / "cache.sqlite"
 
 
+def thumbnails_dir() -> Path:
+    """Small pictures of the first page of documents. Made again when they are missing."""
+    return home() / "thumbnails"
+
+
 def assets_dir() -> Path:
     return home() / "assets"
 
@@ -81,7 +86,7 @@ def lock_file() -> Path:
 
 
 # What a data home has. In a folder with anything else, such as your home folder chosen by mistake, the app changes nothing.
-HOME_ENTRIES = {"app.lock", "config", "db", "assets", "sessions", "staging", "trash", "backups", "_legacy"}
+HOME_ENTRIES = {"app.lock", "config", "db", "assets", "sessions", "staging", "trash", "backups", "thumbnails", "_legacy"}
 # Files that the system puts in any folder.
 SYSTEM_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
 
@@ -103,7 +108,7 @@ def prepare() -> Path:
     """Makes the folders of the home, private to you. Returns the home."""
     root = home()
     check_home(root)
-    for folder in (root, config_dir(), db_dir(), assets_dir(), sessions_dir(), staging_dir(), trash_dir()):
+    for folder in (root, config_dir(), db_dir(), assets_dir(), sessions_dir(), staging_dir(), trash_dir(), thumbnails_dir()):
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     # mkdir doesn't change a folder that exists, such as a home that you made yourself.
     root.chmod(0o700)

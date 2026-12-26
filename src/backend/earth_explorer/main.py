@@ -15,8 +15,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from earth_explorer import models, paths, services, tools
 from earth_explorer.assets import AssetStore
-from earth_explorer.documents import archive_for_viewer
+from earth_explorer.collection_store import CollectionStore
+from earth_explorer.documents import archive_for_viewer, page_thumbnail
 from earth_explorer.geocoding import Geocoder
+from earth_explorer.jobs import Jobs
+from earth_explorer.library_add import LibraryAdd, LibraryReconvert
 from earth_explorer.place_cache import PlaceCache
 from earth_explorer.sessions import SessionStore
 from earth_explorer.settings import AppError
@@ -63,9 +66,22 @@ async def lifespan(app: FastAPI):
         app.state.sessions = SessionStore(catalogue)
         app.state.geocoder = Geocoder(client, PlaceCache(paths.cache_file()))
         app.state.toolbox = Toolbox(client, app.state.geocoder, app.state.assets)
+        app.state.collections = CollectionStore(app.state.assets)
+        app.state.toolbox.collections = app.state.collections
+        app.state.library_add = LibraryAdd(app.state.assets, collections=app.state.collections)
+        app.state.library_reconvert = LibraryReconvert(app.state.library_add)
+        # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
+        app.state.toolbox.worker = app.state.library_add.worker
+        app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind])
+        app.state.toolbox.jobs = app.state.jobs
+        # Downloads and originals of jobs that ended before this start go to the trash.
+        app.state.library_add.tidy(app.state.jobs)
+        app.state.jobs.start_runner()
         try:
             yield
         finally:
+            app.state.jobs.close()
+            app.state.library_add.close()
             catalogue.close()
 
 
@@ -161,7 +177,8 @@ async def list_services(request: Request) -> dict[str, Any]:
 
 @app.post("/api/services/save")
 async def save_service(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
-    services.save_service(payload.get("id"), payload.get("enabled"), payload.get("url"), payload.get("key"))
+    services.save_service(payload.get("id"), payload.get("enabled"), payload.get("url"), payload.get("key"),
+                          payload.get("approve"))
     return await list_services(request)
 
 
@@ -176,15 +193,21 @@ async def save_tool(request: Request, payload: dict[str, Any]) -> dict[str, Any]
     return await list_tools(request)
 
 
-def asset_page(request: Request, kind: str, cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
-    """A page of a list, with the sessions that used each asset on it."""
-    found = request.app.state.assets.list_page(kind, cursor, limit)
+def asset_page(request: Request, kind: str, cursor: str | None = None, limit: int | None = None,
+               collection: str | None = None, query: str | None = None) -> dict[str, Any]:
+    """A page of a list, with the sessions that used each asset on it; or only the members of a collection, or only
+    the assets that have a text in their title, path or collection."""
+    chosen = request.app.state.collections.read(collection) if collection else None
+    found = request.app.state.assets.list_page(kind, cursor, limit, chosen["id"] if chosen else None, query)
+    if chosen:
+        found["collection"] = chosen
     return {"result": request.app.state.sessions.attach(found)}
 
 
 @app.get("/api/assets")
-def list_assets(request: Request, cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
-    return asset_page(request, "structured", cursor, limit)
+def list_assets(request: Request, cursor: str | None = None, limit: int | None = None,
+                collection: str | None = None) -> dict[str, Any]:
+    return asset_page(request, "structured", cursor, limit, collection)
 
 
 @app.get("/api/assets/by-reference/{reference}")
@@ -242,12 +265,19 @@ def found_document(request: Request, reference: Any) -> tuple[dict[str, Any], di
 
 
 @app.get("/api/library")
-def list_library(request: Request, cursor: str | None = None, limit: int | None = None) -> dict[str, Any]:
-    return asset_page(request, "unstructured", cursor, limit)
+def list_library(request: Request, cursor: str | None = None, limit: int | None = None,
+                 collection: str | None = None, query: str | None = None) -> dict[str, Any]:
+    return asset_page(request, "unstructured", cursor, limit, collection, query)
 
 
 @app.post("/api/library/add")
 async def add_to_library(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    if "sources" in payload:
+        # Files and folders: a job, which scans in the background and waits for Start.
+        number = await asyncio.to_thread(
+            request.app.state.library_add.create, request.app.state.jobs, payload,
+            payload.get("session") if isinstance(payload.get("session"), str) else None)
+        return {"result": {"job": number}}
     if not services.is_enabled("web_pages"):
         raise AppError("Reading web pages is turned off in /services.")
     box = request.app.state.toolbox
@@ -273,6 +303,29 @@ async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, 
     return {"result": await asyncio.to_thread(read)}
 
 
+@app.post("/api/library/thumbnail")
+async def document_thumbnail(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """A small picture of the first page, as a data address, or None for a document without page images. A version
+    never changes, so its picture is kept in thumbnails/; an empty file there means that it has none."""
+    asset, version = found_document(request, payload.get("reference"))
+    path = request.app.state.assets.document_path(asset, version)
+    kept = paths.thumbnails_dir() / f"{asset['id']}_v{version['number']}.webp"
+
+    def read() -> bytes | None:
+        if kept.is_file():
+            return kept.read_bytes() or None
+        data = page_thumbnail(path)
+        kept.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        partial = kept.with_name(f"{kept.name}.{os.urandom(6).hex()}.part")
+        partial.touch(mode=0o600)
+        partial.write_bytes(data or b"")
+        partial.replace(kept)
+        return data
+
+    data = await asyncio.to_thread(read)
+    return {"result": {"image": f"data:image/webp;base64,{base64.b64encode(data).decode()}" if data else None}}
+
+
 @app.post("/api/library/table")
 async def document_table(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     asset, version = found_document(request, payload.get("reference"))
@@ -285,14 +338,128 @@ async def document_table(request: Request, payload: dict[str, Any]) -> dict[str,
 
 @app.post("/api/library/delete")
 def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
-    request.app.state.assets.move_to_trash(payload.get("id"), payload.get("version"))
-    return asset_page(request, "unstructured")
+    """One version from the Library view ({"id", "version"}), or /library delete ({"ids", "version", "check"}):
+    with check, only what the confirmation shows."""
+    store = request.app.state.assets
+    if "ids" not in payload:
+        store.move_to_trash(payload.get("id"), payload.get("version"))
+        return asset_page(request, "unstructured")
+    if payload.get("check") is True:
+        found = store.named_documents(payload.get("ids"), payload.get("version"))
+        # The same order as found, each with the sessions that used it.
+        documents = request.app.state.sessions.attach({"assets": [asset for asset, _ in found]})["assets"]
+        shown = []
+        for asset, (_, numbers) in zip(documents, found, strict=True):
+            shown.append({
+                "id": asset["id"], "title": asset["title"], "sessions": asset["sessions"],
+                "collections": asset["collections"], "versions": numbers, "all": len(numbers) == len(asset["versions"]),
+                "bytes": sum(version["bytes"] for version in asset["versions"] if version["number"] in numbers),
+                "busy": store.busy_with(asset["id"]),
+            })
+        return {"result": {"documents": shown}}
+    return {"result": {"moved": store.delete_documents(payload.get("ids"), payload.get("version"))}}
+
+
+@app.post("/api/library/reconvert")
+async def reconvert_documents(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """Converts the originals of documents again: a library_reconvert job, which waits for Start."""
+    number = await asyncio.to_thread(
+        request.app.state.library_reconvert.create, request.app.state.jobs, payload,
+        payload.get("session") if isinstance(payload.get("session"), str) else None)
+    return {"result": {"job": number}}
+
+
+# Collections of documents and tables (collection_store.py). A collection is named by its name or short id.
+
+@app.get("/api/collections")
+def list_collections(request: Request, cursor: str | None = None, limit: int | None = None,
+                     topic: str | None = None) -> dict[str, Any]:
+    return {"result": request.app.state.collections.list_page(cursor, limit, topic)}
+
+
+@app.get("/api/collections/members")
+def collection_members(request: Request, collection: str, cursor: str | None = None, limit: int | None = None,
+                       kind: str | None = None) -> dict[str, Any]:
+    found = request.app.state.collections.members_page(collection, cursor, limit, kind)
+    return {"result": found}
+
+
+@app.post("/api/collections/change")
+def change_collection(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """new, describe (description, topics, name), rename, delete, add or remove (ids). Answers with the collection."""
+    store, action, wanted = request.app.state.collections, payload.get("action"), payload.get("collection")
+    if action == "new":
+        return {"result": store.create(payload.get("name"), payload.get("description"), payload.get("topics"))}
+    if action == "describe":
+        return {"result": store.describe(wanted, payload.get("description"), payload.get("topics"), payload.get("name"))}
+    if action == "rename":
+        return {"result": store.rename(wanted, payload.get("name"))}
+    if action == "delete":
+        return {"result": store.delete(wanted)}
+    if action in ("add", "remove"):
+        return {"result": getattr(store, action)(wanted, payload.get("ids"))}
+    raise AppError("Choose new, describe, rename, delete, add or remove.")
+
+
+# Background work (jobs.py): all kinds; /library jobs is the kind library_add.
+
+def job_number(number: Any) -> int:
+    if type(number) is not int:
+        raise AppError("Give the number of a job, such as 12.")
+    return number
+
+
+@app.get("/api/jobs")
+def list_jobs(request: Request, kind: str | None = None, cursor: str | None = None, limit: int | None = None,
+              hidden: bool = False) -> dict[str, Any]:
+    return {"result": request.app.state.jobs.list_page(kind, cursor, limit, hidden)}
+
+
+@app.get("/api/jobs/{number}")
+def read_job(request: Request, number: int) -> dict[str, Any]:
+    return {"result": request.app.state.jobs.read(number)}
+
+
+@app.get("/api/jobs/{number}/items")
+def job_items(request: Request, number: int, state: str | None = None, cursor: str | None = None,
+              limit: int | None = None) -> dict[str, Any]:
+    jobs = request.app.state.jobs
+    with jobs.catalogue.reading() as db:
+        kind = jobs.kinds.get(jobs.job_row(db, number)["kind"])
+    describe = getattr(kind, "describe_items", None)
+    return {"result": jobs.items_page(number, state, cursor, limit, describe)}
+
+
+@app.post("/api/jobs/change")
+def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """Start, cancel, stop, resume or retry a job; or hide the finished jobs."""
+    jobs, action = request.app.state.jobs, payload.get("action")
+    if action == "hide":
+        return {"result": {"hidden": jobs.hide_finished(payload.get("kind"))}}
+    number = job_number(payload.get("job"))
+    if action == "start":
+        jobs.start(number, payload.get("revision"))
+    elif action == "select":
+        with jobs.catalogue.reading() as db:
+            kind = jobs.kinds.get(jobs.job_row(db, number)["kind"])
+        if not kind or not kind.select:
+            raise AppError(f"Job #{number} has nothing to choose.")
+        kind.select(jobs, number, payload.get("selection"))
+    elif action in ("cancel", "stop"):
+        getattr(jobs, action)(number)
+    elif action in ("resume", "retry"):
+        getattr(jobs, action)(number)
+    else:
+        raise AppError("Choose start, select, cancel, stop, resume, retry or hide.")
+    return {"result": jobs.read(number)}
 
 
 @app.post("/api/chat")
 async def chat(request: Request, payload: dict[str, Any]) -> StreamingResponse:
     name = str(payload.get("model") or "")
-    events = models.chat(request.app.state.client, request.app.state.toolbox, name, payload.get("messages"))
+    events = models.chat(
+        request.app.state.client, request.app.state.toolbox, name, payload.get("messages"), payload.get("screen"),
+    )
     return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
 
 

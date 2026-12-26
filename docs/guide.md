@@ -18,6 +18,7 @@ Good to know:
 - **A faster first answer with Ollama:** when the app starts or you choose a model, it loads the model and lets it read the system prompt. You can already ask questions while the chat says "getting ready". The model stays in memory for 30 minutes after its last use. To free memory sooner, add for example `keep_loaded_minutes: 10` to `.local/config/models.yaml`.
 - Ollama and LM Studio report what their models can do. For other servers, the panel says that this isn't known.
 - While a model is in use, plain text goes to the model. `/go <place>` still searches directly.
+- **The model knows what is open left of the chat:** a document in the Library or a table in Assets. Ask "who are the authors of this document?" or "how many rows does this table have?" The app sends only its id. The model reads the document or table with its tools.
 - The line above the input shows what the app is waiting for and how long: loading the model, the model's reply, or a service such as Overpass.
 - You can follow the model's thinking as it happens. It stays open afterwards; click its title to fold it away.
 - A new message stops the reply that is being written.
@@ -69,20 +70,67 @@ OpenStreetMap data has a [license](https://www.openstreetmap.org/copyright) that
 
 ## Library
 
-Web pages that you or a model read are saved as documents. Type `/library` to see them, 50 at a time and the latest first.
+Web pages that you or a model read, and files that you add, are saved as documents. Type `/library` to see them, 50 at a time and the latest first.
 
-- **Add web page** reads a page by its address. A model does the same with `read_webpage`, such as "read https://en.wikipedia.org/wiki/Geologic_time_scale and make a table of its periods".
+- **Each document is one row:** a picture of its first page, its title, then its file name or address, pages, tables and size, and its collections. A document without page images, such as a web page, shows its format instead, such as HTML. `v2` shows that it has more than one version. The app shows no paths of your files.
+- **Click a row to open the document.** Its **⋯** menu has the rest: **Add to a collection…**, its **Versions**, the sessions that used it, **Copy the ID** for commands such as `/library delete`, and **Move to the trash…**.
+- **The filter** above the list keeps the documents with a text in their title, their path or address, or the name of one of their collections. Escape empties it.
+- `/library add https://…` reads a web page. A model does the same with `read_webpage`, such as "read https://en.wikipedia.org/wiki/Geologic_time_scale and make a table of its periods".
 - [Docling](https://github.com/docling-project/docling) converts the page. Menus, sidebars and footers are left out.
-- **Open** shows the document in the [DocLang viewer](https://github.com/doclang-project/viewer). A document with page images, such as a converted PDF, opens beside its pages; one without, such as a web page, opens for reading. The viewer remembers it when you change its panes.
+- **Open** shows the document in the [DocLang viewer](https://github.com/doclang-project/viewer). The document fills the view, under one bar with **←** (back to the list), its title, and **Pages**, **Text** and **Both**. A document with page images, such as a converted PDF, opens on its pages. One without, such as a web page, shows only its text.
 - Above the viewer are the tables of the document. **Save as table** makes one of them a table, which you can query, chart, edit and show on the globe.
 - **The same page is read again after a day,** as a new version. Ask the model to read it again sooner.
-- Only public web pages are read: not pages on your computer or local network, and not PDFs yet.
+- Only public addresses are read: not pages on your computer or local network. A model reads PDFs too, when Docling's models are installed (below), of at most 100 pages and 50 MB. Larger PDFs and other files are for `/library add`.
 
 Each document is a folder in `.local/assets/` with a `document.dclx` for each version: a DocLang archive with the converted document and the original page.
 
+### Add files and folders
+
+Type `/library add ~/papers`, or drop files and folders on the Library. **Drop them on the message box** to type their paths there, as in a terminal: a path with a space comes in quotes, and you can add options such as `--collection` before you send it.
+
+- **An overview comes first:** how many files will be converted, in which formats, how many are new documents or new versions, and what is skipped and why. Nothing is converted before you click **Start**. **Show the files** opens the job, where a check box for each format chooses what is converted.
+- Docling in the app reads DOCX, PPTX, XLSX, OpenDocument, HTML, Markdown, AsciiDoc, CSV, LaTeX, e-mail, EPUB, JATS, USPTO, MediaWiki, WebVTT and iCalendar files, and keeps DCLX files as they are.
+- **PDFs and images** need Docling's models. Run `npm run setup -- --pdf` once: it installs PyTorch and Docling's layout and table models (about 1.2 GB). After that, PDFs convert on this computer without a network: with the text in reading order, tables, a picture of each page, and OCR for scanned pages. The overview shows the pages and the time it expects, at about 0.5 seconds for each page. Without the models, PDFs and images go to [Docling Serve](services.md#docling-serve) when you turn it on in `/services`.
+- A folder is read with its subfolders. Hidden files and folders, `node_modules`, files that another program is writing, links to folders and files over 500 MB are skipped. A scan stops at 50,000 files.
+- **The same file is never converted twice.** A file that didn't change is skipped. A file that changed becomes a new version. A copy of a file that is in the library, in another place, becomes a second source of the same document; when one copy changes later, it becomes a document of its own.
+- Each file is converted in a separate process, with a time limit, so a damaged file fails alone. The original file is kept inside the DCLX; the file on your disk is never changed.
+- The chat shows the progress, and a line at the end with **Show in Library** and **Details**. An open Library shows the new documents at once. The documents are in the session in which you added them.
+- `~` and paths that don't start with `/` start in your home folder.
+
+- **Addresses** work too, such as `/library add https://example.org/report.docx`, also several in one command. Each address is one document: the app downloads what is there (at most 15 MB of HTML, or 200 MB of anything else) and follows no links. The service **Web pages** must be on. The format comes from what the site says, else from the name, else from the first bytes; when the site and the name disagree, the address is skipped. A web page keeps only its content, as when a model reads it, and the same address is the same document: a changed page is a new version. The downloads wait in `staging/` until Start, and go to the trash after the job.
+- `--collection "Tarim Basin"` puts the documents in a collection, with their paths below the folder. A file that didn't change is then put in the collection without converting it again. The overview in the Jobs view can change the collection before **Start**.
+
+### Delete and convert again
+
+- `/library delete 08ea0d35` moves a document, with all its versions, to the trash; `--version 2` moves only that version. The chat first shows what moves, the sessions that used it and its collections, and waits for **Move to the trash**. A document that a job writes to now can't be deleted. Collections keep it, shown as in the trash. The file on your disk stays as it is.
+- `/library reconvert 08ea0d35` converts the original inside the document again, such as after an update of Docling, into a new version. It is a job with an overview and **Start**. A document that was added as a DCLX has nothing to convert again.
+- **A partial conversion does not replace a complete one.** When a converter fails on some pages, such as Docling Serve on pages that need OCR, and the current version of the same original is complete, nothing is saved: the item fails with the first problem, and the complete version stays current. A new or changed file keeps its partial conversion, because it is the only one.
+
+## Collections
+
+A **collection** is a named group of documents and tables, such as all papers on one basin. Type `/collections` to see them.
+
+- **A document or table can be in several collections.** Removing it from one deletes nothing. Collections are flat: a member keeps its path, such as `2019/survey.docx`, but there are no collections inside collections.
+- A collection shows the current version of each member. A member that you move to the trash stays in it, shown as in the trash.
+- Make one with **New collection**, `/collections new "Tarim Basin"`, or `/library add ~/papers --collection "Tarim Basin"`. **Add to collection…** on a card in the Library or the Assets puts it in one; the names on a card open its collections.
+- **Each collection has a description:** its name, a short text and topics, such as `basins, Xinjiang`. It is a document of its own (a DCLX), and each change is a new version of it, so the old ones stay. It shows only with its collection. Write it with **Edit description** or `/collections describe`, or ask a chat model to propose one, and save it with **Save**.
+- **Show in the library** and **Show in the assets** show only the members of a collection.
+- `/collections delete` moves a collection and its description to the trash, after you confirm. Its documents and tables stay. Restoring the description brings the collection back.
+- Models can read collections (`list_collections`, `list_assets`), but they can't change them.
+
+## Jobs
+
+Work that takes longer, such as converting a folder of documents, runs as a **job** in the background. Type `/jobs` to see all jobs, or `/library jobs` for those of the library.
+
+- **Nothing runs before you press Start.** A job first finds what it will do, and shows an overview: how many items, and which are skipped and why. Then it waits for **Start** or **Cancel**. After 24 hours it is cancelled.
+- While it runs, the view shows how many items are done and the time left. **Stop** stops it: what is done stays. **Resume** runs the stopped items again, and **Retry the failed** the failed ones.
+- **A restart doesn't lose work.** A job that was running continues where it was, and an item that was saved is not saved again.
+- **Clear finished jobs** hides them from the view. The jobs stay in the catalogue.
+- A model can see the jobs and why items failed (`list_jobs`), but it can't start or stop them.
+
 ## Sessions
 
-Each session has its own chat, memory and map. The name above the chat is the first question.
+Each session has its own chat, memory and map. The name above the chat is the first question. In the chat, a command that only opens a view, such as `/library`, is one grey line, and long paths are short (`~/…/GeoArabia/1996/Vol_1`): point at a command to see all of it.
 
 - **Start one** with **+**, `/sessions new` or ⌘N (Ctrl+N).
 - **Switch** by clicking the name, with `/sessions switch`, or with ⌘K (Ctrl+K). The map returns to where you left it. What you were typing stays too.

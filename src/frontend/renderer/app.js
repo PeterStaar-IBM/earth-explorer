@@ -72,10 +72,12 @@ async function boot() {
   const sessionsView = document.getElementById("sessions-view");
   const assetsView = document.getElementById("assets-view");
   const libraryView = document.getElementById("library-view");
+  const jobsView = document.getElementById("jobs-view");
+  const collectionsView = document.getElementById("collections-view");
   const resultList = document.getElementById("results");
 
   if (![globeContainer, chatForm, chatInput, chats, sessionBar, status, suggestions, modelsView, modelLabel,
-    servicesView, toolsView, sessionsView, assetsView, libraryView, resultList].every(Boolean)) {
+    servicesView, toolsView, sessionsView, assetsView, libraryView, jobsView, collectionsView, resultList].every(Boolean)) {
     throw new Error("Required DOM elements are missing.");
   }
 
@@ -389,11 +391,14 @@ async function boot() {
   // The sessions that are open, by ID. One of them is on screen.
   const open = new Map();
   let active = null;
+  // The home folder: the chat shows the paths in it as ~/….
+  let homeFolder = "";
   let latestOpening = 0;
 
   function addSession(options) {
     const session = createConversation({
       ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
+      onCollection: (wanted) => openCollection(wanted), home: () => homeFolder, screen: whatIsOnScreen,
     });
     open.set(session.id, session);
     chats.append(session.element);
@@ -603,14 +608,226 @@ async function boot() {
   const assetPanel = createAssetPanel({
     element: assetsView,
     call,
+    onOpenCollection: (collection) => openCollection(collection.id.slice(0, 8)),
     onShow: showDataset,
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
   });
   const libraryPanel = createLibraryPanel({
     element: libraryView,
     call,
+    onOpenCollection: (collection) => openCollection(collection.id.slice(0, 8)),
     onOpenTable: (reference) => openTable(reference),
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
+    onAddFiles: (request) => addToLibrary(request).catch(showError),
+  });
+  // The document or table that is open left of the chat, so that the model knows what "this document" means.
+  function whatIsOnScreen() {
+    if (!libraryView.classList.contains("hidden-view") && libraryPanel.shown) {
+      return { document: libraryPanel.shown };
+    }
+    if (!assetsView.classList.contains("hidden-view") && assetPanel.shown) {
+      return { table: assetPanel.shown };
+    }
+    return null;
+  }
+
+  function showLibrary() {
+    layout.showView("library");
+    libraryPanel.load().catch(showError);
+  }
+
+  // A job or a delete changed the library: the Library view shows it, if it is open.
+  function refreshLibrary() {
+    if (!libraryView.classList.contains("hidden-view")) {
+      libraryPanel.refresh().catch(showError);
+    }
+  }
+
+  // Files and folders for the library, from /library add, Add files… or a drop. The job follows in the chat.
+  async function addToLibrary(request) {
+    const conversation = active;
+    const { job } = await call("addFiles", { ...request, session: conversation.id });
+    // Adding files changes the library, so the session gets its file, with the documents that the job adds.
+    conversation.started = true;
+    createJobCard({
+      bubble: conversation.addBubble("", "bot"), call, number: job,
+      record: (entry) => conversation.record(entry),
+      onShow: (number) => {
+        layout.showView("jobs");
+        jobPanel.open(number).catch(showError);
+      },
+      onLibrary: showLibrary,
+      onEnd: refreshLibrary,
+    });
+  }
+
+  // /library reconvert: a job that waits for Start, with its card in the chat.
+  async function reconvert(text) {
+    const conversation = active;
+    const { job } = await call("reconvert", { ...documentRequest(text, true), session: conversation.id });
+    conversation.started = true;
+    createJobCard({
+      bubble: conversation.addBubble("", "bot"), call, number: job,
+      record: (entry) => conversation.record(entry),
+      onShow: (number) => {
+        layout.showView("jobs");
+        jobPanel.open(number).catch(showError);
+      },
+      onLibrary: showLibrary,
+      onEnd: refreshLibrary,
+    });
+  }
+
+  // /library delete: what would move to the trash, and a confirmation in the chat.
+  async function deleteDocuments(text) {
+    const request = documentRequest(text);
+    const { documents } = await call("deleteDocuments", { ...request, check: true });
+    const lines = documents.map((item) => {
+      const what = item.all ? `${item.versions.length === 1 ? "1 version" : `all ${item.versions.length} versions`}`
+        : `version ${item.versions.join(", ")}`;
+      const used = item.sessions.length
+        ? ` Used in ${item.sessions.length === 1 ? "1 session" : `${item.sessions.length} sessions`}: ${item.sessions.map((session) => `“${session.summary ?? session.started}”`).join(", ")}.` : "";
+      const collections = item.collections.length
+        ? ` In ${item.collections.length === 1 ? "1 collection" : `${item.collections.length} collections`}: ${item.collections.map(({ name }) => `“${name}”`).join(", ")}.` : "";
+      const busy = item.busy ? ` Job ${item.busy} writes to it now.` : "";
+      return `“${item.title}” (${item.id.slice(0, 8)}), ${what}, ${formatSize(item.bytes)}.${used}${collections}${busy}`;
+    });
+    const busy = documents.find((item) => item.busy)?.busy;
+    if (busy) {
+      // The backend refuses it: say what to do first.
+      active.addMessage([...lines, `Wait for job ${busy}, or end it with /jobs stop ${busy.slice(1)} or /jobs cancel ${busy.slice(1)}, and delete then.`].join("\n"));
+      return;
+    }
+    const bubble = active.addBubble(["Move to the trash:", ...lines, "The files on your disk stay as they are."].join("\n"), "bot");
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "text-button";
+    keep.textContent = "Cancel";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "text-button danger";
+    remove.textContent = "Move to the trash";
+    const actions = document.createElement("p");
+    actions.append(remove, " ", keep);
+    bubble.append(actions);
+    keep.addEventListener("click", () => actions.replaceChildren("Nothing was moved."));
+    remove.addEventListener("click", async () => {
+      remove.disabled = true;
+      try {
+        const { moved } = await call("deleteDocuments", request);
+        actions.replaceChildren(`Moved ${moved === 1 ? "1 version" : `${moved} versions`} to the trash.`);
+        refreshLibrary();
+      } catch (error) {
+        remove.disabled = false;
+        actions.append(` ${error.message}`);
+      }
+    });
+  }
+
+  // "12" or "#12".
+  function jobNumber(text) {
+    const match = /^#?(\d{1,9})$/.exec(text.trim());
+    if (!match) {
+      throw new Error("Give the number of a job, such as 12.");
+    }
+    return Number(match[1]);
+  }
+
+  // A change from the chat: Start needs the revision of the overview, so the view shows it first.
+  async function changeJob(action, text) {
+    const number = jobNumber(text);
+    const job = await call("job", number);
+    const changed = await call("changeJob", action, number, job.revision);
+    addMessage(jobLine(changed));
+    if (!jobsView.classList.contains("hidden-view")) {
+      await jobPanel.open(number);
+    }
+  }
+
+  const collectionPanel = createCollectionPanel({
+    element: collectionsView,
+    call,
+    onOpenDocument: openDocument,
+    onOpenTable: (reference) => openTable(reference),
+    onShowLibrary: (collection) => {
+      layout.showView("library");
+      libraryPanel.load(collection).catch(showError);
+    },
+    onShowAssets: (collection) => {
+      layout.showView("assets");
+      assetPanel.load(collection).catch(showError);
+    },
+  });
+
+  function openCollection(wanted) {
+    layout.showView("collections");
+    return collectionPanel.open(wanted).catch(showError);
+  }
+
+  // /collections …: a change from the chat answers in the chat, and the view shows the collection.
+  async function changeCollection(subcommand, text) {
+    const request = collectionRequest(subcommand, text);
+    const body = { action: subcommand, collection: request.name };
+    if (subcommand === "new") {
+      Object.assign(body, { collection: undefined, name: request.name });
+    } else if (subcommand === "rename") {
+      body.name = request.words.join(" ");
+    } else if (subcommand === "describe") {
+      Object.assign(body, { description: request.description, topics: request.topics });
+    } else if (subcommand === "add" || subcommand === "remove") {
+      body.ids = request.words;
+    }
+    const changed = await call("changeCollection", body);
+    const done = {
+      new: `Made the collection “${changed.name}”.`,
+      add: `“${changed.name}” now has ${collectionLine(changed)}.`,
+      remove: `“${changed.name}” now has ${collectionLine(changed)}.`,
+      describe: `Saved the description of “${changed.name}”, version ${changed.description_version}.`,
+      rename: `The collection is now called “${changed.name}”.`,
+    }[subcommand];
+    addMessage(done);
+    await openCollection(changed.id.slice(0, 8));
+  }
+
+  // /collections delete asks first, in the chat.
+  async function deleteCollection(text) {
+    const { name } = collectionRequest("delete", text);
+    const { collection } = await call("collectionMembers", name, null);
+    const bubble = active.addBubble(`Move the collection “${collection.name}” (${collectionLine(collection)}) to the trash? `
+      + "Its documents and tables stay in the library.", "bot");
+    const keep = document.createElement("button");
+    keep.type = "button";
+    keep.className = "text-button";
+    keep.textContent = "Keep";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "text-button danger";
+    remove.textContent = "Move to trash";
+    const actions = document.createElement("p");
+    actions.append(keep, " ", remove);
+    bubble.append(actions);
+    keep.addEventListener("click", () => {
+      actions.replaceChildren("Kept.");
+    });
+    remove.addEventListener("click", async () => {
+      remove.disabled = true;
+      try {
+        await call("changeCollection", { action: "delete", collection: collection.id.slice(0, 8) });
+        actions.replaceChildren("Moved to the trash. You can restore it from the trash of its description document.");
+        if (!collectionsView.classList.contains("hidden-view")) {
+          await collectionPanel.load();
+        }
+      } catch (error) {
+        actions.replaceChildren(error.message);
+      }
+    });
+  }
+
+  const jobPanel = createJobPanel({
+    element: jobsView,
+    call,
+    // A done item of a library job opens its document.
+    onOpenItem: (item) => openDocument(item.asset),
   });
   const panel = createModelPanel({
     element: modelsView,
@@ -722,9 +939,46 @@ async function boot() {
       layout.showView("assets");
       await assetPanel.load();
     },
-    async library() {
-      layout.showView("library");
-      await libraryPanel.load();
+    library: {
+      async list() {
+        layout.showView("library");
+        await libraryPanel.load();
+      },
+      async jobs() {
+        layout.showView("jobs");
+        await jobPanel.load("library_add");
+      },
+      add: (text) => addToLibrary(libraryRequest(text)),
+      delete: (text) => deleteDocuments(text),
+      reconvert: (text) => reconvert(text),
+    },
+    collections: {
+      async list(topic) {
+        layout.showView("collections");
+        await collectionPanel.load(topic || null);
+      },
+      new: (text) => changeCollection("new", text),
+      show: (text) => openCollection(collectionRequest("show", text).name),
+      add: (text) => changeCollection("add", text),
+      remove: (text) => changeCollection("remove", text),
+      describe: (text) => changeCollection("describe", text),
+      rename: (text) => changeCollection("rename", text),
+      delete: (text) => deleteCollection(text),
+    },
+    jobs: {
+      async list() {
+        layout.showView("jobs");
+        await jobPanel.load();
+      },
+      async show(text) {
+        layout.showView("jobs");
+        await jobPanel.open(jobNumber(text));
+      },
+      start: (text) => changeJob("start", text),
+      cancel: (text) => changeJob("cancel", text),
+      stop: (text) => changeJob("stop", text),
+      resume: (text) => changeJob("resume", text),
+      retry: (text) => changeJob("retry", text),
     },
     // A command with subcommands has one action for each.
     sessions: {
@@ -835,6 +1089,36 @@ async function boot() {
     }
   });
 
+  // Files and folders dropped on the message box: their paths are typed where the cursor is, as in a terminal.
+  const hasFiles = (event) => [...(event.dataTransfer?.types ?? [])].includes("Files");
+  chatInput.addEventListener("dragover", (event) => {
+    if (hasFiles(event) && !chatInput.disabled) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      chatInput.classList.add("dropping");
+    }
+  });
+  chatInput.addEventListener("dragleave", () => chatInput.classList.remove("dropping"));
+  chatInput.addEventListener("drop", (event) => {
+    chatInput.classList.remove("dropping");
+    if (!hasFiles(event) || chatInput.disabled) {
+      return;
+    }
+    event.preventDefault();
+    const paths = [...event.dataTransfer.files].map((file) => window.earthExplorer?.pathForFile(file)).filter(Boolean);
+    if (!paths.length) {
+      return;
+    }
+    const { value, selectionStart: start = value.length, selectionEnd: end = value.length } = chatInput;
+    const before = value.slice(0, start);
+    const after = value.slice(end);
+    const text = `${before && !/\s$/.test(before) ? " " : ""}${paths.map(quotePath).join(" ")}${after && !/^\s/.test(after) ? " " : ""}`;
+    chatInput.value = `${before}${text}${after}`;
+    chatInput.focus();
+    chatInput.setSelectionRange(start + text.length, start + text.length);
+    chatInput.dispatchEvent(new Event("input"));
+  });
+
   chatForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     const raw = chatInput.value;
@@ -881,6 +1165,7 @@ async function boot() {
     status.textContent = "Launch Earth Explorer with npm start to use place search.";
     return;
   }
+  homeFolder = await call("homeFolder").catch(() => "");
   await newSession();
   // Commands work without the backend; place searches wait until it is ready.
   chatInput.disabled = false;

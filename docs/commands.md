@@ -18,10 +18,33 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/sessions new` | Start a new session |
 | `/sessions switch [part of its name]` | Switch to another session, or show the menu |
 | `/assets` | Show the saved [tables](guide.md#tables) |
-| `/library` | Show the saved [documents](guide.md#library), such as web pages |
+| `/library`, `/library list` | Show the saved [documents](guide.md#library), such as web pages |
+| `/library add <files, folders or addresses> [options]` | Add [files, folders and addresses](guide.md#add-files-and-folders) to the library: an overview first, then Start |
+| `/library delete <ids> [--version N]` | Move documents, or one version, to the [trash](guide.md#delete-and-convert-again), after you confirm in the chat |
+| `/library reconvert <ids> [--version N] [--via app]`, or `--via service` | Convert the originals inside documents again, each into a new version |
+| `/library jobs` | Show the jobs that add documents |
+| `/collections`, `/collections list [topic]` | Show the [collections](guide.md#collections), or those with a topic (also `/collection`) |
+| `/collections new <name>` | Make a collection |
+| `/collections show <name>` | Show a collection and its members |
+| `/collections add <name> <ids>` | Put documents or tables in a collection, such as `/collections add "Tarim Basin" 08ea0d35 3f0c1a2b` |
+| `/collections remove <name> <ids>` | Take documents or tables out of a collection. Nothing is deleted |
+| `/collections describe <name> <text> [--topics a,b]` | Write the description of a collection, or only its topics. `--topics` comes last and takes the rest of the line, such as `--topics surveys, Tarim Basin` |
+| `/collections rename <name> <new name>` | Give a collection another name |
+| `/collections delete <name>` | Move a collection to the trash, after you confirm in the chat. Its members stay |
+| `/jobs`, `/jobs list` | Show all [jobs](guide.md#jobs): background work, such as converting documents (also `/job`) |
+| `/jobs show <number>` | Show one job, item by item |
+| `/jobs start <number>` | Start a job that waits for Start |
+| `/jobs cancel <number>` | Cancel a job that has not started |
+| `/jobs stop <number>` | Stop a job; what is done stays |
+| `/jobs resume <number>` | Run the stopped items of a job again |
+| `/jobs retry <number>` | Run the failed items of a job again |
 | `/diagnostics` | Show the log |
 | `/help`, `/help <command>` | List the commands, or one command with its subcommands |
 | `/bye` | Close the app and its backend (also `/quit`, `/exit`) |
+
+**Options of `/library add`:** `--only pdf,docx` and `--skip pptx,image` choose formats by name (`docx`, `markdown`, `image`…) or extension (`.md`); `--flat` reads only the folder, not its subfolders; `--again` converts also what is unchanged; `--dry-run` shows the overview without Start; `--via app` uses only Docling in the app, and `--via service` only [Docling Serve](services.md#docling-serve); `--collection "Tarim Basin"` puts the documents in a collection, with their paths, and makes it if needed. Paths with spaces go in quotes, such as `/library add "~/Field reports"`, and `--` before a name that starts with `-`.
+
+**Names of collections:** a name of more than one word goes in quotes when more follows, such as `/collections add "Tarim Basin" 08ea0d35`. Case is not counted, and the first 8 characters of a collection's id also work.
 
 **Zooming in:** when the visible area is less than about 5 km high, the globe becomes a flat map with north at the top. It then zooms in the same steps as openstreetmap.org, so the map is just as sharp. Zoom out to get the globe back.
 

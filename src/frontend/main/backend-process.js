@@ -177,9 +177,10 @@ function startBackend(root, home = dataHome(root)) {
     throw new Error("The reply ended early.");
   }
 
-  // The result has the new messages.
-  function chat(model, messages, onEvent, onTrace, stopSignal = signal) {
-    return stream("/api/chat", { model, messages }, stopSignal, onEvent, onTrace);
+  // The result has the new messages. screen: the document or table that is open left of the chat, such as
+  // { document: "3f0c1a2b_v1" }, or null.
+  function chat(model, messages, onEvent, onTrace, stopSignal = signal, screen = null) {
+    return stream("/api/chat", { model, messages, ...(screen ? { screen } : {}) }, stopSignal, onEvent, onTrace);
   }
 
   let currentPreparation = null;
@@ -205,10 +206,10 @@ function startBackend(root, home = dataHome(root)) {
     removeServer: (name) => request("/api/models/remove", { name }),
     setThinking: (name, level) => request("/api/models/thinking", { name, level }),
     services: () => request("/api/services"),
-    saveService: (id, { enabled, url, key }) => request("/api/services/save", { id, enabled, url, key }),
+    saveService: (id, { enabled, url, key, approve }) => request("/api/services/save", { id, enabled, url, key, approve }),
     tools: () => request("/api/tools"),
     saveTool: (name, enabled) => request("/api/tools/save", { name, enabled }),
-    assets: (cursor) => request(`/api/assets${pageQuery(cursor)}`),
+    assets: (cursor, collection) => request(`/api/assets${pageQuery(cursor, { collection })}`),
     byReference: (reference, kind) => request(`/api/assets/by-reference/${encodeURIComponent(reference)}?kind=${kind}`),
     assetMarkers: (assets, selection) => request("/api/assets/markers", { assets, selection }),
     assetRows: (page) => request("/api/assets/rows", page),
@@ -216,12 +217,31 @@ function startBackend(root, home = dataHome(root)) {
     editAsset: (asset, columns, rows) => request("/api/assets/edit", { asset, columns, rows }),
     copyAsset: (asset) => request("/api/assets/copy", { asset }),
     deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
-    library: (cursor) => request(`/api/library${pageQuery(cursor)}`),
+    library: (cursor, collection, query) => request(`/api/library${pageQuery(cursor, { collection, query })}`),
+    // Collections of documents and tables, named by their name or short id.
+    collections: (cursor, topic) => request(`/api/collections${pageQuery(cursor, { topic })}`),
+    collectionMembers: (collection, cursor, kind) =>
+      request(`/api/collections/members${pageQuery(cursor, { collection, kind })}`),
+    changeCollection: (body) => request("/api/collections/change", body),
+    deleteDocuments: (body) => request("/api/library/delete", body),
+    reconvert: (body) => request("/api/library/reconvert", body),
     addDocument: (url) => request("/api/library/add", { url }),
     viewDocument: (reference) => request("/api/library/view", { reference }),
+    thumbnail: (reference) => request("/api/library/thumbnail", { reference }),
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
     deleteDocument: (id, version) => request("/api/library/delete", { id, version }),
     useModel: (name) => request("/api/models/use", { name }),
+    // Background work (jobs.py): a page of jobs, one job, a page of its items, and a change.
+    jobs: (kind, cursor, hidden) => request(`/api/jobs?${new URLSearchParams({
+      ...(kind ? { kind } : {}), ...(cursor ? { cursor } : {}), ...(hidden ? { hidden: "true" } : {}),
+    })}`),
+    job: (number) => request(`/api/jobs/${jobNumber(number)}`),
+    jobItems: (number, state, cursor) => request(`/api/jobs/${jobNumber(number)}/items?${new URLSearchParams({
+      ...(state ? { state } : {}), ...(cursor ? { cursor } : {}),
+    })}`),
+    changeJob: (action, job, revision, kind, selection) => request("/api/jobs/change", { action, job, revision, kind, selection }),
+    // Files and folders for the library: a job that scans them and waits for Start.
+    addFiles: (body) => request("/api/library/add", body),
     // The session logs. The entries of one session must be sent one after the other: see session-log.js.
     appendSession: (body) => request("/api/sessions/append", body),
     holdSession: (id, file, entry) => request("/api/sessions/hold", { id, file, entry }),
@@ -233,9 +253,18 @@ function startBackend(root, home = dataHome(root)) {
   };
 }
 
-// The page of a list after the cursor, or its first page.
-function pageQuery(cursor) {
-  return typeof cursor === "string" && cursor ? `?${new URLSearchParams({ cursor })}` : "";
+// A job number for a path: never anything else.
+function jobNumber(number) {
+  if (!Number.isInteger(number) || number < 1) {
+    throw new Error("Give the number of a job, such as 12.");
+  }
+  return number;
+}
+
+// The page of a list after the cursor, or its first page; with filters such as a collection, when they are text.
+function pageQuery(cursor, filters = {}) {
+  const query = Object.entries({ cursor, ...filters }).filter(([, value]) => typeof value === "string" && value);
+  return query.length ? `?${new URLSearchParams(query)}` : "";
 }
 
 module.exports = { dataHome, startBackend };

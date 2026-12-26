@@ -16,7 +16,54 @@ const COMMANDS = [
   { name: "services", aliases: ["service"], description: "Show the online services" },
   { name: "tools", aliases: ["tool"], description: "Show what a model can do" },
   { name: "assets", aliases: ["asset", "data"], description: "Show the saved tables" },
-  { name: "library", aliases: ["documents", "docs"], description: "Show the saved documents, such as web pages" },
+  {
+    name: "library",
+    aliases: ["documents", "docs"],
+    description: "The saved documents, such as web pages",
+    defaultSubcommand: "list",
+    subcommands: [
+      { name: "list", description: "Show the saved documents" },
+      {
+        name: "add",
+        argument: "<files, folders or addresses> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run] [--collection <name>]",
+        description: "Add files, folders and addresses: an overview first, then Start",
+      },
+      { name: "delete", argument: "<ids> [--version N]", description: "Move documents, or one version, to the trash" },
+      { name: "reconvert", argument: "<ids> [--version N] [--via app|service]", description: "Convert the originals again, into new versions" },
+      { name: "jobs", description: "Show the jobs that add documents" },
+    ],
+  },
+  {
+    name: "collections",
+    aliases: ["collection"],
+    description: "Named groups of documents and tables",
+    defaultSubcommand: "list",
+    subcommands: [
+      { name: "list", argument: "[topic]", optional: true, description: "Show the collections, or those with a topic" },
+      { name: "new", argument: "<name>", description: "Make a collection" },
+      { name: "show", argument: "<name>", description: "Show a collection and its members" },
+      { name: "add", argument: "<name> <ids>", description: "Put documents or tables in a collection, such as 08ea0d35" },
+      { name: "remove", argument: "<name> <ids>", description: "Take documents or tables out of a collection" },
+      { name: "describe", argument: "<name> <text> [--topics a,b]", description: "Write the description of a collection" },
+      { name: "rename", argument: "<name> <new name>", description: "Give a collection another name" },
+      { name: "delete", argument: "<name>", description: "Move a collection to the trash; its members stay" },
+    ],
+  },
+  {
+    name: "jobs",
+    aliases: ["job"],
+    description: "Background work, such as converting documents",
+    defaultSubcommand: "list",
+    subcommands: [
+      { name: "list", description: "Show all jobs" },
+      { name: "show", argument: "<number>", description: "Show one job, item by item" },
+      { name: "start", argument: "<number>", description: "Start a job that waits for Start" },
+      { name: "cancel", argument: "<number>", description: "Cancel a job that has not started" },
+      { name: "stop", argument: "<number>", description: "Stop a job; what is done stays" },
+      { name: "resume", argument: "<number>", description: "Run the stopped items of a job again" },
+      { name: "retry", argument: "<number>", description: "Run the failed items of a job again" },
+    ],
+  },
   {
     name: "sessions",
     aliases: ["session"],
@@ -137,6 +184,194 @@ function helpText(topic = "") {
   ].join("\n");
 }
 
+// Splits the argument of a command into words: "quoted words" and 'quoted words' stay one word.
+function splitWords(text) {
+  const words = [];
+  let word = null;
+  let quote = null;
+  for (const character of text) {
+    if (quote) {
+      if (character === quote) {
+        quote = null;
+      } else {
+        word += character;
+      }
+    } else if (character === '"' || character === "'") {
+      quote = character;
+      word ??= "";
+    } else if (/\s/.test(character)) {
+      if (word !== null) {
+        words.push(word);
+        word = null;
+      }
+    } else {
+      word = (word ?? "") + character;
+    }
+  }
+  if (quote) {
+    throw new Error(`A quote ${quote} is not closed.`);
+  }
+  if (word !== null) {
+    words.push(word);
+  }
+  return words;
+}
+
+const LIBRARY_FLAGS = { "--flat": "flat", "--again": "again", "--dry-run": "dry_run" };
+const LIBRARY_VALUES = ["--only", "--skip", "--via", "--collection"];
+
+// The request of /library add: the files, folders and options. -- ends the options, for a name that starts with -.
+function libraryRequest(text) {
+  const request = { sources: [] };
+  const words = splitWords(text);
+  let options = true;
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index];
+    if (options && word === "--") {
+      options = false;
+    } else if (options && word.startsWith("--")) {
+      const [name, inline] = word.split(/=(.*)/s);
+      if (LIBRARY_FLAGS[name] && inline === undefined) {
+        request[LIBRARY_FLAGS[name]] = true;
+        continue;
+      }
+      if (!LIBRARY_VALUES.includes(name)) {
+        throw new Error(`Unknown option ${name}. Use --only, --skip, --flat, --via, --again, --collection or --dry-run.`);
+      }
+      const value = inline ?? words[(index += 1)];
+      if (value === undefined || value === "") {
+        throw new Error(`${name} needs a value, such as ${name === "--via" ? "--via app" : name === "--collection" ? '--collection "Tarim Basin"' : `${name} pdf,docx`}.`);
+      }
+      const key = name.slice(2);
+      request[key] = key === "only" || key === "skip"
+        ? [...(request[key] ?? []), ...value.split(",").map((part) => part.trim()).filter(Boolean)] : value;
+    } else {
+      request.sources.push(word);
+    }
+  }
+  if (!request.sources.length) {
+    throw new Error("Give a file or folder, such as /library add ~/papers.");
+  }
+  return request;
+}
+
+// The request of /library delete and /library reconvert: ids such as 08ea0d35 or 08ea0d35_v2, --version N, and
+// for reconvert --via app|service.
+function documentRequest(text, withVia = false) {
+  const request = { ids: [] };
+  const words = splitWords(text);
+  for (let index = 0; index < words.length; index += 1) {
+    const [name, inline] = words[index].split(/=(.*)/s);
+    if (name === "--version" || (withVia && name === "--via")) {
+      const value = inline ?? words[(index += 1)];
+      if (name === "--version") {
+        if (!/^\d{1,6}$/.test(value ?? "")) {
+          throw new Error("--version needs the number of a version, such as --version 2.");
+        }
+        request.version = Number(value);
+      } else {
+        if (!["app", "service"].includes(value)) {
+          throw new Error("--via is app or service.");
+        }
+        request.via = value;
+      }
+    } else if (name.startsWith("--")) {
+      throw new Error(`Unknown option ${name}. Use --version${withVia ? " or --via" : ""}.`);
+    } else {
+      request.ids.push(words[index]);
+    }
+  }
+  if (!request.ids.length) {
+    throw new Error("Give the id of a document, such as 08ea0d35. A card in the Library shows it.");
+  }
+  return request;
+}
+
+// The words of a /collections subcommand: the name first, then the rest. A name of more than one word is quoted:
+// /collections add "Tarim Basin" 08ea0d35. Returns { name, rest, topics } for describe, and { name, words } else.
+function collectionRequest(subcommand, text) {
+  const words = splitWords(text);
+  const usage = COMMANDS.find(({ name }) => name === "collections").subcommands.find(({ name }) => name === subcommand);
+  const example = `/collections ${subcommand} ${usage.argument.replace("<name>", '"Tarim Basin"')}`;
+  if (["new", "show", "delete"].includes(subcommand)) {
+    // One name: the quotes are not needed.
+    const name = words.join(" ");
+    if (!name) {
+      throw new Error(`Usage: ${example}`);
+    }
+    return { name, words: [] };
+  }
+  const [name, ...rest] = words;
+  if (subcommand === "describe") {
+    let topics = null;
+    const index = rest.findIndex((word) => word === "--topics" || word.startsWith("--topics="));
+    if (index >= 0) {
+      // The topics are last, so a topic can have spaces: --topics basins, Tarim Basin.
+      const [, inline] = rest[index].split(/=(.*)/s);
+      const value = [...(inline === undefined ? [] : [inline]), ...rest.slice(index + 1)].join(" ");
+      if (inline === undefined && index === rest.length - 1) {
+        throw new Error("--topics needs topics, such as --topics basins, Tarim Basin.");
+      }
+      topics = value.split(",").map((topic) => topic.trim()).filter(Boolean);
+      rest.splice(index);
+    }
+    if (!name || (!rest.length && topics === null)) {
+      throw new Error(`Usage: ${example}`);
+    }
+    return { name, description: rest.length ? rest.join(" ") : null, topics };
+  }
+  if (!name || !rest.length) {
+    throw new Error(`Usage: ${example}`);
+  }
+  return { name, words: rest };
+}
+
+// The commands that only open a view, with the name of the view. The chat shows them as one quiet line.
+const VIEW_COMMANDS = {
+  services: "Services", tools: "Tools", assets: "Assets", globe: "Globe", diagnostics: "Diagnostics",
+  "library list": "Library", "library jobs": "Jobs", "collections list": "Collections", "jobs list": "Jobs",
+  "sessions list": "Sessions",
+};
+
+// The view that a command only opens, such as "Library" for /library. Null for every other text.
+function openedView(raw) {
+  const command = typeof raw === "string" && raw.trim().startsWith("/") ? parseInput(raw) : null;
+  if (!command || command.error || command.argument) {
+    return null;
+  }
+  return VIEW_COMMANDS[command.subcommand ? `${command.name} ${command.subcommand}` : command.name] ?? null;
+}
+
+// A path as the chat shows it: ~ for the home folder, and only the last three folders of a long one, such as
+// ~/…/GeoArabia/1996/Vol_1.
+function shortPath(path, home) {
+  const shown = home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path;
+  if (!/^~?\//.test(shown)) {
+    return path;
+  }
+  const parts = shown.split("/");
+  return parts.length > 5 ? [parts[0], "…", ...parts.slice(-3)].join("/") : shown;
+}
+
+// A command with its paths made short. Quoted paths keep their quotes.
+function shortCommand(text, home) {
+  return text.replace(/"[^"]*"|'[^']*'|\S+/g, (word) => {
+    const quote = word.length > 1 && (word[0] === '"' || word[0] === "'") && word.at(-1) === word[0] ? word[0] : "";
+    return `${quote}${shortPath(quote ? word.slice(1, -1) : word, home)}${quote}`;
+  });
+}
+
+// A path for the message box, such as from a drop: in quotes if it has a space or a quote, as splitWords reads it.
+function quotePath(path) {
+  if (!/[\s"']/.test(path)) {
+    return path;
+  }
+  return path.includes('"') ? `'${path}'` : `"${path}"`;
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { COMMANDS, parseInput, suggestCommands, helpText };
+  module.exports = {
+    COMMANDS, parseInput, suggestCommands, helpText, splitWords, libraryRequest, collectionRequest, documentRequest,
+    openedView, shortPath, shortCommand, quotePath,
+  };
 }

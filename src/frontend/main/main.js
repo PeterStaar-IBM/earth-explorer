@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, protocol, shell } = require("electron");
 const { randomUUID } = require("node:crypto");
 const { readFile } = require("node:fs/promises");
+const { homedir } = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { dataHome, startBackend } = require("./backend-process");
@@ -92,10 +93,10 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim(), findSession(id, page).recorder.trace);
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentTable"]) {
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "thumbnail", "documentTable", "jobs", "job", "jobItems", "changeJob", "collections", "collectionMembers", "changeCollection"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }
-  handle("backend:chat", async ([chatId, id, model, messages], page) => {
+  handle("backend:chat", async ([chatId, id, model, messages, screen], page) => {
     const session = findSession(id, page);
     stopAnswer(session);
     const answer = session.recorder.startAnswer(model);
@@ -116,7 +117,7 @@ function registerHandlers(backend) {
         if (entry.type === "api_request" || entry.type === "api_response") {
           send({ service: { name: entry.service, waiting: entry.type === "api_request" } });
         }
-      }, controller.signal);
+      }, controller.signal, screen);
       answer.finish("complete");
       return result;
     } catch (error) {
@@ -156,13 +157,31 @@ function registerHandlers(backend) {
   handle("session:hold", ([id, entry], page) => findSession(id, page).log.hold(entry));
   handle("session:list", ([cursor]) => backend.sessions(cursor));
   // The backend adds the sessions that use each asset.
-  handle("assets:list", ([cursor]) => backend.assets(cursor));
+  handle("assets:list", ([cursor, collection]) => backend.assets(cursor, collection));
   handle("assets:byReference", ([reference]) => backend.byReference(reference, "structured"));
   handle("library:byReference", ([reference]) => backend.byReference(reference, "unstructured"));
   handle("assets:delete", ([id, version]) => backend.deleteAsset(id, version));
-  handle("library:list", ([cursor]) => backend.library(cursor));
+  handle("library:list", ([cursor, collection, query]) => backend.library(cursor, collection, query));
   handle("library:add", ([url]) => backend.addDocument(url));
   handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
+  // Files and folders: the backend resolves and checks each path itself.
+  handle("library:addFiles", ([body]) => {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new Error("Give the files and folders to add.");
+    }
+    return backend.addFiles(body);
+  });
+  // /library delete (with check: only what the confirmation shows) and /library reconvert.
+  const documentsIn = (body) => {
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new Error("Give the documents.");
+    }
+    return body;
+  };
+  handle("library:deleteDocuments", ([body]) => backend.deleteDocuments(documentsIn(body)));
+  handle("library:reconvert", ([body]) => backend.reconvert(documentsIn(body)));
+  // The chat shows paths in the home folder as ~/….
+  handle("app:homeFolder", () => homedir());
   handle("session:data", ([file, name]) => backend.sessionData(file, name));
   handle("session:show", ([file, name]) => backend.showSessionData(file, name));
   handle("session:read", ([file]) => backend.readSession(file));

@@ -28,7 +28,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/models/use` | `{"name": <model or null>}` | Uses a model, or none |
 | `POST /api/models/thinking` | `{"name": …, "level": …}` | Sets how much a model thinks |
 | `POST /api/models/prepare` | `{"name": …}` | Loads the model and lets it read the system prompt. Streams JSON lines |
-| `POST /api/chat` | `{"model": …, "messages": [...]}` | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
+| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"document": "3f0c1a2b_v1"}}` (`screen` is optional: the document or table open left of the chat) | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
 
 ### Services and tools
 
@@ -43,7 +43,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/assets` | `cursor`, `limit` (both optional) | A page of tables: `directory`, `assets`, `has_more`, `next_cursor`, `changed`; the first page also `total` and `bytes`. See [Pages](database.md#pages) |
+| `GET /api/assets` | `cursor`, `limit`, `collection` (all optional) | A page of tables: `directory`, `assets`, `has_more`, `next_cursor`, `changed`; the first page also `total` and `bytes`. See [Pages](database.md#pages). With `collection` (a name or a short id), only its members, and the `collection`. Each asset has its `collections`: `[{"id", "name", "path"}]` |
 | `GET /api/assets/by-reference/{reference}` | `kind`: `structured` (default) or `unstructured` | `{"asset": …, "version": …}` for a reference such as `3f0c1a2b_v1` |
 | `POST /api/assets/rows` | `{"asset": <reference>, "offset", "limit", "sort", "descending"}` | A page of rows of a table |
 | `POST /api/assets/markers` | `{"assets": [<reference>], "selection": …}` | The rows of tables as markers for the globe |
@@ -56,11 +56,34 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/library` | `cursor`, `limit` | A page of documents, as `GET /api/assets` |
+| `GET /api/library` | `cursor`, `limit`, `collection`, `query` | A page of documents, as `GET /api/assets`. The description documents of collections are not in it. `query` keeps the documents with that text in their title, their path or address, or the name of one of their collections (at most 200 characters; `%` and `_` are plain text) |
 | `POST /api/library/add` | `{"url": …}` | Reads and converts a web page. Answers with its `reference` and the first page |
+| `POST /api/library/add` | `{"sources": [<path or address>, …], "only": [<format>, …], "skip": […], "flat": …, "via": …, "again": …, "collection": …, "dry_run": …, "session": …}` | Files and folders: makes a `library_add` job, which scans them and waits for Start. Answers with `{"job": <number>}`. The backend resolves each path itself: `~` and relative paths start in the home folder |
 | `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, and its tables |
+| `POST /api/library/thumbnail` | `{"reference": …}` | `{"image"}`: a WebP picture of the first page image, at most 96 × 128 pixels, as a `data:` address; `null` for a document without page images. It is kept in `thumbnails/<id>_v<n>.webp` (an empty file for none), as a version never changes |
 | `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
 | `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page |
+| `POST /api/library/delete` | `{"ids": [<id>, …], "version": …, "check": …}` | `/library delete`: ids are full ids, their first 8 characters, or references. With `"check": true`, only `{"documents": [...]}`: each with its `title`, the `versions` that would move, `all`, `bytes`, `sessions`, `collections` and `busy` (a job that writes to it). Without, moves them and answers `{"moved": <versions>}`. Refused for tables, descriptions of collections, and while a job writes to a document |
+| `POST /api/library/reconvert` | `{"ids": [...], "version": …, "via": …, "session": …}` | Makes a `library_reconvert` job, which takes the originals out of the DCLX files and waits for Start. Answers with `{"job": <number>}` |
+
+### Jobs
+
+| Route | Input | Result |
+| --- | --- | --- |
+| `GET /api/jobs` | `kind`, `cursor`, `limit`, `hidden` | A page of jobs, newest first, each with its counts and an estimate of the time left. `hidden=true` also lists the cleared jobs |
+| `GET /api/jobs/{number}` | – | One job, with its overview and its `revision` |
+| `GET /api/jobs/{number}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
+| `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …, "selection": …}` | `start` (needs the `revision` of the overview that was shown), `select` (a `selection` such as `{"formats": {"docx": false}}`, or `{"collection": "Tarim Basin"}` (empty for none), changes the overview and its revision), `cancel`, `stop`, `resume`, `retry`; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
+
+### Collections
+
+A collection is named by its name (case not counted) or the first 8 characters of its id.
+
+| Route | Body or parameters | Answer |
+| --- | --- | --- |
+| `GET /api/collections` | `cursor`, `limit`, `topic` | A page of collections by name, each with `id`, `name`, `description`, `topics`, `documents`, `tables`, `in_trash`, `description_document` (a reference) and `description_version`. The first page also has `total` |
+| `GET /api/collections/members` | `collection`, `cursor`, `limit`, `kind` (`structured` or `unstructured`) | The `collection`, and a page of its `members`, latest added first: `{"asset": …, "path", "added", "added_by_job"}`. A member in the trash has `"state": "trash"` |
+| `POST /api/collections/change` | `{"action": …, "collection": …, "name": …, "description": …, "topics": [...], "ids": [...]}` | `new` (a `name`, and optionally a `description` and `topics`), `describe` (what is given changes: a new version of the description document), `rename`, `delete` (moves the description document, and so the collection, to the trash), `add` and `remove` (`ids`: full ids, their first 8 characters, or references). Answers with the collection |
 
 ### Sessions
 
@@ -92,7 +115,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `backend:saveService` | `saveService(id, changes)` | `POST /api/services/save` |
 | `backend:tools` | `tools()` | `GET /api/tools` |
 | `backend:saveTool` | `saveTool(name, enabled)` | `POST /api/tools/save` |
-| `backend:chat` | `chat(session, model, messages, onEvent)` | `POST /api/chat`. Each event comes to `onEvent` on the `chat-event` channel, and is written to the session log |
+| `backend:chat` | `chat(session, model, messages, screen, onEvent)` | `POST /api/chat`. Each event comes to `onEvent` on the `chat-event` channel, and is written to the session log |
 | `backend:stopChat` | `stopChat(session)` | Stops the answer of a session |
 | `backend:assetMarkers` | `assetMarkers(assets, selection)` | `POST /api/assets/markers` |
 | `backend:assetRows` | `assetRows(page)` | `POST /api/assets/rows` |
@@ -100,14 +123,25 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `backend:editAsset` | `editAsset(asset, columns, rows)` | `POST /api/assets/edit` |
 | `backend:copyAsset` | `copyAsset(asset)` | `POST /api/assets/copy` |
 | `backend:viewDocument` | `viewDocument(reference)` | `POST /api/library/view` |
+| `backend:thumbnail` | `thumbnail(reference)` | `POST /api/library/thumbnail` |
 | `backend:documentTable` | `documentTable(reference, table, title)` | `POST /api/library/table` |
-| `assets:list` | `assets(cursor)` | `GET /api/assets`, with the sessions that use each table |
+| `assets:list` | `assets(cursor, collection)` | `GET /api/assets`, with the sessions that use each table |
 | `assets:byReference` | `assetByReference(reference)` | `GET /api/assets/by-reference/{reference}` |
 | `assets:delete` | `deleteAsset(id, version)` | `POST /api/assets/delete` |
-| `library:list` | `library(cursor)` | `GET /api/library` |
+| `backend:jobs` | `jobs(kind, cursor, hidden)` | `GET /api/jobs` |
+| `backend:job` | `job(number)` | `GET /api/jobs/{number}` |
+| `backend:jobItems` | `jobItems(number, state, cursor)` | `GET /api/jobs/{number}/items` |
+| `backend:changeJob` | `changeJob(action, job, revision, kind, selection)` | `POST /api/jobs/change` |
+| `backend:collections` | `collections(cursor, topic)` | `GET /api/collections` |
+| `backend:collectionMembers` | `collectionMembers(collection, cursor, kind)` | `GET /api/collections/members` |
+| `backend:changeCollection` | `changeCollection(body)` | `POST /api/collections/change` |
+| `library:list` | `library(cursor, collection, query)` | `GET /api/library` |
 | `library:byReference` | `documentByReference(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured` |
 | `library:add` | `addDocument(url)` | `POST /api/library/add` |
 | `library:delete` | `deleteDocument(id, version)` | `POST /api/library/delete` |
+| `library:addFiles` | `addFiles(request)` | `POST /api/library/add` with `sources` |
+| `library:deleteDocuments` | `deleteDocuments(body)` | `POST /api/library/delete` with `ids` |
+| `library:reconvert` | `reconvert(body)` | `POST /api/library/reconvert` |
 | `session:new` | `newSession()` | Opens a new session. Answers its id |
 | `session:open` | `openSession(file)` | Opens a saved session to continue it |
 | `session:log` | `logEntry(session, entry, data)` | `POST /api/sessions/append` |
@@ -116,6 +150,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `session:read` | `session(file)` | `POST /api/sessions/read` |
 | `session:data` | `sessionData(file, name)` | `POST /api/sessions/data` |
 | `session:show` | `showSessionData(file, name)` | `POST /api/sessions/show` |
+| `app:homeFolder` | `homeFolder()` | – (your home folder: the chat shows the paths in it as `~/…`) |
 | `app:quit` | `quit()` | Closes the app and its backend |
 
 ## The DocLang viewer

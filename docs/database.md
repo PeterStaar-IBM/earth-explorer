@@ -58,7 +58,7 @@ One row for each table or document, live or in the trash. Written by `AssetStore
 | `created` | When the first version was made |
 | `updated` | When the current version was made. The order of the lists |
 | `license` | The license notice of the data, such as "© OpenStreetMap contributors, ODbL 1.0 …", or empty |
-| `origin_type` | How it was made: `search`, `web`, `derived`, `edited`, `copy`, `extracted`, `app` or `chat` |
+| `origin_type` | How it was made: `search`, `web`, `derived`, `edited`, `copy`, `extracted`, `app`, `chat`, `file` (from `/library add`) or `collection` (the description of a collection). Migration 4 made the table again to add the last two |
 | `origin_key` | What makes a new version of this asset, not a new asset: `search:<sha256>` for a search, the address for a web page. Unique among live assets of a kind (index `assets_origin`) |
 | `last_number` | The highest version number given, also to a version that was never finished or is in the trash. Numbers are never used twice |
 | `current_number` | The version that is shown. Empty while the first version is written |
@@ -103,6 +103,7 @@ Each change of files: a new version, or a move to or from the trash. See [data.m
 | `target_folder` | Where they go |
 | `state` | `reserved` → `staged` → `committed`; or `abandoned` (stopped before anything changed) or `quarantined` |
 | `created`, `updated` | When it started, and its last change |
+| `job_item` | The `operation_id` of the job item that saved this version, or empty. Index `storage_operations_by_job_item` lets one item commit once: saving the item again, such as after a crash, finds its version and saves nothing |
 
 Index `storage_operations_open` has only the operations that are `reserved` or `staged`: the ones that the backend reads at start.
 
@@ -265,10 +266,197 @@ How the original became a DocLang document.
 | Column | Meaning |
 | --- | --- |
 | `asset_id`, `number` | Primary key |
-| `converter` | Such as `docling` |
+| `converter` | `app` (Docling in the worker process), `import` (a DCLX that was kept), or `docling` (a web page, converted in the backend) |
 | `docling`, `docling_core` | Their versions |
 | `endpoint` | The Docling Serve address, or empty when Docling ran in the app |
-| `status` | `success` or `partial` |
+| `status` | `success` or `partial`. A partial conversion of the original of a complete current version is not saved |
+| `job_no`, `ordinal` | The job item that made it, or empty |
+
+### `conversion_warnings`
+
+What Docling warned about while it converted a version, such as a part it could not read.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `ordinal` | Primary key |
+| `message` | The warning, at most 500 characters |
+
+### `sources`
+
+A file path or an address that documents come from (plan of the library, §6.2). See `store/sources.py`.
+
+| Column | Meaning |
+| --- | --- |
+| `source_id` | Primary key |
+| `kind`, `locator` | `file` and its absolute path, or `web` and the address as typed. Unique |
+
+### `source_bindings`
+
+Which document a source belongs to. The same content from two places is one document with two sources. When one copy changes, it splits off: its source is unbound from the old document and bound to a new one.
+
+| Column | Meaning |
+| --- | --- |
+| `source_id`, `bound` | Primary key |
+| `asset_id` | The document |
+| `unbound` | When the source moved to another document, or empty. Index `source_bindings_open` allows one open binding for each source; `source_bindings_by_asset` finds the sources of a document |
+
+## Jobs
+
+Background work of all kinds, such as adding a folder to the library. Written by `Jobs` (`jobs.py`). Each job waits for **Start** after its scan; see [the plan of the library](https://github.com/PeterStaar-IBM/earth-explorer/blob/main/.plans/completed/2026-12-25-library-add-v2.md), §5.
+
+### `jobs`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no` | The number that `/jobs` shows, such as `#12`. Primary key, never used again |
+| `kind` | What the job does, such as `library_add`. The kind adds its own tables for its options |
+| `state` | `scanning` → `waiting_for_start` (or `dry_run`, `failed`, `cancelled`) → `running` → `done`, `done_with_errors`, `failed` or `stopped` |
+| `title` | Such as the folder that is added |
+| `session_id` | The session in which it was asked for, or empty |
+| `created`, `updated`, `started`, `ended` | When |
+| `revision` | Raised by each change of the overview. Start must name the revision that was shown |
+| `approved_revision` | The revision that was started |
+| `expires` | A job that still waits for Start then is cancelled (after 24 hours) |
+| `message` | Why it failed or was cancelled, or "Nothing to do." |
+| `hidden` | When **Clear finished jobs** hid it in the views. The job stays here |
+
+Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `jobs_by_state` has only the active jobs.
+
+### `job_items`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal` | Primary key. The ordinal counts from 1 in the order of the scan |
+| `state` | `planned` or `skipped` (with the reason) before Start; then `waiting` → `running` → `done`, `failed`, `stopped`, `retry_wait` or `needs_review` (it changed since Start) |
+| `operation_id` | A UUID, the same for each attempt. The version that the item saves names it (`storage_operations.job_item`) |
+| `attempts` | How often it was given out |
+| `generation` | Raised each time it is given out: an answer of an older generation is not kept |
+| `lease_until` | The runner extends it while the item runs. After a restart, a running item is given out again |
+| `retry_at` | For `retry_wait`: not before then |
+| `error_code`, `reason` | Why it failed or was skipped, such as `worker_stopped` and "Docling stopped on this file." |
+| `updated` | Its last change |
+
+Index `job_items_runnable` has only the items that wait; `job_items_by_state (job_no, state, ordinal)` gives "Only the failed" its pages.
+
+### `job_attempts`
+
+One row each time an item is given out.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal`, `generation` | Primary key |
+| `started`, `ended` | When |
+| `worker` | `app`, `app_models` or `service` |
+| `remote_task` | The task at Docling Serve, saved as soon as the server accepts the file |
+| `outcome` | `done`, `failed`, `stopped`, or `lost` (it was running when the app stopped) |
+| `message` | What went wrong |
+
+### `library_add_options`
+
+The request of a `/library add` job, written when it is made, with its filters and roots.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no` | Primary key |
+| `flat`, `dry_run`, `again` | 0 or 1: `--flat`, `--dry-run`, `--again` |
+| `via` | `app` or `service`, or empty |
+| `collection` | The name of a collection, or empty |
+
+### `library_add_filters`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `mode`, `format` | Primary key. `mode` is `only` or `skip`; `format` is Docling's name, such as `docx` |
+
+### `library_add_roots`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal` | Primary key |
+| `given` | As typed, such as `~/papers` |
+| `locator` | The absolute path |
+| `kind` | `file`, `folder` or `web` |
+
+### `library_add_items`
+
+One row for each item of a `/library add` job, with its `job_items` row.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal` | Primary key |
+| `root` | The ordinal of its root |
+| `locator`, `relative_path` | The absolute path, and the path below its root |
+| `bytes`, `modified`, `sha256` | What the scan read. The SHA-256 of the original inside the new DCLX must be the same, or the item needs review |
+| `format` | Docling's name of the format, or empty (index `library_add_items_by_format`) |
+| `route` | `app`, `app_models`, `service`, `keep` (a DCLX), `link` (the same content is in the library), or empty when skipped |
+| `selected` | 0 when a check box of the overview took its format out |
+| `expected`, `expected_asset` | What the scan expects: `new`, `version`, `split`, `link` or `unchanged`, and the document |
+| `outcome`, `result_asset`, `result_number` | What happened, and the version, once done |
+| `pages` | The pages of a PDF or an image (migration 7): the overview estimates the time from them |
+| `service_task`, `service_url` | The task on Docling Serve and its address (migration 8), saved as soon as the server takes the file: after a restart the job asks for this task, and doesn't send the file again |
+| `download`, `final_url`, `content_type` | For an address (migration 6): the downloaded file in `staging/`, the address after redirects, and the content type that the site gave. The downloads of a finished job go to the trash |
+
+### `library_reconvert_options`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no` | Primary key: a `library_reconvert` job of `/library reconvert` (migration 6) |
+| `via` | `app` or `service`, or empty for the automatic choice |
+
+### `library_reconvert_items`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal` | Primary key, with its `job_items` row |
+| `asset_id`, `number` | The document, and the version whose original is converted again (index `library_reconvert_items_by_asset`) |
+| `format`, `route` | The format of the original, and its converter, as in `library_add_items` |
+| `extracted` | The original, taken out of the DCLX by the scan, in `staging/` |
+| `result_number` | The new version, once done |
+| `pages` | The pages of a PDF or an image (migration 7), for the time estimate |
+| `service_task`, `service_url` | The task on Docling Serve and its address (migration 8), as in `library_add_items` |
+
+### `list_revisions`
+
+| Column | Meaning |
+| --- | --- |
+| `list` | `assets`, `jobs` or `collections`. Primary key |
+| `revision` | Raised in the same transaction as each change of the list. A page cursor holds it, so a page knows when its list changed |
+
+## Collections
+
+Named, flat groups of documents and tables (migration 5). A document or table can be in several collections, and
+each member keeps its path, such as `2019/survey.docx` from a folder. A collection shows the current version of each
+member. Its name, short description and topics are also a document of their own: an asset with the origin type
+`collection`, with a new version for each change. That document shows only with its collection, not in the Library.
+When it goes to the trash, the collection goes too; when it is restored, the collection comes back, with
+“(restored)” after its name if another collection took the name.
+
+### `collections`
+
+| Column | Meaning |
+| --- | --- |
+| `collection_id` | A UUID. Primary key; its first 8 characters are unique too (index `collections_short_id`) |
+| `name`, `name_key` | The name, 1 to 100 characters, and the same in lower case. A live name is unique (index `collections_by_name`) |
+| `description_asset` | The description document (index `collections_by_description`) |
+| `description` | A copy of the short description of its current version, at most 2000 characters, for the lists |
+| `created`, `updated` | When it was made, and when it or its members last changed |
+| `state` | `live` or `trash`: the state of its description document (index `collections_in_order`) |
+
+### `collection_members`
+
+| Column | Meaning |
+| --- | --- |
+| `collection_id`, `asset_id` | Primary key. The asset is a document or a table, never a description document (index `collection_members_by_asset`) |
+| `path` | The path inside the collection, or empty |
+| `added` | When it was put in the collection (index `collection_members_in_order`, latest first) |
+| `added_by_job` | The `/library add` job that put it in, or empty when you did |
+
+### `collection_topics`
+
+| Column | Meaning |
+| --- | --- |
+| `collection_id`, `ordinal` | Primary key. At most 20 topics |
+| `topic` | Free text, at most 100 characters (index `collection_topics_by_topic`, without case) |
 
 ## Sessions
 
@@ -282,7 +470,7 @@ One row for each log.
 | --- | --- |
 | `session_id` | The id in the first line of the log. Primary key. A log from before sessions had an id gets `file:<name>`, and the API shows its id as empty |
 | `file` | The name of the log in `sessions/`. Unique |
-| `title` | The first question, or else the first `/go`, or else the commands that were used |
+| `title` | The first question, or else the first `/go`, or else the commands that were used. Commands that only open a view, such as `/library` or `/jobs list`, are left out, and paths in the home folder start with `~` (migration 9 made the index again for this) |
 | `title_source` | `question`, `go` or `commands`: a better source replaces the title |
 | `created`, `updated` | The time of the first and of the last entry |
 | `model` | The model of the last answer |
@@ -327,7 +515,7 @@ ORDER BY updated DESC, asset_id DESC
 LIMIT 51;
 ```
 
-The 51st row only tells that there is more. The cursor of the next page holds the list, the last item and the revision of the list: for assets, the number of finished storage operations and the time of the last one; for sessions, the number of sessions and their last change. When the revision changed, the page says `changed`, and the app offers "New items · Refresh". See `store/pages.py`.
+The 51st row only tells that there is more. The cursor of the next page holds the list, the last item and the revision of the list: for assets and jobs, their counter in `list_revisions`; for sessions, the number of sessions and their last change. When the revision changed, the page says `changed`, and the app offers "New items · Refresh". See `store/pages.py`.
 
 With 20,000 assets, the first page takes about 17 ms on a Mac (it also adds up the total size), and a later page or a lookup by reference under 1 ms. `tests/backend/test_pages.py` checks that the query uses the index and doesn't sort.
 
