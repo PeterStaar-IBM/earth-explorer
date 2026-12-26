@@ -269,7 +269,7 @@ How the original became a DocLang document.
 | `converter` | `app` (Docling in the worker process), `import` (a DCLX that was kept), or `docling` (a web page, converted in the backend) |
 | `docling`, `docling_core` | Their versions |
 | `endpoint` | The Docling Serve address, or empty when Docling ran in the app |
-| `status` | `success` or `partial` |
+| `status` | `success` or `partial`. A partial conversion of the original of a complete current version is not saved |
 | `job_no`, `ordinal` | The job item that made it, or empty |
 
 ### `conversion_warnings`

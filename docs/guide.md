@@ -104,6 +104,7 @@ Type `/library add ~/papers`, or drop files and folders on the Library. **Drop t
 
 - `/library delete 08ea0d35` moves a document, with all its versions, to the trash; `--version 2` moves only that version. The chat first shows what moves, the sessions that used it and its collections, and waits for **Move to the trash**. A document that a job writes to now can't be deleted. Collections keep it, shown as in the trash. The file on your disk stays as it is.
 - `/library reconvert 08ea0d35` converts the original inside the document again, such as after an update of Docling, into a new version. It is a job with an overview and **Start**. A document that was added as a DCLX has nothing to convert again.
+- **A partial conversion does not replace a complete one.** When a converter fails on some pages, such as Docling Serve on pages that need OCR, and the current version of the same original is complete, nothing is saved: the item fails with the first problem, and the complete version stays current. A new or changed file keeps its partial conversion, because it is the only one.
 
 ## Collections
 

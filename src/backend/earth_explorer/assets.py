@@ -240,6 +240,31 @@ def write_table_facts(
             })
 
 
+class PartialNotSaved(AppError):
+    """A partial conversion of the original of a complete current version, which stays current."""
+
+
+def keep_complete(db: sqlite3.Connection, asset_id: str, details: dict[str, Any]) -> None:
+    """A partial conversion, such as when Docling Serve fails on some pages, does not replace a complete current
+    version of the same original (with --again or /library reconvert). Of new or changed content it is saved: it is
+    then the only conversion there is."""
+    if details.get("status") != "partial":
+        return
+    row = db.execute("""
+        SELECT a.current_number FROM assets a
+        JOIN acquisitions q ON q.asset_id = a.asset_id AND q.number = a.current_number
+        WHERE a.asset_id = ? AND a.state = 'live' AND q.original_sha256 = ?
+          AND NOT EXISTS (SELECT 1 FROM conversions c WHERE c.asset_id = a.asset_id AND c.number = a.current_number
+                          AND c.status = 'partial')""", (asset_id, details.get("original_sha256"))).fetchone()
+    if row:
+        warnings = details.get("warnings") or []
+        problem = f" The first problem: {str(warnings[0])[:200]}" if warnings else ""
+        raise PartialNotSaved(
+            f"Only part of it was converted ({len(warnings) or 'some'} problems), so it was not saved. Version "
+            f"{row[0]} is complete and stays the current version.{problem}"
+        )
+
+
 def write_document_facts(db: sqlite3.Connection, key: dict[str, Any], origin: dict[str, Any], details: dict[str, Any]) -> None:
     insert(db, "document_versions", {
         **key, "format": details.get("format", "html"), "pages": details.get("pages"), "texts": details["texts"],
@@ -1056,6 +1081,8 @@ class AssetStore:
                     return sources.Decision("new" if saved[1]["number"] == 1 else "version", saved[0]["id"]), *saved
                 with self.catalogue.reading() as db:
                     decision = sources.decide(db, kind, locator, details["original_sha256"], again)
+                    if decision.expected == "version":
+                        keep_complete(db, decision.asset_id, details)
                 if decision.expected in ("unchanged", "link", "trash"):
                     self.discard_staged(staged, "same_")
                     if decision.expected == "link":
@@ -1090,6 +1117,8 @@ class AssetStore:
                 asset = self.read(asset_id)
                 if not asset:
                     raise AppError("The document went to the trash after the scan.")
+                with self.catalogue.reading() as db:
+                    keep_complete(db, asset_id, details)
                 origin = asset["origin"]
                 return self.save(
                     {"id": asset_id}, "document", None, origin, asset["license"], move_in,

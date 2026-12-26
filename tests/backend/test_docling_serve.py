@@ -40,8 +40,8 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
     tasks: dict[str, dict] = {}
     received: list[str] = []
     keys: set[str] = set()
-    # pending: tasks wait until a test sets release; fail: the conversion fails.
-    mode = {"pending": False, "fail": False}
+    # pending: tasks wait until a test sets release; fail: the conversion fails; partial: some pages fail.
+    mode = {"pending": False, "fail": False, "partial": False}
     release = threading.Event()
 
     def answer(self, status: int, body: dict) -> None:
@@ -66,6 +66,10 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
                 return self.answer(200, {"task_id": task, "task_status": "started"})
             return self.answer(200, {"task_id": task, "task_status": "failure" if self.mode["fail"] else "success"})
         if self.path.startswith("/v1/result/"):
+            if self.mode["partial"]:
+                return self.answer(200, {"document": {"json_content": document_json(self.tasks[task]["name"])},
+                                         "status": "partial_success",
+                                         "errors": [{"error_message": "Page 2 failed."}, {"error_message": "Page 3 failed."}]})
             return self.answer(200, {"document": {"json_content": document_json(self.tasks[task]["name"])},
                                      "status": "success", "errors": []})
         return self.answer(404, {})
@@ -113,7 +117,7 @@ class ServeTest(unittest.TestCase):
         FakeServe.tasks.clear()
         FakeServe.received.clear()
         FakeServe.keys.clear()
-        FakeServe.mode.update(pending=False, fail=False)
+        FakeServe.mode.update(pending=False, fail=False, partial=False)
         FakeServe.release.clear()
         self.assets = AssetStore()
         self.addCleanup(self.assets.close)
@@ -253,6 +257,38 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(jobs2.wait(job2, seconds=60), "done")
         self.assertEqual(FakeServe.received, ["report.docx", "notes.md", "source.docx"])
         self.assertEqual(self.assets.read(asset["id"])["versions"][-1]["number"], 2)
+
+    def test_a_partial_conversion_does_not_replace_a_complete_version(self):
+        samples.make(self.papers, "docx")
+        samples.make(self.papers, "md")
+        self.turn_on()
+        adding, reconverting, jobs = self.jobs_with()
+
+        def run(job_no):
+            jobs.wait(job_no)
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            jobs.wait(job_no, seconds=60)
+            return jobs.items_page(job_no, limit=10, describe=adding.describe_items)["items"]
+
+        run(adding.create(jobs, {"sources": [str(self.papers / "report.docx")], "via": "service"}, "session-1"))
+        report = self.assets.list_page("unstructured")["assets"][0]
+        FakeServe.mode["partial"] = True
+        # The same file again, or converted again: the partial result is not saved, and version 1 stays current.
+        again = run(adding.create(jobs, {"sources": [str(self.papers / "report.docx")], "via": "service", "again": True},
+                                  "session-1"))
+        reconverted = run(reconverting.create(jobs, {"ids": [report["id"][:8]], "via": "service"}))
+        for [item] in (again, reconverted):
+            self.assertEqual(item["state"], "failed")
+            self.assertEqual(item["reason"], "Only part of it was converted (2 problems), so it was not saved. Version 1 "
+                                             "is complete and stays the current version. The first problem: Page 2 failed.")
+        self.assertEqual([version["number"] for version in self.assets.read(report["id"])["versions"]], [1])
+        # A new file has no complete version: its partial conversion is saved, with its warnings.
+        [new] = run(adding.create(jobs, {"sources": [str(self.papers / "notes.md")], "via": "service"}, "session-1"))
+        self.assertEqual(new["state"], "done")
+        with self.assets.catalogue.reading() as db:
+            rows = db.execute("SELECT c.status, count(w.ordinal) FROM conversions c LEFT JOIN conversion_warnings w "
+                              "USING (asset_id, number) GROUP BY c.asset_id ORDER BY c.status").fetchall()
+        self.assertEqual([tuple(row) for row in rows], [("partial", 2), ("success", 0)])
 
     def test_failures(self):
         samples.make(self.papers, "docx")

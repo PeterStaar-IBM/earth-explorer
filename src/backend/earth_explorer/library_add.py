@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from earth_explorer import formats, paths, pdf_models, services
-from earth_explorer.assets import AssetStore
+from earth_explorer.assets import AssetStore, PartialNotSaved
 from earth_explorer.collection_store import CollectionStore, checked_name
 from earth_explorer.documents import DocumentError, download
 from earth_explorer.serve_client import DoclingServe, ServeError, ServeUnreachable, TaskGone
@@ -860,7 +860,10 @@ class LibraryAdd:
                        job_no=item.job_no, ordinal=item.ordinal)
         if kind == "web":
             details["url"] = row["final_url"]
-        decision, asset, version = self.assets.publish_source(kind, locator, folder, details, item.operation_id, again)
+        try:
+            decision, asset, version = self.assets.publish_source(kind, locator, folder, details, item.operation_id, again)
+        except PartialNotSaved as error:
+            raise ItemFailed(str(error), "partial") from None
         if decision.expected == "trash":
             raise ItemFailed("Its document went to the trash after the scan. Restore it, or add it with --again.",
                              "in_trash", review=True)
@@ -1018,6 +1021,8 @@ class LibraryReconvert:
             details["url"] = asset["origin"].get("final_url") or asset["origin"].get("url")
         try:
             _, version = self.assets.publish_reconverted(row["asset_id"], folder, details, item.operation_id)
+        except PartialNotSaved as error:
+            raise ItemFailed(str(error), "partial") from None
         except AppError as error:
             raise ItemFailed(str(error), "in_trash") from None
         jobs.catalogue.write(lambda db: db.execute(
