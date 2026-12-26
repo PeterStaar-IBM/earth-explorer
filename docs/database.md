@@ -302,7 +302,7 @@ Which document a source belongs to. The same content from two places is one docu
 
 ## Jobs
 
-Background work of all kinds, such as adding a folder to the library. Written by `Jobs` (`jobs.py`). Each job waits for **Start** after its scan; see [the plan of the library](https://github.com/PeterStaar-IBM/earth-explorer/blob/main/.plans/planned/2026-12-25-library-add-v2.md), §5.
+Background work of all kinds, such as adding a folder to the library. Written by `Jobs` (`jobs.py`). Each job waits for **Start** after its scan; see [the plan of the library](https://github.com/PeterStaar-IBM/earth-explorer/blob/main/.plans/completed/2026-12-25-library-add-v2.md), §5.
 
 ### `jobs`
 

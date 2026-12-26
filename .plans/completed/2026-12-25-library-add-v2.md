@@ -1,8 +1,8 @@
 # Add files, folders and addresses to the library, in collections
 
-25 December 2026 · Plan, version 4 (v2 of this file) · For review
+25 December 2026 · Plan, version 4 (v2 of this file) · **Done** (all 8 steps, and 7 commits after a review in the app, 25–26 December 2026; see [§16 Post-implementation](#16-post-implementation))
 
-Replaces [version 3](2026-12-25-library-add.md). Takes in [Astra's review of version 3](2026-12-25-library-add-review-by-astra.md) where it still applies after the [clean layout](../completed/2026-12-25-clean-layout.md), and the findings of [Astra's review of the clean layout](../completed/2026-12-25-clean-layout.md#95-results-of-claudes-review) that were left for this plan (S1, S2, S3, S4, R3).
+Replaces [version 3](../planned/2026-12-25-library-add.md). Takes in [Astra's review of version 3](../planned/2026-12-25-library-add-review-by-astra.md) where it still applies after the [clean layout](2026-12-25-clean-layout.md), and the findings of [Astra's review of the clean layout](2026-12-25-clean-layout.md#95-results-of-claudes-review) that were left for this plan (S1, S2, S3, S4, R3).
 
 **Goal:** `/library add <file, folder or address>` finds the documents that Docling can read, shows what it will convert, and after your **Start** converts each one to DCLX in the background. Docling runs in the app, or as a Docling Serve service that you set in `/services`. All background work is visible in `/jobs`. Documents and tables can be put in **collections**; each collection has its own description document.
 
@@ -412,6 +412,8 @@ Today `add_document` holds the store lock while Docling runs: a page of 3 s stop
 
 ## 11. The catalogue: migrations `0003` to `0008`
 
+After the review in the app, `0009_session_titles` was added too (§16.2).
+
 As built: `0003_jobs`, `0004_library_add`, `0005_collections`, `0006_addresses_and_reconvert`, `0007_pdf_pages` and `0008_docling_serve`, each with a backup before it runs. The tables below are the design; the differences are noted.
 
 Typed tables, foreign keys to `versions` and `assets`, times as in the other tables, no JSON.
@@ -498,3 +500,84 @@ The check found two bugs, both fixed with a regression test: folders in the tras
 ## 15. Questions left
 
 None. Items marked **(to measure)** or **(to check)** are settled in their step, and their results are written into this plan.
+
+---
+
+## 16. Post-implementation
+
+26 December 2026. Pull request [#2](https://github.com/PeterStaar-IBM/earth-explorer/pull/2), branch `library-add`: 20 commits after this plan (`5be5977`), not merged yet.
+
+**The way of working, for every step and change:**
+
+1. Build it, with tests for the new parts. For a fix, check that its test fails without the fix.
+2. Run all tests: the Python tests (`unittest`), the npm tests, and the strict build of the documentation site.
+3. Check it in the real app on a scratch data home, driven through the Chrome debugging port, with screenshots. Your data is not used.
+4. Update `docs/` in the same commit (the doc tests compare them with the code).
+5. Commit with `git commit -s`, without the Astra reviews or `.references/`, and push to the pull request.
+
+### 16.1 How each step was executed
+
+| Step | Commits | What was done | How it was checked |
+| --- | --- | --- | --- |
+| **1. Converter and store** | `238710e`, `2673a15` | Conversion in its own folder in `staging/`, outside the store lock (S1); the asset is found again inside the lock. Extras of `docling-slim` for the text formats (10 MB, no PyTorch). `formats.py` finds the format with Docling's own check. `converter.py` in a worker process (`workers.py`) with a time limit, a memory limit of 6 GB, and none of the app's keys | `test_store`: a conversion does not hold the store lock, and two conversions of the same document at once give two versions. `test_converter` (14 tests): each text format has a sample that converts with its original inside; the limits end the worker and what it started |
+| **2. Jobs** | `e9b88c7` | Migration `0003`. `jobs.py`: kinds, overview, Start with the revision that was shown, lanes, generations, leases, one commit for each item (R3). `list_revisions` (S2). `/jobs`, `/library jobs`, the Jobs view, `list_jobs` | `test_jobs` (17 tests): nothing runs before Start, every kind waits for Start, a restart gives out again what ran, an old answer is not kept. `test_store`: a job item is saved once |
+| **3. Files and folders** | `fb3a2b8` | Migration `0004`. `/library add`, Add files… and a drop make a `library_add` job. The scan finds format, size and SHA-256, and what each file becomes (`store/sources.py`). The overview with a check box for each format | `test_library_add` (10 tests): a folder of mixed files; same, changed and copied files; a file that changes after the scan needs review; a damaged file fails and the rest goes on |
+| **4. Collections** | `acea105` | Migration `0005`. Collections with members and their paths, and a description DCLX with a new version for each change. `/collections`, the Collections view, `--collection`. `list_collections`, `list_assets` with a cursor (S4), `propose_collection_description` (saved only after Save) | `test_collections` (6 tests): the description and its versions, members, delete and restore, what a model can read and propose |
+| **5. Addresses, delete and reconvert** | `eda6ca6` | Migration `0006`. Downloads of public addresses in the scan. Several addresses in Add web page. `/library delete` with a confirmation. `/library reconvert` | `test_library_more` (5 tests): addresses, delete, a document that a job writes to is not deleted, reconvert |
+| **6. PDFs in the app** | `ed1067b` | Migration `0007`. The group `pdf` and `npm run setup -- --pdf`. Page images, OCR, page counts and a time estimate (0.5 s a page and 10 s to load). `read_webpage` reads PDFs | `test_pdfs` (6 tests): text and scanned PDFs in a folder, the worker never downloads models. Measured: 17 pages in 13 s |
+| **7. Docling Serve** | `384ad9e` | Migration `0008`. Two `/services` entries; a key for each service; https and approval for a server that is not on this computer. `serve_client.py`, with the task id saved, so that a restart never sends a file twice | `test_docling_serve` with a fake server: keys and approval, routes, a saved task is not sent again, failures. Docling Serve 1.43.0 on this computer |
+| **8. Docs and release check** | `d90f9f9`, `d0578a1` | All docs; the measured values; the check by hand of §12, with the results in §14. Two bugs that the check found: folders in the trash that collided between threads, and "and 3 mores" | §14 |
+| **CI** | `97206ad` | `checks.yml`: a push runs only on `main`, a pull request runs once, and a new push cancels the older run | The next runs of the pull request |
+
+### 16.2 After the review in the app
+
+You looked at the app after step 8 and asked for these changes.
+
+| Commit | What you asked | What was done | How it was checked |
+| --- | --- | --- | --- |
+| `358a7ef` | The Library view did not update when an add ended | The job card calls `onEnd` once, and an open Library loads its list again, with the same filter. The card waits until the session log has each new document | In the app: a job with the Library open |
+| `51888e3` | A cleaner Library (part of option A) | `GET /api/library` takes `query`: text in the title, the path or address, or a collection name. Commands that only open a view no longer name a session, and paths start with `~`. Migration `0009_session_titles` empties the session index, so it is made again | Tests of the filter and of the titles; in the app |
+| `b3fa978` | Cleaner displays; no Add files… and Add web page buttons; a folder dropped on the chat types its path | Rows grouped by folder, a ⋯ menu and a filter. A drop on the message box types the absolute paths, in quotes when they have a space. Commands that open a view are one quiet line; the job card shows its kind, time and result | In the app, with drops of files and folders through the debugging port |
+| `7b15910` | No Show in folder and no local paths; a flat list; thumbnails of the first page | One flat list of rows. `POST /api/library/thumbnail` makes a WebP of at most 96 × 128 pixels from the first page image, kept in `thumbnails/<id>_v<n>.webp`. A document without page images shows its format (HTML, MD, DOCX…). No paths in the list, the document view or the job card; `library:showSource` is gone | `test_thumbnails` (4 tests). In the app: 8 PDFs with their first pages, other documents with their format, and no path on the page |
+| `fb853d3` | The document view: the whole width, the pages first, no Library header, a smaller back button, no help text | An open document fills the view, under one bar with **←**, the title and file line, and **Pages**, **Text** and **Both**. A PDF opens on its pages | The viewer test for each choice. In the app: a Markdown file, a PDF, Both, and back |
+| `9e74561` | The chat must know what it shows: "who are the authors of the current document?" | Each question sends the open document (Library) or table (Assets) as `screen` in `POST /api/chat`. The backend adds one line with the title and id from the library to the system prompt, and a `screen` trace entry to the session log | An integration test with a fake model. In the app, with qwen4:35b in Ollama: the model read the open paper with `read_document` and named its five authors |
+| `448bbd1` | An open paper said 4 pages, its row 14 pages; you chose "Keep the complete version current" | Cause: with `--again`, Docling Serve failed on 10 of 14 pages, and the partial result became the current version 2. Now a partial conversion of the same original as a complete current version is not saved (`--again` and `/library reconvert`); the item fails with the first problem. A new or changed file keeps its partial conversion | A test with a fake server that answers `partial_success`; it fails without the fix |
+
+### 16.3 Changes from the plan
+
+| The plan | As built | Why |
+| --- | --- | --- |
+| Step 3: Add files… and drop. Step 5: several addresses in **Add web page** | Both buttons are gone. `/library add` in the chat does both; a drop on the Library view still adds files, and a drop on the message box types the paths | Your review: the chat does this easily |
+| Step 3: Show in folder | Gone, and the app shows no local paths: a file shows its name only | Your review |
+| §7.3: each card shows its collections and **Add to collection…** | A flat list of rows: a thumbnail, the title, one line of facts, the collections as chips, and **Add to a collection…** in the ⋯ menu | Your review |
+| §11: migrations `0003` to `0008` | Also `0009_session_titles` | The new session titles |
+| Not in the plan | `thumbnails/` in the data home (pictures only; made again when missing), the **Pages · Text · Both** choice, and `screen` in `POST /api/chat` | Your review |
+| §6.1: each conversion is a new version, the newest is current | A partial conversion of the same original as a complete current version is not saved | Your decision, 26 December 2026 |
+| Decision 24: the whole plan in one pull request | Kept, with the 7 changes after the review in the same pull request | — |
+
+### 16.4 State at the end
+
+- **Tests:** 138 Python tests (1 is skipped where Docling's models are installed) and 53 npm tests pass. The strict build of the documentation site passes.
+- **CI** on `448bbd1`: Desktop checks and Documentation site pass. The run on `9e74561` did not start: GitHub had no macOS arm64 runner for 15 minutes.
+- **The pull request description** has all the changes of §16.2.
+
+### 16.5 Limitations, as built
+
+These replace the list in §14 where they differ.
+
+- The Add files… dialog of §14 is gone, so its limitation on Windows and Linux no longer applies.
+- **Partial versions that are already saved stay current.** The new rule does not change them. Repair one with `/library reconvert <id> --via app`. In the scratch home of the check, the paper `2305.03393v1.pdf` still has its partial version 2 as current.
+- **A partial version is not marked.** Its row shows the page count of the PDF (14), not the pages that were converted (4). The warnings are only in `conversion_warnings`. The line above an open document counts the page images, so the two lines can differ for such a version.
+- **doclang 0.11.0** keeps up to two extensions in the name of the original, so `2305.03393v1.pdf` becomes `source.03393v1.pdf` in the DCLX. The full name is in `source-metadata.xml`, and `/library reconvert` still works. This is for doclang to fix.
+- The model knows only an open document in the Library or an open table in Assets, not the globe, a collection or the Jobs view.
+- **Pages**, **Text** and **Both** load the viewer again, and each document opens on its pages.
+- Docling Serve 1.43.0 fails on pages that need OCR (its RapidOCR models do not load under its PyTorch). This is an error in that server.
+- Desktop checks on macOS arm64 runners can wait long in the GitHub queue.
+- From §14, still true: a job card in the chat does not survive a restart (`/jobs` shows the job); the chat asks for progress every 1 to 2 seconds; downloads of finished jobs go to the trash later; a changed web page is always a new version; a download whose type and name disagree is skipped; `read_webpage` shares the worker with the jobs; old Office files need Docling Serve.
+
+### 16.6 Left open
+
+- Merge the pull request: your decision.
+- If you want it: mark partial versions in the Library ("partial · 4 of 14 pages"), with their warnings under **Versions**, and one page count for both lines.
+- Report the naming of the original to doclang.
+- The Astra reviews (`2026-12-25-library-add-review-by-astra.md`, `2026-12-25-clean-layout-review-by-astra.md`) stay untracked in `.plans/planned/`.
