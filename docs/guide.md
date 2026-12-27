@@ -16,7 +16,7 @@ Good to know:
 
 - Choose a model with **Tools**, or it can't search or use the globe.
 - **A faster first answer with Ollama:** when the app starts or you choose a model, it loads the model and lets it read the system prompt. You can already ask questions while the chat says "getting ready". The model stays in memory for 30 minutes after its last use. To free memory sooner, add for example `keep_loaded_minutes: 10` to `.local/config/models.yaml`.
-- Ollama and LM Studio report what their models can do. For other servers, the panel says that this isn't known.
+- Ollama and LM Studio report what their models can do. For other servers, the panel says that this isn't known. A model of such a server gets no images until you add `vision: true` to its server in `models.yaml`, or a list of the models that can see images, such as `vision: [gpt-4o]`. The panel then shows **Vision**.
 - While a model is in use, plain text goes to the model. `/go <place>` still searches directly.
 - **A model reads a document as text,** in parts of 6,000 characters, or the passages around a word. Each figure is a line such as `[Picture 1, page 2: Figure 1: Location map …]`. A model that can see images (**Vision** in `/model`) can look at a figure: the app sends it the image, at most 1,600 pixels wide or high, during that answer only. Other models get the caption.
 - **The model knows what is open left of the chat:** a document in the Library or a table in Assets. Ask "who are the authors of this document?" or "how many rows does this table have?" The app sends only its id. The model reads the document or table with its tools.

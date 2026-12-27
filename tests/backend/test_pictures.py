@@ -82,16 +82,23 @@ class ChatTest(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         home = Path(folder.name)
         (home / "config").mkdir()
-        (home / "config" / "models.yaml").write_text(f'models:\n  - {{ name: Test, url: "{self.URL}", model: m }}\n')
+        self.models_file = home / "config" / "models.yaml"
+        self.write_models("")
         environment = mock.patch.dict(os.environ, {"EARTH_EXPLORER_HOME": str(home)})
         environment.start()
         self.addCleanup(environment.stop)
         self.addCleanup(models.known_abilities.pop, (self.URL, "m"), None)
 
+    def write_models(self, settings):
+        self.models_file.write_text(f'models:\n  - {{ name: Test, url: "{self.URL}", model: m{settings} }}\n')
+
     def ask(self, modes):
         """One question: the model asks for a picture, then answers. Returns the requests, the kept messages and
-        the session log entries of the requests."""
-        models.known_abilities[self.URL, "m"] = {"chat": True, "modes": modes, "thinking": None}
+        the session log entries of the requests. modes None: the server does not say what the model can do."""
+        if modes is None:
+            models.known_abilities.pop((self.URL, "m"), None)
+        else:
+            models.known_abilities[self.URL, "m"] = {"chat": True, "modes": modes, "thinking": None}
         requests = []
 
         def answer(request):
@@ -134,6 +141,50 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(json.loads(sent[-1]["content"])["note"],
                          "This model can't see images, so only the caption and the size are given.")
         self.assertNotIn(IMAGE, json.dumps(kept))
+
+    def test_vision_in_models_yaml_for_a_server_that_does_not_say(self):
+        # An OpenAI-compatible server lists no modes: without the setting, no image is sent.
+        requests, _, _ = self.ask(None)
+        self.assertEqual(requests[1]["messages"][-1]["role"], "tool")
+        for setting in (", vision: true", ", vision: [m]"):
+            self.write_models(setting)
+            requests, _, _ = self.ask(None)
+            self.assertEqual(requests[1]["messages"][-1]["content"][1]["type"], "image_url")
+        self.write_models(", vision: [other]")
+        requests, _, _ = self.ask(None)
+        self.assertEqual(requests[1]["messages"][-1]["role"], "tool")
+
+    def test_the_models_panel_shows_vision_from_the_setting(self):
+        def answer(request):
+            if request.url.path == "/v1/models":
+                return httpx.Response(200, json={"object": "list", "data": [{"id": "m"}, {"id": "n"}]})
+            return httpx.Response(404, json={})
+
+        async def describe(vision):
+            server = models.Server("Gateway", self.URL, None, vision=vision)
+            async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+                return await models.describe(client, server, {})
+
+        listed = asyncio.run(describe(("m",)))["models"]
+        self.assertEqual([(item["id"], item["known"], item["modes"]) for item in listed],
+                         [("m", False, ["Vision"]), ("n", False, [])])
+
+    def test_the_vision_setting(self):
+        where = "Server 1"
+        parse = lambda vision: models.parse_server({"name": "A", "url": self.URL, "vision": vision}, where)
+        self.assertTrue(parse(True).sees_images("any"))
+        self.assertFalse(parse(False).sees_images("any"))
+        self.assertEqual([parse(["m"]).sees_images(name) for name in ("m", "n")], [True, False])
+        for wrong in ("yes", [], [""], 1):
+            with self.assertRaisesRegex(models.ModelError, "true, false or a list of model names for vision"):
+                parse(wrong)
+        # The Models panel has no vision field, and keeps the setting when it changes a server.
+        with self.assertRaisesRegex(models.ModelError, "not valid"):
+            models.save_server("Test", {"name": "Test", "url": self.URL, "vision": True})
+        self.write_models(", vision: true")
+        models.save_server("Test", {"name": "Renamed", "url": self.URL, "model": "m"})
+        self.assertIn("vision: true", self.models_file.read_text())
+        self.assertTrue(models.parse_document(models.read_document()[1])[0][0].sees_images("m"))
 
 
 if __name__ == "__main__":

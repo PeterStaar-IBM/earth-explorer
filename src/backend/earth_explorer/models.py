@@ -30,6 +30,8 @@ LOCAL_SERVERS = (
     ("LM Studio", "EARTH_EXPLORER_LM_STUDIO_URL", "http://127.0.0.1:1234/v1"),
 )
 FIELDS = ("name", "url", "model", "api_key")
+# Settings that only the file has, not the Models panel. The panel keeps them when it changes a server.
+FILE_FIELDS = ("vision",)
 # The thinking levels in models.yaml, and what servers expect as reasoning_effort.
 # "on" has no value of its own: it is what a model does when nothing is sent.
 EFFORTS = {
@@ -125,6 +127,11 @@ class Server:
     key: str | None = None
     key_variable: str | None = None
     detected: bool = False
+    # Models that can see images, as models.yaml says: all models of the server (True), or these.
+    vision: bool | tuple[str, ...] = False
+
+    def sees_images(self, model: str) -> bool:
+        return self.vision is True or (isinstance(self.vision, tuple) and model in self.vision)
 
     @property
     def key_label(self) -> str:
@@ -155,7 +162,7 @@ def models_file() -> Path:
 def parse_server(entry: Any, where: str) -> Server:
     if not isinstance(entry, dict):
         raise ModelError(f"{where} needs a name and a URL.")
-    unknown = [str(key) for key in entry if key not in FIELDS]
+    unknown = [str(key) for key in entry if key not in FIELDS + FILE_FIELDS]
     if unknown:
         raise ModelError(f"{where} has an unknown setting: {', '.join(unknown)}.")
     for field in FIELDS:
@@ -179,7 +186,17 @@ def parse_server(entry: Any, where: str) -> Server:
     if key and not (key.isascii() and key.isprintable()):
         raise ModelError(f"{where} has an API key with unsupported characters.")
     model = entry.get("model")
-    return Server(name, url, model.strip() if model else None, key, variable[1] if variable else None)
+    return Server(name, url, model.strip() if model else None, key, variable[1] if variable else None,
+                  vision=parse_vision(entry.get("vision", False), where))
+
+
+def parse_vision(value: Any, where: str) -> bool | tuple[str, ...]:
+    """vision: true for every model of the server, or a list of the models that can see images."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, list) and value and all(isinstance(item, str) and item.strip() for item in value):
+        return tuple(item.strip() for item in value)
+    raise ModelError(f"{where} needs true, false or a list of model names for vision.")
 
 
 def read_document() -> tuple[str, dict[str, Any]]:
@@ -419,6 +436,8 @@ async def describe(
             known_abilities[server.url, model] = known
         # Without information, assume that the model can chat and offer the common levels.
         about = known or {"chat": True, "modes": [], "thinking": {"options": list(COMMON_LEVELS), "default": None}}
+        if server.sees_images(model) and "vision" not in about["modes"]:
+            about = {**about, "modes": [*about["modes"], "vision"]}
         thinking = about["thinking"]
         models.append({
             "name": name, "id": model, "ready": ready and about["chat"], "chat": about["chat"],
@@ -825,7 +844,7 @@ async def chat(
             if message["role"] != "tool" and (message["content"] or not message.get("tool_calls"))
         ]
     abilities = known_abilities.get((server.url, model))
-    sees_images = bool(abilities) and "vision" in abilities["modes"]
+    sees_images = server.sees_images(model) or (bool(abilities) and "vision" in abilities["modes"])
     # The messages with images, and the text that replaces each in the conversation that the app keeps.
     shown: dict[int, str] = {}
     note = screen_note(toolbox, screen)

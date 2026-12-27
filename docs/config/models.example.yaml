@@ -13,10 +13,14 @@ models:
     url: https://gateway.example.com/v1
     model: my-model
     api_key: ${GATEWAY_API_KEY}
+    # The model can see images, such as the figures of a document. Only Ollama and LM Studio report this
+    # themselves; other servers need this line. true for every model of the server, or a list of models:
+    vision: true
 
   # Without a "model", every model on the server is listed, with names like "Workstation/llama3.2".
   # - name: Workstation
   #   url: http://192.168.1.20:11434/v1
+  #   vision: [llava, qwen2.5vl]
 
 # How much a model thinks: off, on, minimal, low, medium, high, xhigh or max.
 # Models that aren't listed use the server's default.
