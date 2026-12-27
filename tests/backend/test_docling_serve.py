@@ -358,7 +358,7 @@ class ServeTest(unittest.TestCase):
     def test_a_job_from_before_migration_10_sends_nothing(self):
         # Review §20 L2: a job planned before migration 10 has no approved address, so it sends nothing, also with a
         # saved task, and Retry does not change that. The jobs are made now; then the catalogue goes back to migration
-        # 9 (the two columns of 0010 and its record go away), and the app applies 0010 for real when it opens.
+        # 9 (the columns of 0010 and 0011 and their records go away), and the app applies them for real when it opens.
         other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeServe)
         threading.Thread(target=other.serve_forever, daemon=True).start()
         self.addCleanup(other.server_close)
@@ -382,7 +382,9 @@ class ServeTest(unittest.TestCase):
         with sqlite3.connect(paths.catalogue_file()) as db:
             for table in ("library_add_options", "library_reconvert_options"):
                 db.execute(f"ALTER TABLE {table} DROP COLUMN service_url")
-            db.execute("DELETE FROM schema_migrations WHERE number = 10")
+            for table in ("library_add_items", "library_reconvert_items"):
+                db.execute(f"ALTER TABLE {table} DROP COLUMN service_sending")
+            db.execute("DELETE FROM schema_migrations WHERE number >= 10")
             # The add item has a saved task on the server that /services names now.
             db.execute("UPDATE library_add_items SET service_task = 'task-9', service_url = ? WHERE job_no = ?",
                        (f"http://127.0.0.1:{other.server_port}", added))
@@ -390,7 +392,7 @@ class ServeTest(unittest.TestCase):
         self.assets = AssetStore()
         self.addCleanup(self.assets.close)
         with self.assets.catalogue.reading() as db:
-            self.assertEqual(db.execute("SELECT max(number) FROM schema_migrations").fetchone()[0], 10)
+            self.assertEqual(db.execute("SELECT max(number) FROM schema_migrations").fetchone()[0], 11)
         adding, reconverting, jobs = self.jobs_with()
         for job_no in (added, again):
             jobs.start(job_no, revisions[job_no])
@@ -405,6 +407,48 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(jobs.items_page(added)["items"][0]["state"], "needs_review")
         self.assertEqual(FakeServe.received, [])
         self.assertEqual(FakeServe.tasks, {})
+
+    def test_a_crash_during_the_upload_needs_review(self):
+        # Review §20 L9: the app stops after the upload, before it saves the task id. The server may have the file,
+        # so the item needs review, and only Retry sends it again.
+        class Crash(BaseException):
+            pass
+
+        samples.make(self.papers, "md")
+        self.turn_on()
+        adding, _, jobs = self.jobs_with()
+        job_no = adding.create(jobs, {"sources": [str(self.papers / "notes.md")], "via": "service"}, "session-1")
+        jobs.wait(job_no)
+        submit, marks = DoclingServe.submit, []
+
+        def crash(client, path):
+            with self.assets.catalogue.reading() as db:
+                marks.append(db.execute("SELECT service_sending FROM library_add_items WHERE job_no = ?",
+                                        (job_no,)).fetchone()[0])
+            submit(client, path)
+            raise Crash
+
+        with mock.patch.object(DoclingServe, "submit", crash):
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            for _ in range(200):
+                if FakeServe.received:
+                    break
+                time.sleep(0.05)
+            jobs.close()
+        self.assertEqual((marks, FakeServe.received), ([1], ["notes.md"]))
+        adding, _, jobs = self.jobs_with()
+        self.assertEqual(jobs.wait(job_no, seconds=60), "failed")
+        [item] = jobs.items_page(job_no)["items"]
+        self.assertEqual((item["state"], item["reason"]), (
+            "needs_review", "The app stopped while it sent this file to Docling Serve, so the server may have it "
+                            "already. Retry sends it again."))
+        self.assertEqual(FakeServe.received, ["notes.md"])
+        jobs.retry(job_no)
+        self.assertEqual(jobs.wait(job_no, seconds=60), "done")
+        self.assertEqual(FakeServe.received, ["notes.md", "notes.md"])
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(db.execute("SELECT service_sending FROM library_add_items WHERE job_no = ?",
+                                        (job_no,)).fetchone()[0], 0)
 
     def test_a_second_copy_waits_for_its_first_copy(self):
         # Review L11: the first copy is on the server; the second copy waits for it, and is then only linked.

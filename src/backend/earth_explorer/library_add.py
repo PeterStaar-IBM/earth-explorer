@@ -845,12 +845,18 @@ class LibraryAdd:
                 f"{host_of(url)} now. The file was not sent. Add it again to send it to the new address.",
                 "service_changed", review=True)
 
-        def save_task(task: str | None) -> None:
+        def save_task(task: str | None, sending: bool = False) -> None:
             jobs.catalogue.write(lambda db: db.execute(
-                f"UPDATE {table} SET service_task = ?, service_url = ? WHERE job_no = ? AND ordinal = ?",
-                (task, url if task else None, item.job_no, item.ordinal)))
+                f"UPDATE {table} SET service_task = ?, service_url = ?, service_sending = ? WHERE job_no = ? AND ordinal = ?",
+                (task, url if task else None, int(sending), item.job_no, item.ordinal)))
 
         task = row["service_task"] if row["service_url"] == url else None
+        if not task and row["service_sending"]:
+            # The app stopped during an upload, before it saved the task id (review §20 L9). The mark is cleared, so
+            # that Retry sends the file again.
+            save_task(None)
+            raise ItemFailed("The app stopped while it sent this file to Docling Serve, so the server may have it "
+                             "already. Retry sends it again.", "service_sending", review=True)
         # Docling's JSON, and the checked copy, wait in a folder of their own, which goes to the trash: only the DCLX
         # is published.
         result_folder = self.assets.stage_document()
@@ -863,7 +869,13 @@ class LibraryAdd:
                 for attempt in range(2):
                     if not task:
                         with jobs.side_effect(item):
-                            task = client.submit(source)
+                            save_task(None, sending=True)
+                            try:
+                                task = client.submit(source)
+                            except BaseException as error:
+                                if isinstance(error, Exception):
+                                    save_task(None)  # The app knows that the upload failed.
+                                raise
                             save_task(task)
                     try:
                         client.wait(task, TIME_LIMITS.get(row["format"], TIME_LIMIT), item.stopped)
