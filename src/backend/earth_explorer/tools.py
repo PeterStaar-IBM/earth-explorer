@@ -1783,6 +1783,43 @@ async def identify(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> 
     return content, ", ".join(item["kind"] for item in found)
 
 
+# What each action of a job does, and the states in which it can.
+JOB_ACTIONS = {
+    "start": ("Start", ("waiting_for_start",), "It can start only when it waits for Start, after its scan."),
+    "cancel": ("Cancel", ("scanning", "waiting_for_start"), "Only a job that has not started can be cancelled: "
+                                                           "stop it instead."),
+    "stop": ("Stop", ("running",), "Only a running job can be stopped."),
+    "resume": ("Resume", ("stopped",), "Only a stopped job can be resumed."),
+    "retry": ("Retry", None, "Only the failed items, and those to review, of a job that has started can be retried."),
+}
+
+
+async def propose_job_action(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Changes nothing: the chat shows the job with a button for the action, and Cancel."""
+    action = arguments.get("action")
+    if action not in JOB_ACTIONS:
+        raise ToolError(f"action is one of {', '.join(JOB_ACTIONS)}.")
+    number = await asyncio.to_thread(found_job, box, arguments.get("job"))
+    job = await asyncio.to_thread(box.jobs.read, number)
+    verb, states, refusal = JOB_ACTIONS[action]
+    counts = job["counts"]
+    again = counts.get("failed", 0) + counts.get("needs_review", 0)
+    possible = (again and job["state"] not in ("scanning", "waiting_for_start", "dry_run", "cancelled")
+                if action == "retry" else job["state"] in states)
+    about = job_for_model(job)
+    if not possible:
+        raise ToolError(f"Job #{number} is {about['state']}. {refusal}")
+    name = job.get("name") or about["title"]
+    detail = {"start": f"{about['items']} items", "retry": f"{again} item{'' if again == 1 else 's'}",
+              "resume": f"{counts.get('stopped', 0)} stopped items"}.get(action)
+    proposal = {"job": number, "job_id": job["id"], "name": name, "action": action, "verb": verb,
+                "revision": job["revision"], "detail": detail}
+    return {
+        "job_proposal": proposal, "job_state": about["state"],
+        "note": "Shown to the user with a button and Cancel. Nothing changes until the user clicks it.",
+    }, f"{verb} job #{number}{f' ({detail})' if detail else ''}"
+
+
 async def propose_collection_change(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
     """Writes nothing: the chat shows the documents and tables with Add (or Remove) and Cancel."""
     if box.collections is None:
@@ -2133,7 +2170,7 @@ TOOLS = {tool.name: tool for tool in (
         "List the background jobs, newest first, with their number, UUID (job_id), name, state and counts: how many "
         "items are done, failed or waiting, and the minutes left. With job, one job: its failed items and why they "
         "failed, or with items all, every item with the document that it made (document_id), 100 at a time. It only "
-        "reads: it can't start, stop or change a job. Use it when the user asks about work in the background, such "
+        "reads: to start, stop or retry a job, use propose_job_action. Use it when the user asks about work in the background, such "
         "as 'is the conversion of my papers done?', or about the documents that a job added.",
         {
             "kind": {"type": "string", "description": "Only jobs of this kind, such as library_add"},
@@ -2144,6 +2181,19 @@ TOOLS = {tool.name: tool for tool in (
             "cursor": {"type": "string", "description": "The cursor from the note of the last answer"},
         },
         (), (), list_jobs,
+    ),
+    Tool(
+        "propose_job_action", "Propose a job action",
+        "Proposes to start, cancel, stop, resume or retry a job, for the user to confirm.",
+        "Propose to start a job that waits for Start, cancel one that hasn't started, stop a running one, resume a "
+        "stopped one, or retry the failed items (and those to review) of one. It changes nothing: the user sees the "
+        "job with a button for it and Cancel. Use identify or list_jobs first, and say what the job is.",
+        {
+            "job": {"type": "string", "description": "The job: its number such as 3, its UUID, or the first 8 "
+                                                     "characters of its UUID"},
+            "action": {"type": "string", "enum": list(JOB_ACTIONS)},
+        },
+        ("job", "action"), (), propose_job_action,
     ),
     Tool(
         "identify", "Identify an ID", "Tells what an ID is: a job, a collection, a document, a table or a session.",

@@ -432,6 +432,32 @@ class JobsTest(unittest.TestCase):
                 asyncio.run(tools.list_jobs(box, wrong, lambda _: None))
         self.assertNotIn("start", tools.TOOLS["list_jobs"].properties)
 
+    def test_the_model_proposes_job_actions_and_changes_nothing(self):
+        box = SimpleNamespace(jobs=self.jobs)
+        propose = lambda arguments: asyncio.run(tools.propose_job_action(box, arguments, lambda _: None))  # noqa: E731
+        job_no = self.ask(["a", "b"])
+        self.jobs.wait(job_no)
+        job = self.jobs.read(job_no)
+        content, summary = propose({"job": job["id"][:8], "action": "start"})
+        self.assertEqual({key: content["job_proposal"][key] for key in ("job", "job_id", "action", "revision")},
+                         {"job": job_no, "job_id": job["id"], "action": "start", "revision": job["revision"]})
+        self.assertEqual(summary, f"Start job #{job_no} (2 items)")
+        self.assertEqual(self.jobs.read(job_no)["state"], "waiting_for_start")
+        # Only what the state allows: a job that waits can't be stopped, resumed or retried.
+        for action in ("stop", "resume", "retry", "explode"):
+            with self.assertRaises(tools.ToolError):
+                propose({"job": job["id"], "action": action})
+        self.assertEqual(propose({"job": str(job_no), "action": "cancel"})[1], f"Cancel job #{job_no}")
+        self.work.behaviour[job_no, 2] = "fail"
+        self.jobs.start(job_no, job["revision"])
+        self.jobs.wait(job_no)
+        self.assertEqual(propose({"job": f"#{job_no}", "action": "retry"})[1], f"Retry job #{job_no} (1 item)")
+        for action in ("start", "cancel", "stop"):
+            with self.assertRaises(tools.ToolError):
+                propose({"job": job_no, "action": action})
+        with self.assertRaises(tools.ToolError):
+            propose({"job": "ffffffff", "action": "retry"})
+
     def test_the_model_gets_no_paths(self):
         # Review L5: the title is a last name, and messages and reasons are fixed texts that the app writes.
         def job(number, title, message=None, state="failed", kind="library_add"):

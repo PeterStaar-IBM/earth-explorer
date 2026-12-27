@@ -176,6 +176,8 @@ function createConversation({
           open.textContent = "Open document";
           open.addEventListener("click", () => onDocument?.(output.document_id));
           step.append(open);
+        } else if (output?.job_proposal && Number.isInteger(output.job_proposal.job)) {
+          step.append(drawJobProposal(output.job_proposal, restored));
         } else if (Array.isArray(output?.proposal?.members)) {
           step.append(drawMembersProposal(output.proposal, restored));
         } else if (output?.proposal && typeof output.proposal.collection === "string") {
@@ -250,6 +252,47 @@ function createConversation({
         record({ type: "app", text: `Saved the description of “${saved.name}”, version ${saved.description_version}.` });
       } catch (error) {
         save.disabled = false;
+        actions.append(` ${error.message}`);
+      }
+    });
+    return box;
+  }
+
+  // An action on a job that a model proposed: nothing changes until the button is clicked. Start sends the revision
+  // of the overview that the model read, so a job whose overview changed since then is not started.
+  function drawJobProposal({ job, name, action, verb, revision, detail }, restored) {
+    const box = document.createElement("div");
+    box.className = "collection-proposal";
+    const label = `${verb} job #${job} “${name}”${detail ? ` (${detail})` : ""}`;
+    const actions = document.createElement("p");
+    box.append(actions);
+    if (restored) {
+      actions.className = "model-detail";
+      actions.textContent = `Proposed: ${label}.`;
+      return box;
+    }
+    const apply = document.createElement("button");
+    apply.type = "button";
+    apply.textContent = label;
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "text-button";
+    cancel.textContent = "Cancel";
+    actions.append(apply, " · ", cancel);
+    cancel.addEventListener("click", () => {
+      actions.replaceChildren("Nothing changed.");
+    });
+    apply.addEventListener("click", async () => {
+      apply.disabled = true;
+      cancel.disabled = true;
+      try {
+        const changed = await call("changeJob", action, job, action === "start" ? revision : undefined);
+        const done = `Job #${job} is ${String(changed.state).replaceAll("_", " ")}.`;
+        actions.replaceChildren(done);
+        record({ type: "app", text: done });
+      } catch (error) {
+        apply.disabled = false;
+        cancel.disabled = false;
         actions.append(` ${error.message}`);
       }
     });
