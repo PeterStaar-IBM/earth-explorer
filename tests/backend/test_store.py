@@ -186,7 +186,7 @@ class StoreTest(unittest.TestCase):
             "id": asset["id"], "kind": "unstructured", "title": "A page", "created": version["created"],
             "origin": {**origin, "final_url": "https://example.org/b"}, "license": "", "last_version": 1,
             "versions": [{"number": 1, "created": version["created"], "bytes": 4, "title": "A page", "texts": 3,
-                          "tables": 1, "format": "html", "url": "https://example.org/b"}],
+                          "tables": 1, "format": "html", "url": "https://example.org/b", "original_bytes": 120}],
             "collections": [],
         })
         self.check_round_trip(asset)
