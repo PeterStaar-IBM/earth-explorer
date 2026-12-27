@@ -23,6 +23,15 @@ pdf = [
   # The table model and OCR use OpenCV, which docling-ibm-models has only as an extra.
   "docling-ibm-models[opencv-python-headless]",
 ]
+# PDFs and images with Docling's vision-language models (npm run setup -- --vlm <preset>; plan of Docling's models,
+# §3.2): Docling's PDF backend, and the engines transformers and, on a Mac with Apple Silicon, MLX. It does not need
+# the group pdf or its models.
+vlm = [
+  "docling-slim[format-pdf,models-vlm-inline]==2.159.2",
+  # OpenCV without a GUI, as in the group pdf: mlx-vlm asks for opencv-python, which is left out (tool.uv below).
+  # Not through docling-ibm-models, as the group pdf: setup tells the group pdf by docling_ibm_models.
+  "opencv-python-headless",
+]
 # The PDF tool in scripts/ (docs/guide.md): Docling with all its pipelines. Docling's own requirements decide the
 # versions of PyTorch and transformers.
 documents = [
@@ -39,5 +48,8 @@ docling = { git = "https://github.com/docling-project/docling", branch = "fix/fl
 docling-core = { git = "https://github.com/docling-project/docling-core", branch = "fix/flatten-keep-heading-notes" }
 
 [tool.uv]
+# mlx-vlm asks for opencv-python, and the groups pdf and vlm have opencv-python-headless. Both install the module cv2,
+# so one would overwrite the other: only the headless one is installed.
+override-dependencies = ["opencv-python; sys_platform == 'never'"]
 package = false
 required-version = ">=0.13.13"

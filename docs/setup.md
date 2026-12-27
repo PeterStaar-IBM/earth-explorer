@@ -32,6 +32,7 @@ Run it again after a `git pull` that changed `package-lock.json`, `src/backend/u
 | Chat models | Start Ollama or LM Studio, or add any OpenAI-compatible server with `/model`. See [guide.md](guide.md#chat-models) |
 | Web search on the whole web | A Brave Search key or a SearXNG server. See [services.md](services.md#web-search) |
 | PDFs and images in the library | `npm run setup -- --pdf`: installs the dependency group `pdf` (PyTorch and Docling's models, about 1.2 GB) and downloads the models into `~/.cache/docling/models`. A later `npm run setup` keeps them. See [guide.md](guide.md#add-files-and-folders) |
+| PDFs and images with a vision-language model | `npm run setup -- --vlm [preset]`: installs the dependency group `vlm` (Docling's PDF backend, transformers, and on a Mac with Apple Silicon mlx-vlm) and downloads the weights of the preset into the Hugging Face cache; without a preset, `granite_docling_v2_500m`. The CLI's names work too, such as `granite-docling-v2-2b`. It needs neither `--pdf` nor its models. A later `npm run setup` keeps the group |
 | The PDF tool | `uv run --project src/backend --locked --group documents …`: the first run installs the `documents` group (Docling and PyTorch). See [guide.md](guide.md#convert-a-pdf-to-docling-json) |
 
 ## Where your data is

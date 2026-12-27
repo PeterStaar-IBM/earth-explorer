@@ -1,0 +1,247 @@
+"""Docling's vision-language models (VLM) for PDFs and images (plan of Docling's models, §3.1 and §3.2).
+
+A preset of Docling, such as granite_docling_v2_2b, names a model and the engines that can run it. The app runs a
+preset only on this computer, with MLX or transformers, and chooses the engine itself: MLX on a Mac with Apple
+Silicon when the preset has an MLX export, else transformers. Docling's own automatic choice would fall back to
+transformers without a word.
+
+A job saves its choice when it scans: the preset, the engine, the repository and the exact commit of the weights in
+the Hugging Face cache. The worker then loads that commit offline, so what the overview showed is what runs.
+
+`npm run setup -- --vlm <preset>` installs the dependency group vlm and runs this module, which downloads the
+weights for the engine that will be used. The worker never downloads.
+"""
+
+import difflib
+import importlib.metadata
+import importlib.util
+import json
+import platform
+import re
+import sys
+from dataclasses import asdict, dataclass
+from functools import cache
+from pathlib import Path
+from typing import Any
+
+SETUP = "npm run setup -- --vlm"
+DEFAULT = "granite_docling_v2_500m"
+ENGINES = ("mlx", "transformers")
+# The packages that each engine needs, besides Docling's PDF backend. The group vlm installs them all.
+PACKAGES = {
+    "mlx": ("mlx_vlm",),
+    "transformers": ("transformers", "torch", "accelerate"),
+}
+BACKEND = ("docling_parse", "pypdfium2")
+# The distribution of each engine, for its version.
+DISTRIBUTIONS = {"mlx": "mlx-vlm", "transformers": "transformers"}
+COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+class Unavailable(Exception):
+    """Why a preset can't run in the app, with a sentence for the user."""
+
+
+@dataclass(frozen=True)
+class Choice:
+    """What a job runs a preset with (plan §3.1). install: the engine's packages are missing or too old, and the job
+    installs the group vlm first. fallback: the transformers choice, if MLX can't be installed."""
+
+    preset: str
+    engine: str
+    repo: str
+    revision: str
+    install: bool = False
+    needs_version: str | None = None
+    fallback: "Choice | None" = None
+
+    def request(self) -> dict[str, str]:
+        """What the worker gets: the choice without the installation."""
+        return {"preset": self.preset, "engine": self.engine, "repo": self.repo, "revision": self.revision}
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def normalized(name: str) -> str:
+    """A preset as the CLI writes it, granite-docling-v2-2b, is granite_docling_v2_2b."""
+    return name.strip().lower().replace("-", "_")
+
+
+@cache
+def preset_ids() -> tuple[str, ...]:
+    from docling.datamodel.pipeline_options import VlmConvertOptions
+
+    return tuple(VlmConvertOptions.list_preset_ids())
+
+
+def spec_of(preset: str) -> tuple[Any, str]:
+    """The model spec of a preset, and the kind of its engine options: auto, mlx, transformers, vllm or api."""
+    from docling.datamodel.pipeline_options import VlmConvertOptions
+
+    options = VlmConvertOptions.from_preset(preset)
+    kind = type(options.engine_options).__name__.removesuffix("VlmEngineOptions").lower()
+    return options.model_spec, {"autoinline": "auto"}.get(kind, kind)
+
+
+def engine_type(engine: str) -> Any:
+    from docling.datamodel.vlm_engine_options import VlmEngineType
+
+    return {"mlx": VlmEngineType.MLX, "transformers": VlmEngineType.TRANSFORMERS}[engine]
+
+
+def engines_of(spec: Any, kind: str) -> list[str]:
+    """The engines that can run a preset in the app, best first. MLX only on a Mac with Apple Silicon."""
+    if kind in ("mlx", "transformers"):
+        found = [kind]
+    elif kind == "auto":
+        found = []
+        if spec.has_explicit_engine_export(engine_type("mlx")):
+            found.append("mlx")
+        if spec.is_engine_supported(engine_type("transformers")):
+            found.append("transformers")
+    else:
+        found = []
+    return [engine for engine in found if engine != "mlx" or apple_silicon()]
+
+
+def apple_silicon() -> bool:
+    # MLX runs on the GPU of every Apple Silicon Mac: the platform is enough, without asking PyTorch for MPS.
+    return platform.system() == "Darwin" and platform.machine() == "arm64"
+
+
+def hub_cache() -> Path:
+    from huggingface_hub import constants
+
+    return Path(constants.HF_HUB_CACHE)
+
+
+def snapshot(repo: str, revision: str) -> tuple[str, Path] | None:
+    """The commit and the folder of a repository's complete weights in the Hugging Face cache, or None. revision is a
+    branch such as main, or a commit. Complete: config.json, and every weight file that the index lists, or one
+    .safetensors file. A file is linked into the snapshot only when its download ended, so a stray .incomplete blob,
+    such as of a download that stopped, does not count."""
+    folder = hub_cache() / f"models--{repo.replace('/', '--')}"
+    if COMMIT.fullmatch(revision):
+        commit = revision
+    else:
+        try:
+            commit = (folder / "refs" / revision).read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+    files = folder / "snapshots" / commit
+    if not COMMIT.fullmatch(commit) or not (files / "config.json").is_file():
+        return None
+    indexes = list(files.glob("*.safetensors.index.json"))
+    if indexes:
+        try:
+            needed = set(json.loads(indexes[0].read_text(encoding="utf-8"))["weight_map"].values())
+        except (OSError, ValueError, KeyError, AttributeError):
+            return None
+        if not all((files / name).is_file() for name in needed):
+            return None
+    elif not any(path.is_file() for path in files.glob("*.safetensors")):
+        return None
+    return commit, files
+
+
+def installed_version(engine: str) -> str | None:
+    if not all(importlib.util.find_spec(name) for name in (*PACKAGES[engine], *BACKEND)):
+        return None
+    try:
+        return importlib.metadata.version(DISTRIBUTIONS[engine])
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def version_at_least(found: str | None, needed: str | None) -> bool:
+    if found is None:
+        return False
+    if needed is None:
+        return True
+    from packaging.version import Version
+
+    return Version(found) >= Version(needed)
+
+
+def resolve(name: str) -> str:
+    """The preset id of a name, or Unavailable with the closest ids."""
+    wanted = normalized(name)
+    if wanted in preset_ids():
+        return wanted
+    close = difflib.get_close_matches(wanted, preset_ids(), n=3)
+    hint = f" Did you mean {', '.join(close)}?" if close else f" The presets: {', '.join(preset_ids())}."
+    raise Unavailable(f"Docling has no model preset {name}.{hint}")
+
+
+def choose(name: str) -> Choice:
+    """The choice that a job saves for a preset, or Unavailable with the reason and what to do."""
+    preset = resolve(name)
+    spec, kind = spec_of(preset)
+    if kind not in ("auto", "mlx", "transformers"):
+        raise Unavailable(f"{preset} runs on {'a server' if kind == 'api' else 'vLLM'}, not in the app.")
+    engines = engines_of(spec, kind)
+    if not engines:
+        raise Unavailable(f"{preset} needs MLX, which runs only on a Mac with Apple Silicon.")
+    ready = []
+    for engine in engines:
+        repo, revision = spec.get_repo_id(engine_type(engine)), spec.get_revision(engine_type(engine))
+        found = snapshot(repo, revision)
+        if not found:
+            continue
+        needed = spec.get_engine_config(engine_type(engine)).min_engine_version
+        installed = version_at_least(installed_version(engine), needed)
+        ready.append(Choice(preset, engine, repo, found[0], install=not installed, needs_version=needed))
+    if not ready:
+        raise Unavailable(f"The weights of {preset} are not downloaded: run {SETUP} {preset}.")
+    best = ready[0]
+    if best.engine == "mlx":
+        # Only a transformers choice that needs no installation can stand in for MLX that can't be installed.
+        fallback = next((choice for choice in ready[1:] if not choice.install), None)
+        best = Choice(**{**best.as_dict(), "fallback": fallback})
+    return best
+
+
+def choose_or_reason(name: str) -> tuple[Choice | None, str | None]:
+    try:
+        return choose(name), None
+    except Unavailable as error:
+        return None, str(error)
+
+
+def download(name: str) -> tuple[str, str, str, int]:
+    """Downloads the weights of a preset for the engine that the app will use. Returns the preset, the engine, the
+    commit and the size in bytes. Needs a network: for setup only."""
+    from huggingface_hub import snapshot_download
+
+    preset = resolve(name)
+    spec, kind = spec_of(preset)
+    if kind not in ("auto", "mlx", "transformers"):
+        raise Unavailable(f"{preset} runs on {'a server' if kind == 'api' else 'vLLM'}, not in the app.")
+    engines = engines_of(spec, kind)
+    if not engines:
+        raise Unavailable(f"{preset} needs MLX, which runs only on a Mac with Apple Silicon.")
+    engine = engines[0]
+    repo, revision = spec.get_repo_id(engine_type(engine)), spec.get_revision(engine_type(engine))
+    snapshot_download(repo, revision=revision)
+    found = snapshot(repo, revision)
+    if not found:
+        raise Unavailable(f"The download of {repo} is not complete. Run {SETUP} {preset} again.")
+    size = sum(path.stat().st_size for path in found[1].rglob("*") if path.is_file())
+    return preset, engine, found[0], size
+
+
+def main() -> None:
+    """For setup: python -m earth_explorer.vlm_models [preset]."""
+    name = sys.argv[1] if len(sys.argv) > 1 else DEFAULT
+    try:
+        preset, engine, commit, size = download(name)
+    except Unavailable as error:
+        print(error, file=sys.stderr)
+        sys.exit(1)
+    print(f"Done: {preset} for {'MLX' if engine == 'mlx' else 'transformers'}, {size / 1024 ** 2:,.0f} MB, "
+          f"at commit {commit[:12]}.")
+
+
+if __name__ == "__main__":
+    main()

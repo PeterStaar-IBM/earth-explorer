@@ -46,6 +46,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
 | `src/backend/earth_explorer/library_add.py` | `/library add` and `/library reconvert`: the kinds of job that scan files, folders and addresses, make the overview, and convert each file |
 | `src/backend/earth_explorer/pdf_models.py` | Whether Docling's models for PDFs and images are installed, page counts, and the download that `npm run setup -- --pdf` runs |
+| `src/backend/earth_explorer/vlm_models.py` | Docling's vision-language models: the presets, the engine that the app chooses (MLX on a Mac with Apple Silicon, else transformers), the exact weights that a job uses, and their download by setup |
 | `src/backend/earth_explorer/serve_client.py` | A small client of Docling Serve's asynchronous API: send a file, wait for its task, and get Docling's JSON |
 | `src/backend/earth_explorer/workers.py` | Starts the worker process, and ends it when it stops, takes too long or uses too much memory |
 | `src/backend/earth_explorer/sessions.py` | Writes the session logs, and keeps their index in the catalogue |

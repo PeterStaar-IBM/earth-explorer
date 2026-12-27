@@ -1,0 +1,121 @@
+"""Docling's vision-language models (plan of Docling's models, step 3): the presets, the engine that the app chooses,
+and what counts as downloaded. The platform, the installed versions and the Hugging Face cache are faked; the presets
+are Docling's own."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from earth_explorer import vlm_models
+from earth_explorer.vlm_models import Unavailable, choose
+
+V2 = "ibm-granite/granite-docling-v2-2b"
+COMMIT = "1a542535" + "0" * 32
+OTHER = "9" * 40
+
+
+class VlmModelsTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.cache = Path(folder.name)
+        for target, value in ((vlm_models, "hub_cache"), (vlm_models, "apple_silicon")):
+            patcher = mock.patch.object(target, value)
+            self.addCleanup(patcher.stop)
+            setattr(self, value, patcher.start())
+        self.hub_cache.return_value = self.cache
+        self.apple_silicon.return_value = True
+        self.versions = {"mlx": "0.8.6", "transformers": "5.27.1"}
+        patcher = mock.patch.object(vlm_models, "installed_version", side_effect=lambda engine: self.versions[engine])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def download(self, repo, commit=COMMIT, shards=None, missing=(), ref="main"):
+        """A snapshot as huggingface_hub writes it: refs/main, and snapshots/<commit> with the files."""
+        folder = self.cache / f"models--{repo.replace('/', '--')}"
+        files = folder / "snapshots" / commit
+        files.mkdir(parents=True)
+        if ref:
+            (folder / "refs").mkdir(exist_ok=True)
+            (folder / "refs" / ref).write_text(commit)
+        (files / "config.json").write_text("{}")
+        if shards:
+            (files / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {
+                f"layer.{index}": name for index, name in enumerate(shards)}}))
+            for name in shards:
+                if name not in missing:
+                    (files / name).write_bytes(b"w")
+        else:
+            (files / "model.safetensors").write_bytes(b"w")
+        return folder
+
+    def test_names_as_the_cli_writes_them_and_wrong_names(self):
+        self.download(V2)
+        self.assertEqual(choose("granite-docling-v2-2b").preset, "granite_docling_v2_2b")
+        with self.assertRaisesRegex(Unavailable, "no model preset granite_dockling. Did you mean granite_docling"):
+            choose("granite_dockling")
+
+    def test_presets_that_run_elsewhere_are_refused(self):
+        with self.assertRaisesRegex(Unavailable, "deepseek_ocr runs on a server, not in the app"):
+            choose("deepseek_ocr")
+        with self.assertRaisesRegex(Unavailable, "dots_ocr runs on vLLM, not in the app"):
+            choose("dots_ocr")
+        self.apple_silicon.return_value = False
+        with self.assertRaisesRegex(Unavailable, "gemma_12b needs MLX, which runs only on a Mac"):
+            choose("gemma_12b")
+
+    def test_mlx_on_a_mac_with_transformers_as_the_fallback(self):
+        self.download(V2)
+        found = choose("granite_docling_v2_2b")
+        self.assertEqual((found.engine, found.repo, found.revision, found.install), ("mlx", V2, COMMIT, False))
+        self.assertEqual((found.fallback.engine, found.fallback.install), ("transformers", False))
+        self.assertEqual(found.request(), {"preset": "granite_docling_v2_2b", "engine": "mlx", "repo": V2,
+                                           "revision": COMMIT})
+        # mlx-vlm missing or older than the preset needs: the job installs it.
+        for version in (None, "0.7.0"):
+            self.versions["mlx"] = version
+            found = choose("granite_docling_v2_2b")
+            self.assertEqual((found.engine, found.install, found.needs_version), ("mlx", True, "0.8.1"))
+        # Without transformers 5.23, there is no fallback that can stand in for MLX.
+        self.versions["transformers"] = "4.57.6"
+        self.assertIsNone(choose("granite_docling_v2_2b").fallback)
+
+    def test_the_engine_follows_the_weights_and_the_platform(self):
+        # granite_docling has its own repository for MLX: only the transformers weights are there.
+        self.download("ibm-granite/granite-docling-258M")
+        self.assertEqual(choose("granite_docling").engine, "transformers")
+        self.download("ibm-granite/granite-docling-258M-mlx")
+        self.assertEqual((choose("granite_docling").engine, choose("granite_docling").repo),
+                         ("mlx", "ibm-granite/granite-docling-258M-mlx"))
+        self.apple_silicon.return_value = False
+        self.assertEqual(choose("granite_docling").engine, "transformers")
+
+    def test_what_counts_as_downloaded(self):
+        with self.assertRaisesRegex(Unavailable, "not downloaded: run npm run setup -- --vlm granite_docling_v2_2b"):
+            choose("granite_docling_v2_2b")
+        # A shard that the index lists is missing.
+        folder = self.download(V2, shards=["model-1.safetensors", "model-2.safetensors"],
+                               missing=["model-2.safetensors"])
+        with self.assertRaisesRegex(Unavailable, "not downloaded"):
+            choose("granite_docling_v2_2b")
+        (folder / "snapshots" / COMMIT / "model-2.safetensors").write_bytes(b"w")
+        # A stray download that stopped does not count against a complete snapshot.
+        (folder / "blobs").mkdir()
+        (folder / "blobs" / "abc.incomplete").write_bytes(b"")
+        self.assertEqual(choose("granite_docling_v2_2b").revision, COMMIT)
+        # refs/main names a commit whose snapshot is not there.
+        (folder / "refs" / "main").write_text(OTHER)
+        with self.assertRaisesRegex(Unavailable, "not downloaded"):
+            choose("granite_docling_v2_2b")
+
+    def test_a_saved_commit_is_found_without_refs(self):
+        self.download(V2, ref=None)
+        self.assertEqual(vlm_models.snapshot(V2, COMMIT)[0], COMMIT)
+        self.assertIsNone(vlm_models.snapshot(V2, "main"))
+        self.assertIsNone(vlm_models.snapshot(V2, OTHER))
+
+
+if __name__ == "__main__":
+    unittest.main()

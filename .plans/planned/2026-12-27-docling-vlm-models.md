@@ -108,8 +108,11 @@ Decisions that did not need a question (change them in the review if needed):
 ```toml
 vlm = [
   "docling-slim[format-pdf,models-vlm-inline]==2.159.2",
-  "docling-ibm-models[opencv-python-headless]",  # only if step 3 finds that the two OpenCVs conflict
+  "opencv-python-headless",
 ]
+
+[tool.uv]
+override-dependencies = ["opencv-python; sys_platform == 'never'"]
 ```
 
 It does not need the `pdf` group or the standard weights. On macOS arm64 it brings `mlx-vlm` (0.8.6 in the lock).
@@ -150,12 +153,20 @@ If the installation fails (no network, `uv` missing or too old):
 - `MLX: not installed — installed by the first job with --model`;
 - `MLX: not used on this computer`.
 
-**To check in step 3:**
+**Checked in step 3:**
 
-- that `uv sync --inexact` with one group leaves the other packages as they are;
-- which `uv` the app can rely on: the one of `PATH`, or the one of `.tools/` that `launch.sh` uses;
-- whether MPS must be checked in the worker (PyTorch), or the platform is enough;
-- whether `opencv-python` and `opencv-python-headless` conflict.
+- **`uv sync --inexact`** with the group `vlm` removes nothing from the app's environment. Without `--inexact`, it would remove 7 packages of the group `pdf`.
+- **MPS:** the platform is enough (macOS on arm64). Every Apple Silicon Mac has the GPU that MLX uses.
+- **OpenCV:** `mlx-vlm` asks for `opencv-python`, and the groups `pdf` and `vlm` have `opencv-python-headless`. Both install the module `cv2`, so one would overwrite the other.
+  - The lock leaves `opencv-python` out (`override-dependencies`), and the group `vlm` asks for `opencv-python-headless` directly.
+  - It does not go through `docling-ibm-models`, because setup tells the group `pdf` by `docling_ibm_models`.
+- **A clean install of the group `vlm` alone,** without `pdf`, with an empty `DOCLING_CACHE_DIR` and offline: `granite_docling_v2_500m` with MLX converted a page of a PDF, and then an image, with the model loaded once (6 s and 4 s, with the model loaded and warm).
+- **Side effects of the lock:**
+  - `filelock` 3.23 → 4.7 and `fsspec` 2026.2 → 2026.9 for the group `pdf`. The tests and a standard conversion pass with them.
+  - With the group `vlm`, macOS warns that `libavdevice` is in both `cv2` and `av` (PyAV, which `mlx-vlm` brings), which can cause rare crashes. The conversions were not affected; step 4 watches for it.
+  - Docling's `VlmConvertModel.__del__` raises an exception at the end of the process. It is harmless, because the worker never ends during a conversion.
+
+**Still to check in step 5:** which `uv` a job can rely on: the one of `PATH`, or the one of `.tools/` that `launch.sh` uses.
 
 ### 3.3 The worker (`converter.py`, `workers.py`)
 
@@ -259,6 +270,8 @@ Each conversion records **what made it**, in `conversions` (migration `0012_mode
 - **Docs:** `guide.md`, `setup.md`, `services.md`, `api.md` and `data.md` (the new columns).
 
 ## 4. Steps
+
+Done so far: steps 0 to 3 (27 December 2026).
 
 0. **Done:** the lock (commits `0506d79` and `62d1353`).
    - `transformers` 5.27.1, without the cap of `gliner2`;
