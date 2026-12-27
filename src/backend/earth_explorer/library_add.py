@@ -1080,7 +1080,8 @@ class LibraryAdd:
             name = vlm_models.DISTRIBUTIONS[engine]
             if why is None:
                 values: dict[str, Any] = {"model_install": 0}
-                message = f"{name} {vlm_models.installed_version(engine)} is installed."
+                # Done: "Installing …" goes away, as a success needs no line of its own.
+                message = None
             elif options["model_fallback_repo"]:
                 values = {"model_install": 0, "model_engine": "transformers", "model_repo": options["model_fallback_repo"],
                           "model_revision": options["model_fallback_revision"], "model_needs": None}
@@ -1093,7 +1094,7 @@ class LibraryAdd:
             def save(db: sqlite3.Connection) -> None:
                 db.execute(f"UPDATE {table} SET {', '.join(f'{column} = ?' for column in values)} WHERE job_no = ?",
                            (*values.values(), item.job_no))
-                change_job(db, item.job_no, message=message[:500])
+                change_job(db, item.job_no, message=message[:500] if message else None)
 
             jobs.catalogue.write(save)
             return read()

@@ -68,6 +68,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0011_service_sending.sql` | The mark of an upload to Docling Serve whose task id is not saved yet |
 | `src/backend/earth_explorer/store/migrations/0012_conversion_records.sql` | How each version was made: the pipeline, the model, its revision and the engine |
 | `src/backend/earth_explorer/store/migrations/0013_model_choice.sql` | The model of a `/library add` or `/library reconvert` job: the preset, the engine and the weights that Start approves, the installation and its fallback; and `--again` for reconvert |
+| `src/backend/earth_explorer/store/migrations/0014_installed_message.sql` | Takes "… is installed." away from the jobs that said it |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`

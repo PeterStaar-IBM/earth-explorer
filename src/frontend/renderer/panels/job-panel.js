@@ -163,7 +163,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
       return listRow({
         picture: labelPicture(label, `job-mark ${job.state}`),
         title: jobName(job.title),
-        line: [job.kind_title, jobStateText(job.state), ...(job.state === "running" ? [] : [found.text]),
+        line: [`#${job.number}`, job.kind_title, jobStateText(job.state), ...(job.state === "running" ? [] : [found.text]),
           new Date(job.created).toLocaleString()].filter(Boolean).join(" · "),
         below: job.state === "running" && job.total ? [progressBlock(job)] : [],
         onOpen: () => openJob(job.number),

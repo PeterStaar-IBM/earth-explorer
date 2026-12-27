@@ -182,7 +182,7 @@ class VlmJobTest(unittest.TestCase):
         job = self.start(job_no)
         self.assertEqual(job["state"], "done")
         self.assertEqual((self.installs, self.worker.ended), (1, 1))
-        self.assertIn("mlx-vlm 0.8.6 is installed.", job["message"])
+        self.assertIsNone(job["message"])
         self.assertEqual(sorted(self.worker.calls), [("notes.md", "md", None), ("report.pdf", "pdf", MLX.request())])
         self.assertEqual(self.options(job_no)["model_install"], 0)
         self.assertEqual(self.records(), [("md", "simple", None, None, None),
