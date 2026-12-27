@@ -15,6 +15,20 @@ PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
 
 
+def revision_of(db: Any, list_name: str) -> str:
+    """The revision of a list: a counter in list_revisions, so that it costs the same with any history (Astra S2)."""
+    row = db.execute("SELECT revision FROM list_revisions WHERE list = ?", (list_name,)).fetchone()
+    return str(row[0] if row else 0)
+
+
+def raise_revision(db: Any, list_name: str) -> None:
+    """In the transaction of a change of the list."""
+    db.execute(
+        "INSERT INTO list_revisions VALUES (?, 1) ON CONFLICT (list) DO UPDATE SET revision = revision + 1",
+        (list_name,),
+    )
+
+
 def page_size(limit: Any) -> int:
     if limit is None:
         return PAGE_SIZE

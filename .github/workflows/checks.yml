@@ -1,11 +1,20 @@
 name: Desktop checks
 
+# A branch with a pull request is checked once, by the pull_request event: a push event too would ask for a second
+# macOS runner for the same code, and those can wait long in the queue. Other branches: run it by hand.
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# A new push to the same pull request or branch cancels the run that is still waiting or running.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   desktop:

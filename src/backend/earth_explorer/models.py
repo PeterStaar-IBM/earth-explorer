@@ -21,7 +21,8 @@ import httpx
 
 from earth_explorer import paths
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
-from earth_explorer.tools import Toolbox
+from earth_explorer.assets import reference
+from earth_explorer.tools import Toolbox, version_title
 from earth_explorer.trace import listening, trace_entry
 
 LOCAL_SERVERS = (
@@ -29,6 +30,8 @@ LOCAL_SERVERS = (
     ("LM Studio", "EARTH_EXPLORER_LM_STUDIO_URL", "http://127.0.0.1:1234/v1"),
 )
 FIELDS = ("name", "url", "model", "api_key")
+# Settings that only the file has, not the Models panel. The panel keeps them when it changes a server.
+FILE_FIELDS = ("vision",)
 # The thinking levels in models.yaml, and what servers expect as reasoning_effort.
 # "on" has no value of its own: it is what a model does when nothing is sent.
 EFFORTS = {
@@ -67,6 +70,8 @@ SYSTEM_PROMPT = (
     "look up ids with find, then write a SPARQL query. If the user gives a SPARQL query, run it.\n"
     "- To answer from the web, search with search_web, then read the best pages with read_webpage. Tables on a "
     "page can become tables with read_document and save_as. Say which pages you used.\n"
+    "- A figure of a document, such as a map, is a line [Picture N, page P: caption] in its text. To look at it, "
+    "use read_document with picture N. Describe only what the image shows.\n"
     "- For a histogram or another chart of a table, use make_chart. The user sees the chart, so describe only "
     "what its numbers show, including how many rows have no value.\n"
     "- Never give coordinates or lists from memory. Only describe what the tools returned.\n"
@@ -79,6 +84,31 @@ SYSTEM_PROMPT = (
 def system_prompt() -> str:
     """The prompt with today's date, so that "listed today" or "last month" can be written down."""
     return f"{SYSTEM_PROMPT}\nToday is {date.today().strftime('%A, %Y-%m-%d')}."
+
+
+def screen_note(toolbox: Toolbox, screen: Any) -> str:
+    """What the user sees left of the chat: the open document or table, so that "this document" means it.
+
+    The app sends only a reference. The title and size come from the library, and nothing if it is not there.
+    """
+    if not isinstance(screen, dict):
+        return ""
+    if found := toolbox.assets.resolve(screen.get("document"), "unstructured"):
+        asset, version = found
+        pages = f", {version['pages']} pages" if version.get("pages") else ""
+        return (
+            f"On screen now, the user is reading the document {json.dumps(version_title(asset, version), ensure_ascii=False)} "
+            f"(document_id {reference(asset, version)}{pages}). \"This document\", \"the current document\" or "
+            "\"it\" without another name mean this one: read it with read_document."
+        )
+    if found := toolbox.assets.resolve(screen.get("table")):
+        asset, version = found
+        return (
+            f"On screen now, the user sees the table {json.dumps(asset['title'], ensure_ascii=False)} "
+            f"(asset_id {reference(asset, version)}, {version['rows']:,} rows). \"This table\" or \"it\" without "
+            "another name mean this one: read it with query_tables."
+        )
+    return ""
 
 
 class ModelError(AppError):
@@ -97,6 +127,11 @@ class Server:
     key: str | None = None
     key_variable: str | None = None
     detected: bool = False
+    # Models that can see images, as models.yaml says: all models of the server (True), or these.
+    vision: bool | tuple[str, ...] = False
+
+    def sees_images(self, model: str) -> bool:
+        return self.vision is True or (isinstance(self.vision, tuple) and model in self.vision)
 
     @property
     def key_label(self) -> str:
@@ -127,7 +162,7 @@ def models_file() -> Path:
 def parse_server(entry: Any, where: str) -> Server:
     if not isinstance(entry, dict):
         raise ModelError(f"{where} needs a name and a URL.")
-    unknown = [str(key) for key in entry if key not in FIELDS]
+    unknown = [str(key) for key in entry if key not in FIELDS + FILE_FIELDS]
     if unknown:
         raise ModelError(f"{where} has an unknown setting: {', '.join(unknown)}.")
     for field in FIELDS:
@@ -151,7 +186,17 @@ def parse_server(entry: Any, where: str) -> Server:
     if key and not (key.isascii() and key.isprintable()):
         raise ModelError(f"{where} has an API key with unsupported characters.")
     model = entry.get("model")
-    return Server(name, url, model.strip() if model else None, key, variable[1] if variable else None)
+    return Server(name, url, model.strip() if model else None, key, variable[1] if variable else None,
+                  vision=parse_vision(entry.get("vision", False), where))
+
+
+def parse_vision(value: Any, where: str) -> bool | tuple[str, ...]:
+    """vision: true for every model of the server, or a list of the models that can see images."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, list) and value and all(isinstance(item, str) and item.strip() for item in value):
+        return tuple(item.strip() for item in value)
+    raise ModelError(f"{where} needs true, false or a list of model names for vision.")
 
 
 def read_document() -> tuple[str, dict[str, Any]]:
@@ -391,6 +436,8 @@ async def describe(
             known_abilities[server.url, model] = known
         # Without information, assume that the model can chat and offer the common levels.
         about = known or {"chat": True, "modes": [], "thinking": {"options": list(COMMON_LEVELS), "default": None}}
+        if server.sees_images(model) and "vision" not in about["modes"]:
+            about = {**about, "modes": [*about["modes"], "vision"]}
         thinking = about["thinking"]
         models.append({
             "name": name, "id": model, "ready": ready and about["chat"], "chat": about["chat"],
@@ -626,6 +673,19 @@ def request_body(
     return body
 
 
+def without_images(body: dict[str, Any]) -> dict[str, Any]:
+    """The request for the session log: an image is only its size, as the document keeps the picture."""
+    def short(message: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(message.get("content"), list):
+            return message
+        return {**message, "content": [
+            {**part, "image_url": {"url": f"{part['image_url']['url'][:30]}… ({len(part['image_url']['url']):,} characters)"}}
+            if part.get("type") == "image_url" else part for part in message["content"]
+        ]}
+
+    return {**body, "messages": [short(message) for message in body["messages"]]}
+
+
 async def stream_turn(
     client: httpx.AsyncClient, server: Server, model: str, level: str | None,
     messages: list[dict[str, Any]], tools: list[dict[str, Any]], may_call: bool, turn: Turn, step: int,
@@ -636,7 +696,8 @@ async def stream_turn(
         body["tool_choice"] = "none"
     url = f"{server.url}/chat/completions"
     yield {"trace": trace_entry(
-        "model_request", step=step, model=model, url=url, thinkingLevel=level, messages=len(messages), body=body
+        "model_request", step=step, model=model, url=url, thinkingLevel=level, messages=len(messages),
+        body=without_images(body),
     )}
     started = monotonic()
     about: dict[str, Any] = {}
@@ -681,8 +742,14 @@ async def stream_turn(
     )}
 
 
-async def run_tool(toolbox: Toolbox, call: dict[str, Any], result: dict[str, str]) -> AsyncIterator[dict[str, Any]]:
-    """Runs one tool call, passes on its events while it runs, and stores the answer for the model."""
+async def run_tool(
+    toolbox: Toolbox, call: dict[str, Any], result: dict[str, str], images: list[dict[str, str]], sees_images: bool,
+) -> AsyncIterator[dict[str, Any]]:
+    """Runs one tool call, passes on its events while it runs, and stores the answer for the model.
+
+    An image that the tool gives, such as a picture of a document, goes to images for a model that can see images.
+    Other models get a note instead.
+    """
     identifier, function = call["id"], call["function"]
     events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
     title, details = toolbox.describe(function["name"], function["arguments"])
@@ -691,7 +758,7 @@ async def run_tool(toolbox: Toolbox, call: dict[str, Any], result: dict[str, str
         "arguments": function["arguments"],
     }}
 
-    async def work() -> tuple[str, str, bool]:
+    async def work() -> tuple[str, str, bool, str | None]:
         try:
             with listening(lambda entry: events.put_nowait({"trace": entry})):
                 return await toolbox.run(function["name"], function["arguments"], events.put_nowait)
@@ -702,11 +769,23 @@ async def run_tool(toolbox: Toolbox, call: dict[str, Any], result: dict[str, str
     try:
         while (event := await events.get()) is not None:
             yield event
-        content, summary, succeeded = await task
+        content, summary, succeeded, image = await task
     finally:
         task.cancel()
+    shown = False
+    if image:
+        answer = json.loads(content)
+        shown = sees_images
+        if sees_images:
+            answer["note"] = "The image follows in the next message."
+            images.append({"url": image, "label": details or summary})
+        else:
+            answer["note"] = "This model can't see images, so only the caption and the size are given."
+        content = json.dumps(answer, ensure_ascii=False)
     result.update(role="tool", tool_call_id=identifier, content=content)
-    yield {"tool_result": {"id": identifier, "summary": summary, "ok": succeeded, "content": content}}
+    # shown: the model got an image, which the chat shows too.
+    yield {"tool_result": {"id": identifier, "summary": summary, "ok": succeeded, "content": content,
+                           **({"shown": True} if shown else {})}}
 
 
 def find_model(name: str, toolbox: Toolbox) -> tuple[Server, str, str | None, list[dict[str, Any]], int]:
@@ -751,11 +830,12 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> Asy
 
 
 async def chat(
-    client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any
+    client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any, screen: Any = None
 ) -> AsyncIterator[dict[str, Any]]:
     """Yields events while the model thinks, writes and uses tools. Trace events are for the session log.
 
-    The last event has the new messages, which belong in the next request.
+    screen is the document or table that the user has open, such as {"document": "3f0c1a2b_v1"}. The last event has
+    the new messages, which belong in the next request.
     """
     global questions_asked
     conversation = check_messages(messages)
@@ -767,8 +847,16 @@ async def chat(
             {"role": message["role"], "content": message["content"]} for message in conversation
             if message["role"] != "tool" and (message["content"] or not message.get("tool_calls"))
         ]
-    history: list[dict[str, Any]] = [{"role": "system", "content": system_prompt()}, *conversation]
+    abilities = known_abilities.get((server.url, model))
+    sees_images = server.sees_images(model) or (bool(abilities) and "vision" in abilities["modes"])
+    # The messages with images, and the text that replaces each in the conversation that the app keeps.
+    shown: dict[int, str] = {}
+    note = screen_note(toolbox, screen)
+    prompt = f"{system_prompt()}\n{note}" if note else system_prompt()
+    history: list[dict[str, Any]] = [{"role": "system", "content": prompt}, *conversation]
     start = len(history)
+    if note:
+        yield {"trace": trace_entry("screen", note=note)}
 
     if runs_in_ollama(server, model) and not await is_loaded(client, server, model):
         yield {"status": f"Loading {name} into memory…"}
@@ -790,18 +878,32 @@ async def chat(
         history.append(turn.message)
         if not turn.calls:
             break
+        images: list[dict[str, str]] = []
         for call in turn.message["tool_calls"]:
             result: dict[str, str] = {}
-            async for event in run_tool(toolbox, call, result):
+            async for event in run_tool(toolbox, call, result, images, sees_images):
                 yield event
             history.append(result)
+        if images:
+            # Images can't be in a tool result, so they follow the results as one message. Only this answer
+            # sends them: the conversation that the app keeps has a line of text in their place.
+            message = {"role": "user", "content": [
+                part for image in images
+                for part in ({"type": "text", "text": f"The image of {image['label']}:"},
+                             {"type": "image_url", "image_url": {"url": image["url"]}})
+            ]}
+            history.append(message)
+            shown[id(message)] = "The app showed " + "; ".join(image["label"] for image in images) + \
+                ". Use the tool again to see it again."
 
     if not history[-1]["content"]:
         if len(history) == start + 1:
             raise ModelError("The model sent an empty reply.")
         history[-1]["content"] = "Done."
         yield {"text": "Done."}
-    yield {"messages": history[start:]}
+    yield {"messages": [
+        {"role": "user", "content": shown[id(message)]} if id(message) in shown else message for message in history[start:]
+    ]}
 
 
 async def json_lines(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:

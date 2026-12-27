@@ -13,13 +13,14 @@ All data of Earth Explorer is in one folder, the **data home**: `.local/` in the
     cache.sqlite            places that were looked up
   assets/<asset_id>/v<n>/   the files of each version of a table or document
   sessions/                 the session logs
-  staging/                  versions that are being written
+  staging/                  versions that are being written, and documents that are being converted
   trash/                    what you deleted, and what a crash left
   backups/                  the catalogue before each migration
+  thumbnails/               small pictures of first pages, made again when they are missing
   _legacy/<date>/           data from before 25 December 2026
 ```
 
-Only `src/backend/earth_explorer/paths.py` knows these folders.
+Only `src/backend/earth_explorer/paths.py` knows these folders. One thing is outside the data home: Docling's models for PDFs (`npm run setup -- --pdf`) are in `~/.cache/docling/models`, or in `$DOCLING_CACHE_DIR/models`, where Docling itself keeps them.
 
 ## Metadata and data
 
@@ -49,6 +50,8 @@ A new version is written so that a crash at any moment leaves either the old sta
 3. **Place.** The staging folder is renamed to `assets/<id>/v<n>`. A rename on the same disk is one step.
 4. **Publish.** In one transaction: the version becomes `live`, it becomes the current version of the asset, and the operation becomes `committed`.
 
+A document is converted **before** step 1, in its own folder `staging/convert_<id>`, without the lock of the store: a long conversion doesn't stop other saves. Then steps 1 to 4 move its files in and publish them. A conversion that fails moves its folder to `trash/<time>/failed_convert_<id>`.
+
 A move to or from the trash is a storage operation too: one rename, and one transaction after it.
 
 ### Recovery at start
@@ -64,7 +67,7 @@ Before it answers anything, the backend reads the storage operations that did no
 | a move | The target exists and the source not | Finishes it |
 | a move | Otherwise | Stops it: the rename did not happen |
 
-It reads no other folder: files in `assets/` that the catalogue doesn't know are left alone. If a placed folder is already there (a copy by hand), it goes to the trash first.
+Then a `staging/convert_<id>` folder of a conversion that a crash stopped goes to `trash/<time>/unfinished_convert_<id>`. It reads no other folder: files in `assets/` that the catalogue doesn't know are left alone. If a placed folder is already there (a copy by hand), it goes to the trash first.
 
 ## The trash
 

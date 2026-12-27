@@ -109,7 +109,18 @@ const { createServicePanel, createToolPanel } = (() => {
     if (service.key !== undefined) {
       card.append(drawKey(service, update));
     }
-    edit.hidden = Boolean(service.any_site);
+    // A Docling Serve that is not on this computer gets files only after you approve its address, once.
+    if (service.sent_to) {
+      const warning = create("p", "model-detail", `Files are sent to this server: ${service.sent_to}.`);
+      if (service.approve) {
+        const approve = create("button", "text-button", "Approve this server");
+        approve.type = "button";
+        approve.addEventListener("click", () => update("saveService", service.id, { approve: service.approve }));
+        warning.append(" ", approve);
+      }
+      card.append(warning);
+    }
+    edit.hidden = Boolean(service.any_site || service.in_app);
     actions.append(edit, createSwitch(`Use ${service.name}`, service.enabled, (enabled) =>
       update("saveService", service.id, { enabled })));
     return card;

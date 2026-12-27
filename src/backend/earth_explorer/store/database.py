@@ -21,6 +21,8 @@ from earth_explorer.settings import AppError
 MIGRATIONS = Path(__file__).with_name("migrations")
 MIGRATION_NAME = re.compile(r"(\d{4})_([a-z0-9_]+)\.sql")
 BUSY_MILLISECONDS = 5000
+# The first line of a migration that makes a table again, such as to change a CHECK.
+FOREIGN_KEYS_OFF = "-- foreign_keys: off\n"
 Result = TypeVar("Result")
 
 
@@ -93,16 +95,29 @@ class Catalogue:
         if pending and existed and applied:
             self.backup()
         for number, name, sql, checksum in pending:
+            # A migration that makes a table again turns foreign keys off, as SQLite asks; this can't change inside
+            # a transaction. All foreign keys are then checked before the commit.
+            rebuilds = sql.startswith(FOREIGN_KEYS_OFF)
             try:
+                if rebuilds:
+                    db.execute("PRAGMA foreign_keys = OFF")
                 # executescript runs the statements as they are, so the transaction is part of the script.
                 db.executescript(
                     f"BEGIN IMMEDIATE;\n{sql}\n"
-                    f"INSERT INTO schema_migrations VALUES ({number}, '{name}', '{checksum}', '{now()}');\nCOMMIT;"
+                    f"INSERT INTO schema_migrations VALUES ({number}, '{name}', '{checksum}', '{now()}');"
                 )
+                broken = db.execute("PRAGMA foreign_key_check").fetchall()
+                if broken:
+                    raise sqlite3.IntegrityError(
+                        f"{len(broken)} rows refer to rows that are not there, such as in {broken[0][0]}.")
+                db.execute("COMMIT")
             except sqlite3.Error as error:
                 if db.in_transaction:
                     db.execute("ROLLBACK")
                 raise AppError(f"Migration {number:04d}_{name}.sql failed: {error}") from error
+            finally:
+                if rebuilds:
+                    db.execute("PRAGMA foreign_keys = ON")
 
     def backup(self) -> Path:
         """A copy of the whole catalogue, before its tables change."""

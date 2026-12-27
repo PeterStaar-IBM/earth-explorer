@@ -47,8 +47,9 @@ test("the desktop backend becomes ready and handles geocoding", { timeout: 30_00
   const home = path.join(assets, "home");
   process.env.EARTH_EXPLORER_HOME = home;
   const backend = startBackend(path.resolve(__dirname, "..", ".."));
-  t.after(() => {
+  t.after(async () => {
     backend.stop();
+    await backend.closed;
     providers.closeAllConnections();
     providers.close();
     rmSync(assets, { recursive: true });

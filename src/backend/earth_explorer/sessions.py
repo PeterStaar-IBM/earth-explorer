@@ -34,6 +34,8 @@ SESSION_KEY = ("created", "file")
 SESSION_FILE = re.compile(r"[\w-]+\.jsonl", re.ASCII)
 DATA_FILE = re.compile(r"\d+\.json\.gz", re.ASCII)
 GO_COMMAND = re.compile(r"/go\s", re.IGNORECASE)
+# A command that only opens a view, such as /library or /jobs list: it doesn't name the session.
+VIEW_COMMAND = re.compile(r"/\w+(?:\s+(?:list|jobs))?", re.IGNORECASE)
 ACTIONS = {"created", "updated", "reused", "used", "shown", "attached", "detached"}
 # Sessions from before sessions had an id get one from their file name.
 FILE_ID = "file:"
@@ -79,6 +81,12 @@ def summary(title: str | None) -> str | None:
     return f"{text[:MAX_SUMMARY_LENGTH - 1]}…" if len(text) > MAX_SUMMARY_LENGTH else text or None
 
 
+def short_paths(text: str) -> str:
+    """~ for the home folder, as the app shows paths."""
+    home = str(Path.home())
+    return text.replace(f"{home}/", "~/") if home != "/" else text
+
+
 def apply_entry(state: dict[str, Any], entry: dict[str, Any], seq: int, events: list[tuple[Any, ...]]) -> None:
     """What one entry changes in the index of its session."""
     time = entry.get("time") if parse_time(entry.get("time")) else None
@@ -93,10 +101,12 @@ def apply_entry(state: dict[str, Any], entry: dict[str, Any], seq: int, events: 
         elif GO_COMMAND.match(text):
             if source in (None, "commands"):
                 state["title"], state["title_source"] = text, "go"
-        elif source in (None, "commands"):
+        elif source in (None, "commands") and not VIEW_COMMAND.fullmatch(text):
+            text = short_paths(text)
             state["title"] = f"{state['title']}, {text}" if state["title"] else text
             state["title_source"] = "commands"
-        state["title"] = state["title"][:MAX_TITLE_LENGTH]
+        if state["title"]:
+            state["title"] = state["title"][:MAX_TITLE_LENGTH]
     elif kind == "finished" and isinstance(entry.get("model"), str):
         state["model"] = entry["model"]
     elif kind == "asset" and isinstance(entry.get("id"), str) and type(entry.get("version")) is int:

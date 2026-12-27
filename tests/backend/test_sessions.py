@@ -104,8 +104,9 @@ class SessionTest(unittest.TestCase):
             self.store.append("new", "gone.jsonl", entry("user", text="hi"))
 
     def test_the_index_has_the_summary_and_the_assets(self):
+        # A command that only opens a view doesn't name the session.
         file = self.store.append(ID, None, entry("user", text="/model"))
-        self.assertEqual(self.listed()[0]["summary"], "/model")
+        self.assertIsNone(self.listed()[0]["summary"])
         self.store.append(ID, None, entry("user", text="/go   Rome"))
         self.assertEqual(self.listed()[0]["summary"], "/go Rome")
         self.store.append(ID, None, entry("user", text="show me\nParis"))
@@ -127,6 +128,32 @@ class SessionTest(unittest.TestCase):
             events = db.execute("SELECT seq, action FROM session_asset_events ORDER BY seq").fetchall()
         self.assertEqual(tuple(row), ("Test", 9, (self.directory / file).stat().st_size))
         self.assertEqual([tuple(event) for event in events], [(5, "created"), (6, "shown"), (7, "updated")])
+
+    def test_commands_that_only_open_a_view_are_not_in_the_summary(self):
+        self.store.append(ID, None, entry("user", text="/library"))
+        self.store.append(ID, None, entry("user", text=f"/library add {Path.home()}/papers/1996 --only pdf"))
+        self.store.append(ID, None, entry("user", text="/library jobs"))
+        self.store.append(ID, None, entry("user", text="/JOBS list"))
+        self.store.append(ID, None, entry("user", text="/jobs show 3"))
+        self.assertEqual(self.listed()[0]["summary"], "/library add ~/papers/1996 --only pdf, /jobs show 3")
+
+    def test_the_index_is_made_again_with_the_new_summaries(self):
+        """Migration 0009 empties the index; the next start reads the logs again."""
+        self.store.append(ID, None, entry("user", text="/library"))
+        self.store.append(ID, None, entry("user", text="/library add /data/1996"))
+        self.store.append(ID, None, entry("asset", action="created", id="a1", version=1))
+        migration = Path(__file__).parents[2] / "src/backend/earth_explorer/store/migrations/0009_session_titles.sql"
+        statements = [line for line in migration.read_text().splitlines() if line.startswith("DELETE")]
+
+        def empty(db):
+            for statement in statements:
+                db.execute(statement)
+
+        self.catalogue.write(empty)
+        self.assertEqual(self.listed(), [])
+        self.reopen()
+        [session] = self.listed()
+        self.assertEqual((session["summary"], session["assets"]), ("/library add /data/1996", {"a1": [1]}))
 
     def test_a_long_summary_is_cut(self):
         self.store.append(ID, None, entry("user", text="a" * 300))

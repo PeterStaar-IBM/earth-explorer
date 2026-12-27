@@ -93,3 +93,101 @@ test("help lists the commands with their subcommands, or one group", () => {
   assert.match(helpText("nope"), /^Unknown command \/nope\. Type \/help to see the commands\.$/);
   assert.deepEqual(parseInput("/help sessions"), { name: "help", argument: "sessions" });
 });
+
+test("/jobs and /library have subcommands", () => {
+  for (const input of ["/jobs", "/job", "/jobs list"]) {
+    assert.deepEqual(parseInput(input), { name: "jobs", subcommand: "list", argument: "" });
+  }
+  for (const action of ["show", "start", "cancel", "stop", "resume", "retry"]) {
+    assert.deepEqual(parseInput(`/jobs ${action} 12`), { name: "jobs", subcommand: action, argument: "12" });
+    assert.match(parseInput(`/jobs ${action}`).error, new RegExp(`^Usage: /jobs ${action} <number>$`));
+  }
+  assert.deepEqual(parseInput("/jobs show #7"), { name: "jobs", subcommand: "show", argument: "#7" });
+  for (const input of ["/library", "/documents", "/library list"]) {
+    assert.deepEqual(parseInput(input), { name: "library", subcommand: "list", argument: "" });
+  }
+  assert.deepEqual(parseInput("/library jobs"), { name: "library", subcommand: "jobs", argument: "" });
+  assert.deepEqual(suggestCommands("/library j").map(({ text }) => text), ["/library jobs"]);
+  assert.deepEqual(suggestCommands("/jobs s").map(({ text }) => text), ["/jobs show ", "/jobs start ", "/jobs stop "]);
+});
+
+
+test("/library add takes quoted paths and options", () => {
+  const { libraryRequest, splitWords } = require("../../src/frontend/renderer/commands.js");
+  assert.deepEqual(parseInput('/library add ~/a "b c"'), { name: "library", subcommand: "add", argument: '~/a "b c"' });
+  assert.match(parseInput("/library add").error, /^Usage: \/library add <files, folders or addresses>/);
+  assert.deepEqual(splitWords(`~/a "Field reports/2019 survey.docx" 'x y'z`), ["~/a", "Field reports/2019 survey.docx", "x yz"]);
+  assert.throws(() => splitWords('"open'), /A quote " is not closed/);
+  assert.deepEqual(
+    libraryRequest('~/a "b c" --only pdf,docx --skip=.md --skip image --flat --via app --again --dry-run --collection "T B"'),
+    { sources: ["~/a", "b c"], only: ["pdf", "docx"], skip: [".md", "image"], flat: true, via: "app", again: true, dry_run: true, collection: "T B" },
+  );
+  assert.deepEqual(libraryRequest("~/a -- --odd-name.md"), { sources: ["~/a", "--odd-name.md"] });
+  assert.throws(() => libraryRequest("~/a --fast"), /Unknown option --fast/);
+  assert.throws(() => libraryRequest("~/a --only"), /--only needs a value/);
+  assert.throws(() => libraryRequest("--flat"), /Give a file or folder/);
+});
+
+test("/collections has subcommands, and takes a quoted name first", () => {
+  const { collectionRequest } = require("../../src/frontend/renderer/commands.js");
+  const { collectionLine, topicList } = require("../../src/frontend/renderer/panels/collection-panel.js");
+  for (const input of ["/collections", "/collection", "/collections list"]) {
+    assert.deepEqual(parseInput(input), { name: "collections", subcommand: "list", argument: "" });
+  }
+  assert.deepEqual(parseInput("/collections list basins"), { name: "collections", subcommand: "list", argument: "basins" });
+  assert.match(parseInput("/collections add").error, /^Usage: \/collections add <name> <ids>$/);
+  assert.deepEqual(suggestCommands("/collections d").map(({ text }) => text), ["/collections describe ", "/collections delete "]);
+  assert.deepEqual(collectionRequest("new", "Tarim Basin"), { name: "Tarim Basin", words: [] });
+  assert.deepEqual(collectionRequest("add", '"Tarim Basin" 08ea0d35 3f0c1a2b_v2'), { name: "Tarim Basin", words: ["08ea0d35", "3f0c1a2b_v2"] });
+  assert.deepEqual(collectionRequest("rename", "Tarim 'Tarim Basin'"), { name: "Tarim", words: ["Tarim Basin"] });
+  assert.deepEqual(collectionRequest("describe", '"Tarim Basin" Papers on the basin. --topics basins,Xinjiang'),
+    { name: "Tarim Basin", description: "Papers on the basin.", topics: ["basins", "Xinjiang"] });
+  assert.deepEqual(collectionRequest("describe", "Tarim --topics="), { name: "Tarim", description: null, topics: [] });
+  assert.deepEqual(collectionRequest("describe", "Tarim Surveys. --topics surveys, Tarim Basin"),
+    { name: "Tarim", description: "Surveys.", topics: ["surveys", "Tarim Basin"] });
+  assert.throws(() => collectionRequest("add", "Tarim"), /Usage: \/collections add "Tarim Basin" <ids>/);
+  assert.throws(() => collectionRequest("describe", "Tarim"), /Usage: /);
+  assert.throws(() => collectionRequest("describe", "Tarim text --topics"), /--topics needs topics/);
+  assert.equal(collectionLine({ documents: 3, tables: 1, in_trash: 1 }), "3 documents · 1 table · 1 in the trash");
+  assert.deepEqual(topicList(" basins, ,Xinjiang "), ["basins", "Xinjiang"]);
+});
+
+test("/library delete and /library reconvert take ids, --version and --via", () => {
+  const { documentRequest } = require("../../src/frontend/renderer/commands.js");
+  assert.deepEqual(parseInput("/library delete 08ea0d35"), { name: "library", subcommand: "delete", argument: "08ea0d35" });
+  assert.match(parseInput("/library reconvert").error, /^Usage: \/library reconvert <ids>/);
+  assert.deepEqual(documentRequest("08ea0d35 3f0c1a2b_v2 --version 2"), { ids: ["08ea0d35", "3f0c1a2b_v2"], version: 2 });
+  assert.deepEqual(documentRequest("08ea0d35 --via=app", true), { ids: ["08ea0d35"], via: "app" });
+  assert.throws(() => documentRequest("08ea0d35 --via app"), /Unknown option --via/);
+  assert.throws(() => documentRequest("08ea0d35 --via cloud", true), /--via is app or service/);
+  assert.throws(() => documentRequest("08ea0d35 --version two"), /--version needs the number/);
+  assert.throws(() => documentRequest("--version 2"), /Give the id of a document/);
+});
+
+test("the chat shows a command that only opens a view as one quiet line, and other commands with short paths", () => {
+  const { openedView, shortCommand, shortPath } = require("../../src/frontend/renderer/commands.js");
+  assert.equal(openedView("/library"), "Library");
+  assert.equal(openedView("  /docs  "), "Library");
+  assert.equal(openedView("/library jobs"), "Jobs");
+  assert.equal(openedView("/collections"), "Collections");
+  for (const text of ["/library add ~/x", "/collections Tarim", "/jobs show 3", "/go Paris", "Paris", "/nothing", "/model"]) {
+    assert.equal(openedView(text), null, text);
+  }
+  const home = "/Users/ann";
+  assert.equal(shortCommand("/library add /Users/ann/data/curated/GeoArabia/1996/Vol_1 --only pdf", home),
+    "/library add ~/…/GeoArabia/1996/Vol_1 --only pdf");
+  assert.equal(shortCommand('/library add "/Users/ann/a b/c/d/e/f g" /tmp/x https://x.org/a/b/c/d/e', home),
+    '/library add "~/…/d/e/f g" /tmp/x https://x.org/a/b/c/d/e');
+  // Another user's folder is not the home folder, and a short path stays whole.
+  assert.equal(shortPath("/Users/anna/papers", home), "/Users/anna/papers");
+  assert.equal(shortPath("/Users/ann/papers/1996", home), "~/papers/1996");
+  assert.equal(shortPath("/Users/ann/papers/1996", ""), "/Users/ann/papers/1996");
+});
+
+test("a dropped path goes in quotes when it has a space, so that /library add reads it as one", () => {
+  const { quotePath, libraryRequest } = require("../../src/frontend/renderer/commands.js");
+  const paths = ["/data/1996", "/data/Geo96 Abstracts.pdf", `/data/it's here`, `/data/"quoted" name`];
+  assert.deepEqual(paths.map(quotePath),
+    ["/data/1996", '"/data/Geo96 Abstracts.pdf"', `"/data/it's here"`, `'/data/"quoted" name'`]);
+  assert.deepEqual(libraryRequest(paths.map(quotePath).join(" ")).sources, paths);
+});
