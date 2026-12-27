@@ -91,6 +91,11 @@ body {
   background: var(--accent);
 }
 
+.card-list[hidden],
+.row-details[hidden] {
+  display: none;
+}
+
 .model-list,
 .card-list {
   display: grid;
@@ -317,75 +322,53 @@ body {
   text-decoration: underline;
 }
 
-.models {
-  display: grid;
-  gap: 0.3rem;
-  margin: 0.3rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.model-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.2rem 0.75rem;
-  border-radius: 8px;
-  padding-right: 0.6rem;
-}
-
-.model-row:hover {
-  background: #0f2342;
-}
-
+/* Models, Services and Tools as rows of the Library. A model in use is marked; a heading for each server. */
 .model-row.active {
-  background: #19446f;
+  background: rgba(79, 195, 255, 0.1);
 }
 
-.page .model-choice,
-.page .model-choice:not(:disabled):hover {
-  flex: 1 1 260px;
+.document-thumb.model-number {
+  font-size: 0.8rem;
+}
+
+.document-thumb.model-number.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.document-thumb.job-mark.off {
+  font-size: 0.6rem;
+}
+
+.row-section + .row-section {
+  margin-top: 1.4rem;
+}
+
+.row-group {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.4rem;
+  margin-bottom: 0.3rem;
+}
+
+.row-group-title {
   display: flex;
-  gap: 0.75rem;
-  background: none;
-  color: var(--text);
-  text-align: left;
+  align-items: baseline;
+  gap: 0.8rem;
 }
 
-.page .model-choice:disabled {
-  opacity: 0.55;
-  cursor: default;
+.row-group-title h3 {
+  margin: 0;
+  font-size: 1rem;
 }
 
-.model-number {
-  min-width: 1.5rem;
-  color: var(--muted);
-  text-align: right;
+.row-group-title .server-actions {
+  margin-left: auto;
 }
 
-.model-name {
-  flex: 1;
+.row-group p {
+  margin: 0.2rem 0 0;
+  font-size: 0.82rem;
   overflow-wrap: anywhere;
-}
-
-.model-use {
-  color: #8fe0b0;
-  white-space: nowrap;
-}
-
-.model-about {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.badge {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0.05rem 0.5rem;
-  color: var(--muted);
-  font-size: 0.76rem;
 }
 
 .thinking {

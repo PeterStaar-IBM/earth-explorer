@@ -126,7 +126,7 @@ const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labe
     if (onOpen) {
       row.classList.add("opens");
       row.addEventListener("click", (event) => {
-        if (!event.target.closest("button, a, input, .document-extra")) {
+        if (!event.target.closest("button, a, input, select, label, .document-extra")) {
           titleNode.click();
         }
       });
@@ -134,9 +134,10 @@ const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labe
     return row;
   }
 
-  // The ID of a row, in its line: the first 8 characters, which every command takes, with the whole ID to point at.
+  // The ID of a row, in its line: of a UUID the first 8 characters, which every command takes, with the whole ID to
+  // point at. Another ID, such as a tool's name, as it is.
   function rowId(id) {
-    const node = create("code", "row-id", String(id).length > 12 ? String(id).slice(0, 8) : String(id));
+    const node = create("code", "row-id", /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(String(id)) ? String(id).slice(0, 8) : String(id));
     node.title = String(id);
     return node;
   }

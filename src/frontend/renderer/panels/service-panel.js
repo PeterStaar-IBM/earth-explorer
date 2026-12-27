@@ -19,21 +19,75 @@ const { createServicePanel, createToolPanel } = (() => {
     return node;
   }
 
-  // Loads a list, draws it, and saves changes. The calls return the whole list.
-  function createPanel({ element, call, method, waiting, key, draw }) {
+  // Loads a list, draws it as rows of the Library, and saves changes. The calls return the whole list. A row opens
+  // a page of its own (detail-view.js): its bar with the switch, then what draw shows of it.
+  function createPanel({ element, call, method, waiting, key, idOf, row, draw, title, label }) {
     const list = element.querySelector(".card-list");
+    list.classList.add("document-rows");
     const message = element.querySelector(".page-message");
     const file = element.querySelector(".page-file");
+    const details = document.createElement("div");
+    details.className = "row-details";
+    details.hidden = true;
+    list.after(details);
     let latest = 0;
+    let items = [];
+    // The id of the open item, if one is open.
+    let opened = null;
+
+    function close() {
+      opened = null;
+      details.hidden = true;
+      details.replaceChildren();
+      list.hidden = false;
+      file.hidden = false;
+      closeDetail(element);
+    }
+
+    function open(id) {
+      const item = items.find((each) => idOf(each) === id);
+      if (!item) {
+        close();
+        return;
+      }
+      const first = opened !== id;
+      opened = id;
+      const shown = row(item, update);
+      const bar = detailBar({ title: title(item), origin: shown.line, label, back: () => {
+        close();
+        list.querySelector(".document-title")?.focus();
+      }, tools: shown.tools });
+      details.replaceChildren(bar, ...draw(item, update));
+      list.hidden = true;
+      file.hidden = true;
+      details.hidden = false;
+      openDetail(element, () => bar.back.click());
+      if (first) {
+        bar.back.focus();
+      }
+    }
+
+    function drawRow(item) {
+      const shown = row(item, update);
+      return listRow({
+        picture: shown.picture, title: title(item), line: [rowId(idOf(item)), " · ", shown.line],
+        chips: shown.tools, onOpen: () => open(idOf(item)), note: shown.note,
+      });
+    }
 
     async function update(name, ...args) {
       const current = ++latest;
       list.inert = true;
+      details.inert = true;
       message.textContent = waiting;
       try {
         const data = await call(name, ...args);
         if (current === latest) {
-          list.replaceChildren(...data[key].map((item) => draw(item, update)));
+          items = data[key];
+          list.replaceChildren(...items.map(drawRow));
+          if (opened) {
+            open(opened);
+          }
           message.textContent = "";
           file.textContent = `Changes are saved in ${data.file}`;
         }
@@ -48,11 +102,15 @@ const { createServicePanel, createToolPanel } = (() => {
       } finally {
         if (current === latest || name !== method) {
           list.inert = false;
+          details.inert = false;
         }
       }
     }
 
-    return { load: () => update(method) };
+    return { load: () => {
+      close();
+      return update(method);
+    } };
   }
 
   // The presets of /library add --model that can run on this computer, with their engine.
@@ -65,29 +123,23 @@ const { createServicePanel, createToolPanel } = (() => {
     return `Models for --model: ${named.join(", ")}`;
   }
 
-  function drawService(service, update) {
-    const card = create("section", "server");
-    const header = create("header", "server-title");
-    header.append(
-      create("h3", "", service.name),
-      create("span", `model-status${service.ready ? " ready" : ""}${service.enabled ? "" : " off"}`, service.status)
-    );
-    const actions = create("span", "server-actions");
-    header.append(actions);
-    const address = create("p", "model-detail", service.url);
-    card.append(header, create("p", "", service.purpose), address);
-    // Docling in the app: the vision-language models that --model can use here, and MLX.
-    if (service.presets) {
-      card.append(create("p", "model-detail", modelsLine(service.presets)));
-    }
-    if (service.mlx) {
-      card.append(create("p", "model-detail", service.mlx));
-    }
-    if (service.fixed) {
-      actions.append(create("span", "model-detail", "Always on"));
-      return card;
-    }
+  // A row of a service: on, off or always on as its picture, what it is for and its state, and its switch.
+  function serviceRow(service, update) {
+    const tools = service.fixed ? [create("span", "model-detail", "Always on")]
+      : [createSwitch(`Use ${service.name}`, service.enabled, (enabled) => update("saveService", service.id, { enabled }))];
+    return {
+      picture: labelPicture(service.fixed || service.enabled ? (service.ready ? "✓" : "!") : "OFF",
+        `job-mark ${!service.fixed && !service.enabled ? "off" : service.ready ? "done" : "failed"}`),
+      line: [service.status, service.purpose].filter(Boolean).join(" · "),
+      tools,
+    };
+  }
 
+  // The page of a service: what it is for, its address with Change URL, its key, where files go, and Docling's models.
+  function drawService(service, update) {
+    // What it is for is in the bar, below its name.
+    const parts = [];
+    const address = create("p", "model-detail", service.url);
     const edit = create("button", "text-button", "Change URL");
     edit.type = "button";
     edit.setAttribute("aria-label", `Change the URL of ${service.name}`);
@@ -104,7 +156,6 @@ const { createServicePanel, createToolPanel } = (() => {
       cancel.type = "button";
       const close = () => {
         form.replaceWith(address);
-        edit.hidden = false;
         edit.focus();
       };
       cancel.addEventListener("click", close);
@@ -120,11 +171,17 @@ const { createServicePanel, createToolPanel } = (() => {
         update("saveService", service.id, { url: input.value });
       });
       address.replaceWith(form);
-      edit.hidden = true;
       input.focus();
     });
+    if (!service.fixed && !service.any_site && !service.in_app) {
+      address.append(" ", edit);
+    }
+    // Docling in the app has no address.
+    if (!service.in_app) {
+      parts.push(address);
+    }
     if (service.key !== undefined) {
-      card.append(drawKey(service, update));
+      parts.push(drawKey(service, update));
     }
     // A Docling Serve that is not on this computer gets files only after you approve its address, once.
     if (service.sent_to) {
@@ -135,12 +192,16 @@ const { createServicePanel, createToolPanel } = (() => {
         approve.addEventListener("click", () => update("saveService", service.id, { approve: service.approve }));
         warning.append(" ", approve);
       }
-      card.append(warning);
+      parts.push(warning);
     }
-    edit.hidden = Boolean(service.any_site || service.in_app);
-    actions.append(edit, createSwitch(`Use ${service.name}`, service.enabled, (enabled) =>
-      update("saveService", service.id, { enabled })));
-    return card;
+    // Docling in the app: the vision-language models that --model can use here, and MLX.
+    if (service.presets) {
+      parts.push(create("p", "model-detail", modelsLine(service.presets)));
+    }
+    if (service.mlx) {
+      parts.push(create("p", "model-detail", service.mlx));
+    }
+    return [...parts, detailsBox({ id: service.id })];
   }
 
   // An API key, such as for Brave Search. It is never shown: only where it comes from.
@@ -178,37 +239,40 @@ const { createServicePanel, createToolPanel } = (() => {
     return line;
   }
 
-  function drawTool(tool, update) {
-    const card = create("section", "server");
-    const header = create("header", "server-title");
-    header.append(create("h3", "", tool.title), create("code", "model-detail", tool.name));
-    const actions = create("span", "server-actions");
-    actions.append(createSwitch(`Use ${tool.title}`, tool.enabled, (enabled) =>
-      update("saveTool", tool.name, enabled)));
-    header.append(actions);
-    const details = [];
-    if (tool.inputs.length) {
-      details.push(`Inputs: ${tool.inputs.join(", ")}`);
-    }
-    if (tool.services.length) {
-      details.push(`Uses: ${tool.services.join(", ")}`);
-    }
-    card.append(header, create("p", "", tool.summary));
-    if (details.length) {
-      card.append(create("p", "model-detail", details.join(" · ")));
-    }
+  // A row of a tool: on or off as its picture, what it does, and its switch. Below it, why it can't run.
+  function toolRow(tool, update) {
+    const missing = tool.enabled && tool.missing.length;
+    return {
+      picture: labelPicture(tool.enabled ? (missing ? "!" : "✓") : "OFF",
+        `job-mark ${tool.enabled ? (missing ? "failed" : "done") : "off"}`),
+      line: tool.summary,
+      tools: [createSwitch(`Use ${tool.title}`, tool.enabled, (enabled) => update("saveTool", tool.name, enabled))],
+      note: missing ? create("p", "form-error", `Not available: turn on ${tool.missing.join(" and ")} in /services.`) : null,
+    };
+  }
+
+  // The page of a tool: what it does (in its bar), why it can't run, and in Details its inputs and the services it uses.
+  function drawTool(tool) {
+    const parts = [];
     if (tool.enabled && tool.missing.length) {
-      card.append(create("p", "form-error", `Not available: turn on ${tool.missing.join(" and ")} in /services.`));
+      parts.push(create("p", "form-error", `Not available: turn on ${tool.missing.join(" and ")} in /services.`));
     }
-    return card;
+    return [...parts, detailsBox({ id: tool.name, idLabel: "Name", open: true, content: [
+      create("p", "model-detail", tool.inputs.length ? `Inputs: ${tool.inputs.join(", ")}` : "No inputs"),
+      create("p", "model-detail", tool.services.length ? `Uses: ${tool.services.join(", ")}` : "Uses no online service"),
+    ] })];
   }
 
   return {
     createServicePanel: ({ element, call }) => createPanel({
       element, call, method: "services", waiting: "Checking the services…", key: "services", draw: drawService,
+      idOf: (service) => service.id, title: (service) => service.name, label: "All services",
+      row: serviceRow,
     }),
     createToolPanel: ({ element, call }) => createPanel({
       element, call, method: "tools", waiting: "", key: "tools", draw: drawTool,
+      idOf: (tool) => tool.name, title: (tool) => tool.title, label: "All tools",
+      row: toolRow,
     }),
   };
 })();

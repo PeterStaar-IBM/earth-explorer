@@ -2,7 +2,7 @@
 
 Type a place name to fly there, or `/` for the [commands](commands.md). This page is about the rest: chat models, tables, documents and sessions.
 
-**Every view works the same way.** A list has one row for each thing: a picture, a title, one line, and a ⋯ menu. Click a row to open it. Each row shows its ID: the first 8 characters, which every command takes; point at it for the whole ID. What you open fills the view under one bar: ← with its title on the left, and what it can do on the right. Below the bar, **Details** folds out what the list doesn't show: the whole ID with **Copy**, where it came from, its versions, the sessions that use it and its collections. ←, Escape, ⌘[ (Alt+←) or the back button of a mouse goes back to the list.
+**Every view works the same way.** A list has one row for each thing: a picture, a title, one line, and a ⋯ menu. Click a row to open it. Each row shows its ID: of a UUID the first 8 characters, which every command takes; point at it for the whole ID. In Services and Tools, each row has its switch, and opens a page with its address, key and Details. What you open fills the view under one bar: ← with its title on the left, and what it can do on the right. Below the bar, **Details** folds out what the list doesn't show: the whole ID with **Copy**, where it came from, its versions, the sessions that use it and its collections. ←, Escape, ⌘[ (Alt+←) or the back button of a mouse goes back to the list.
 
 ## Chat models
 
@@ -10,7 +10,7 @@ Connect a model to ask questions such as *"What is the highest mountain in Switz
 
 Type `/model` to open the Models panel:
 
-- **Choose a model** by clicking it, or type `/model` with its number or part of its name. Ollama and LM Studio appear by themselves when they are running.
+- **Choose a model** by clicking its row, or type `/model` with its number (in its picture) or part of its name. Each server is a heading with its address, key, and Edit and Remove. Ollama and LM Studio appear by themselves when they are running.
 - **Add any other OpenAI-compatible API** with **Add server**. You can edit and remove servers there too.
 - **See what each model can do,** such as using tools or reading images, and **set how much it thinks**. Less thinking gives faster answers.
 

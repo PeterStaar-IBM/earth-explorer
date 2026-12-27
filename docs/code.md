@@ -104,8 +104,8 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/table-view.js` | Shows and edits the rows of a table |
 | `src/frontend/renderer/list-pager.js` | "Show more" below a list, and "New items · Refresh" when it changed |
 | `src/frontend/renderer/detail-view.js` | What the views share, as the Library first did it: the ID in a row, the folded Details of a detail, the bar of a detail with ←, rows with a picture, a title, one line and a ⋯ menu, the menu, the pictures of first pages, and the way back (← , Escape, ⌘[ or Alt+←, the back button of a mouse) |
-| `src/frontend/renderer/panels/model-panel.js` | The Models view |
-| `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views |
+| `src/frontend/renderer/panels/model-panel.js` | The Models view: a heading for each server, and one row for each model, as in the Library |
+| `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views: one row for each with its switch, as in the Library, and a page for each |
 | `src/frontend/renderer/panels/asset-panel.js` | The Assets view: one row for each table with a ⋯ menu, as in the Library, and the page of a table with its Details |
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
 | `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its progress in pages or files and its files as rows of the Library, and Start, Stop, Resume and Retry |
