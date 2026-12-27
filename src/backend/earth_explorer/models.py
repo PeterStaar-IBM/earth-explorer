@@ -22,7 +22,7 @@ import httpx
 from earth_explorer import paths
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
 from earth_explorer.assets import reference
-from earth_explorer.tools import Toolbox
+from earth_explorer.tools import Toolbox, version_title
 from earth_explorer.trace import listening, trace_entry
 
 LOCAL_SERVERS = (
@@ -97,7 +97,7 @@ def screen_note(toolbox: Toolbox, screen: Any) -> str:
         asset, version = found
         pages = f", {version['pages']} pages" if version.get("pages") else ""
         return (
-            f"On screen now, the user is reading the document {json.dumps(asset['title'], ensure_ascii=False)} "
+            f"On screen now, the user is reading the document {json.dumps(version_title(asset, version), ensure_ascii=False)} "
             f"(document_id {reference(asset, version)}{pages}). \"This document\", \"the current document\" or "
             "\"it\" without another name mean this one: read it with read_document."
         )

@@ -24,8 +24,8 @@ from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
 from earth_explorer.collection_store import checked_description, checked_topics
 from earth_explorer.documents import (
-    MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, PDF_TYPE, DocumentError, Library, convert_page, download_name, fetch_page,
-    passages,
+    MAX_PDF_BYTES, MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, PDF_TYPE, DocumentError, Library, convert_page, download_name,
+    fetch_page, passages,
 )
 from earth_explorer.editing import KINDS, checked_columns, checked_rows, edited
 from earth_explorer.geocoding import Geocoder, result_for
@@ -390,7 +390,7 @@ class Toolbox:
 
     def document_title(self, wanted: str) -> str:
         found = self.assets.resolve(wanted, "unstructured")
-        return found[0]["title"] if found else wanted
+        return version_title(*found) if found else wanted
 
     def dataset_title(self, wanted: str) -> str:
         found = self.assets.resolve(wanted)
@@ -1277,13 +1277,18 @@ async def search_web(box: Toolbox, arguments: dict[str, Any], notify: Notify) ->
     return content, f"{len(content['results'])} results from {name}"
 
 
+def version_title(asset: dict[str, Any], version: dict[str, Any]) -> str:
+    """The title of a document version: an older version can have another title than the document now (review L7)."""
+    return version.get("title") or asset["title"]
+
+
 def describe_document(box: Toolbox, asset: dict[str, Any], version: dict[str, Any], text_length: int) -> dict[str, Any]:
     """What the model gets to read of a document: the start, the outline and the tables."""
     path = box.assets.document_path(asset, version)
     text = box.library.text(path)
     tables = box.library.tables(path)
     return {
-        "document_id": reference(asset, version), "title": asset["title"], "url": asset["origin"].get("url"),
+        "document_id": reference(asset, version), "title": version_title(asset, version), "url": asset["origin"].get("url"),
         "characters": len(text), "parts": -(-len(text) // PART_CHARACTERS), "outline": box.library.outline(path),
         "tables": [{**table, "header": table["header"][:12]} for table in tables[:40]],
         "start": text[:text_length],
@@ -1304,6 +1309,13 @@ PDF_SECONDS = 600
 def too_many_pages(pages: int | None) -> str | None:
     if pages and pages > MAX_PDF_PAGES:
         return f"This PDF has {pages} pages, more than {MAX_PDF_PAGES}. Ask the user to add it with /library add."
+    return None
+
+
+def too_large(version: dict[str, Any]) -> str | None:
+    """The size limit of a download, also for a document that /library add saved from the address (review L8)."""
+    if (version.get("original_bytes") or 0) > MAX_PDF_BYTES:
+        return f"This is larger than {MAX_PDF_BYTES // 1_000_000} MB. Ask the user to add it with /library add."
     return None
 
 
@@ -1365,9 +1377,9 @@ async def read_webpage(box: Toolbox, arguments: dict[str, Any], notify: Notify) 
     url = web_address(arguments.get("url"))
     asset = await asyncio.to_thread(box.assets.find, f"web:{url}", "unstructured")
     saved = asset["versions"][-1] if asset else None
-    if saved and too_many_pages(saved.get("pages")):
-        # Also when /library add saved it: a model reads at most 100 pages.
-        raise ToolError(too_many_pages(saved["pages"]))
+    if saved and (too_many_pages(saved.get("pages")) or too_large(saved)):
+        # Also when /library add saved it: a model reads at most 100 pages and 50 MB.
+        raise ToolError(too_many_pages(saved.get("pages")) or too_large(saved))
     if saved and arguments.get("refresh") is not True and age_of(saved["created"]) < FRESH_FOR:
         report_dataset("reused", asset, saved)
         content = await asyncio.to_thread(describe_document, box, asset, saved, 3_000)

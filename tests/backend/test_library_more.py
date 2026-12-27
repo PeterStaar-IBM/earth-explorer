@@ -1,5 +1,6 @@
 """Addresses in /library add, /library delete and /library reconvert (library_add.py, assets.py)."""
 
+import asyncio
 import http.server
 import os
 import tempfile
@@ -10,6 +11,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import samples
+from earth_explorer import models, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
 from earth_explorer.editing import checked_columns
@@ -227,6 +229,28 @@ class LibraryMoreTest(unittest.TestCase):
         with mock.patch("earth_explorer.main.asset_page", return_value={"result": "page"}):
             self.assertEqual(delete_document(request, {"id": other["id"], "version": 1}), {"result": "page"})
         self.assertIsNone(self.assets.read(other["id"]))
+
+    def test_an_older_version_has_its_own_title(self):
+        # Review L7: the screen note and what the model reads name the version that is open, not the document now.
+        notes = self.library_file("md")
+        (self.papers / "notes.md").write_text("# Bravo\n\nOther text.\n")
+        self.run_job(self.add("~/papers/notes.md"))
+        old, new = self.assets.read(notes["id"])["versions"]
+        self.assertNotEqual(old["title"], new["title"])
+        box = tools.Toolbox(None, None, self.assets)
+        reference = tools.reference(notes, old)
+        self.assertIn(f"the document \"{old['title']}\" (document_id {reference}", models.screen_note(box, {"document": reference}))
+        self.assertEqual(tools.describe_document(box, *self.assets.resolve(reference, "unstructured"), 100)["title"], old["title"])
+        self.assertEqual(box.document_title(reference), old["title"])
+        self.assertEqual(box.document_title(tools.reference(notes, new)), "Bravo")
+
+    def test_a_large_original_is_not_read_again(self):
+        # Review L8: the 50 MB limit holds also when read_webpage finds the address in the library.
+        asset = {"id": "a" * 8, "title": "Report", "versions": [{"number": 1, "pages": 3, "original_bytes": 60_000_000,
+                                                                "created": "2099-01-01T00:00:00.000Z"}]}
+        box = SimpleNamespace(assets=SimpleNamespace(find=lambda *_: asset))
+        with self.assertRaisesRegex(tools.ToolError, "larger than 50 MB. Ask the user to add it with /library add"):
+            asyncio.run(tools.read_webpage(box, {"url": "https://example.org/report.pdf"}, lambda _: None))
 
     def test_reconvert(self):
         notes = self.library_file("md")

@@ -373,6 +373,8 @@ def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
         version["url"] = acquisition["final_url"] or acquisition["locator"]
     elif acquisition:
         version["path"] = acquisition["locator"]
+    if acquisition:
+        version["original_bytes"] = acquisition["bytes"]
     if document["pages"] is not None:
         version["pages"] = document["pages"]
     return version
