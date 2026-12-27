@@ -10,9 +10,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import shutil
+from types import SimpleNamespace
+
 import httpx
-from earth_explorer import models
+from earth_explorer import models, paths
+from earth_explorer.assets import AssetStore, reference
 from earth_explorer.documents import DocumentError, Library
+from earth_explorer.main import document_picture
+from earth_explorer.settings import AppError
 
 IMAGE = "data:image/png;base64,iVBORw0KGgo="
 
@@ -59,6 +65,32 @@ class PictureTest(unittest.TestCase):
         self.assertTrue(large["image"].startswith("data:image/jpeg;base64,"))
         with self.assertRaisesRegex(DocumentError, "There is no picture 4. This document has 3 pictures."):
             library.picture(path, 4)
+
+    def test_the_chat_reads_a_picture_from_the_library(self):
+        environment = mock.patch.dict(os.environ, {"EARTH_EXPLORER_HOME": str(self.root / "home")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        paths.prepare()
+        assets = AssetStore()
+        self.addCleanup(assets.close)
+        made = paper(self.root)
+
+        def convert(target):
+            shutil.copy(made, target)
+            return {"title": "Survey", "texts": 3, "tables": 0, "format": "pdf", "original_sha256": "ab" * 32,
+                    "original_bytes": 1}
+
+        origin = {"type": "web", "key": "web:https://example.org/survey", "url": "https://example.org/survey"}
+        asset, version = assets.add_document(origin, "", convert)
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(assets=assets, toolbox=SimpleNamespace(library=Library()))))
+        ask = lambda number: asyncio.run(document_picture(request, {"reference": reference(asset, version), "number": number}))
+        found = ask(1)["result"]
+        self.assertEqual((found["caption"], found["width"]), ("Figure 1: Location map of the survey.", 300))
+        self.assertTrue(found["image"].startswith("data:image/png;base64,"))
+        with self.assertRaisesRegex(AppError, "Give the number of a picture"):
+            ask("1")
+        with self.assertRaisesRegex(DocumentError, "There is no picture 9"):
+            ask(9)
 
 
 class FakeToolbox:
@@ -117,6 +149,7 @@ class ChatTest(unittest.TestCase):
 
         events = asyncio.run(run())
         traced = [event["trace"]["body"] for event in events if event.get("trace", {}).get("type") == "model_request"]
+        self.results = [event["tool_result"] for event in events if "tool_result" in event]
         return requests, events[-1]["messages"], traced
 
     def test_a_model_that_sees_images_gets_the_picture(self):
@@ -131,6 +164,8 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(kept[2], {"role": "user", "content": "The app showed picture 1 of Survey of the Tarim Basin. "
                                                               "Use the tool again to see it again."})
         self.assertTrue(all(isinstance(message["content"], str) for message in kept))
+        # The chat shows the picture that the model saw.
+        self.assertTrue(self.results[0]["shown"])
         self.assertEqual(traced[1]["messages"][-1]["content"][1]["image_url"]["url"],
                          f"{IMAGE[:30]}… ({len(IMAGE):,} characters)")
 
@@ -141,6 +176,7 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(json.loads(sent[-1]["content"])["note"],
                          "This model can't see images, so only the caption and the size are given.")
         self.assertNotIn(IMAGE, json.dumps(kept))
+        self.assertNotIn("shown", self.results[0])
 
     def test_vision_in_models_yaml_for_a_server_that_does_not_say(self):
         # An OpenAI-compatible server lists no modes: without the setting, no image is sent.

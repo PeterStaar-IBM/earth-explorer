@@ -155,10 +155,14 @@ function createConversation({
           onLarger: () => onTable(chart.asset, chart),
         });
       },
-      // The output of some tools is a table. A restored step shows a proposal without its buttons.
-      finish(text, ok, output, restored = false) {
+      // The output of some tools is a table. A restored step shows a proposal without its buttons. shown: the
+      // model saw a picture of a document, which the step shows too.
+      finish(text, ok, output, restored = false, shown = false) {
         outcome.textContent = text;
         step.classList.toggle("failed", !ok);
+        if (shown && typeof output?.document_id === "string" && Number.isInteger(output.picture)) {
+          step.append(drawPicture(output));
+        }
         if (typeof output?.asset_id === "string") {
           const open = document.createElement("button");
           open.type = "button";
@@ -177,6 +181,31 @@ function createConversation({
         }
       },
     };
+  }
+
+  // A picture of a document that the model looked at. The log keeps only its number, so it is read from the
+  // library, also in a restored session. Its size keeps its place in the chat while it loads.
+  function drawPicture({ document_id: reference, picture, page, caption, width, height }) {
+    const figure = document.createElement("figure");
+    figure.className = "tool-picture";
+    const image = document.createElement("img");
+    image.alt = caption || `Picture ${picture}`;
+    if (width && height) {
+      image.width = width;
+      image.height = height;
+    }
+    image.title = "Open the document";
+    image.addEventListener("click", () => onDocument?.(reference));
+    const text = document.createElement("figcaption");
+    text.textContent = `Picture ${picture}${page ? `, page ${page}` : ""}${caption ? `: ${caption}` : ""}`;
+    figure.append(image, text);
+    call("picture", reference, picture).then(({ image: data }) => {
+      image.src = data;
+    }).catch(() => {
+      image.remove();
+      text.textContent = `Picture ${picture} is no longer in the library.`;
+    });
+    return figure;
   }
 
   // A description of a collection that a model drafted: nothing is saved until Save is clicked.
@@ -268,10 +297,10 @@ function createConversation({
       thinking = null;
     }
 
-    function finishStep(stepId, summary, ok, output) {
+    function finishStep(stepId, summary, ok, output, shown = false) {
       const step = steps.get(stepId);
       steps.delete(stepId);
-      updateChat(() => step.finish(summary, ok, output));
+      updateChat(() => step.finish(summary, ok, output, false, shown));
     }
 
     function handle(event) {
@@ -307,8 +336,8 @@ function createConversation({
         const { name, waiting } = event.service;
         showWork(waiting ? `${work} · waiting for ${name}…` : `${work} · reading the response from ${name}…`);
       } else if (event.tool_result) {
-        const { id: stepId, summary, ok, content } = event.tool_result;
-        finishStep(stepId, summary, ok, JSON.parse(content));
+        const { id: stepId, summary, ok, content, shown } = event.tool_result;
+        finishStep(stepId, summary, ok, JSON.parse(content), shown);
         setStatus(`Waiting for ${model}…`);
       } else if (event.chart) {
         updateChat(() => [...steps.values()].at(-1)?.addChart(event.chart));
@@ -368,7 +397,7 @@ function createConversation({
       } else if (entry.type === "chart") {
         steps.get(entry.id)?.addChart(entry.chart);
       } else if (entry.type === "tool_result") {
-        steps.get(entry.id)?.finish(entry.summary, entry.ok, entry.output, true);
+        steps.get(entry.id)?.finish(entry.summary, entry.ok, entry.output, true, entry.shown);
       } else if (entry.type === "tool") {
         // This and "model" are from before every step was saved.
         addStep({ title: entry.title ?? entry.name, details: entry.details }).finish(entry.result, entry.ok);

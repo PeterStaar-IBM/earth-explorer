@@ -772,8 +772,10 @@ async def run_tool(
         content, summary, succeeded, image = await task
     finally:
         task.cancel()
+    shown = False
     if image:
         answer = json.loads(content)
+        shown = sees_images
         if sees_images:
             answer["note"] = "The image follows in the next message."
             images.append({"url": image, "label": details or summary})
@@ -781,7 +783,9 @@ async def run_tool(
             answer["note"] = "This model can't see images, so only the caption and the size are given."
         content = json.dumps(answer, ensure_ascii=False)
     result.update(role="tool", tool_call_id=identifier, content=content)
-    yield {"tool_result": {"id": identifier, "summary": summary, "ok": succeeded, "content": content}}
+    # shown: the model got an image, which the chat shows too.
+    yield {"tool_result": {"id": identifier, "summary": summary, "ok": succeeded, "content": content,
+                           **({"shown": True} if shown else {})}}
 
 
 def find_model(name: str, toolbox: Toolbox) -> tuple[Server, str, str | None, list[dict[str, Any]], int]:

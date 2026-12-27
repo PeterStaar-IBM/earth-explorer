@@ -326,6 +326,17 @@ async def document_thumbnail(request: Request, payload: dict[str, Any]) -> dict[
     return {"result": {"image": f"data:image/webp;base64,{base64.b64encode(data).decode()}" if data else None}}
 
 
+@app.post("/api/library/picture")
+async def document_picture(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """A picture of a document as read_document gives it to a model, for the chat to show what the model saw."""
+    asset, version = found_document(request, payload.get("reference"))
+    number = payload.get("number")
+    if type(number) is not int:
+        raise AppError("Give the number of a picture.")
+    path = request.app.state.assets.document_path(asset, version)
+    return {"result": await asyncio.to_thread(request.app.state.toolbox.library.picture, path, number)}
+
+
 @app.post("/api/library/table")
 async def document_table(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     asset, version = found_document(request, payload.get("reference"))

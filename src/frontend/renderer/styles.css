@@ -1183,6 +1183,32 @@ body {
   max-width: none;
 }
 
+/* A picture of a document that the model looked at. */
+.tool-picture {
+  margin: 0.5rem 0 0.2rem;
+}
+
+.tool-picture img {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 20rem;
+  border-radius: 4px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.tool-picture figcaption {
+  margin-top: 0.3rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 .chart-title {
   color: var(--text);
   font-weight: 600;

@@ -100,8 +100,9 @@ function createSessionRecorder(log) {
           tools.set(id, { name, started: Date.now() });
           write({ type: "tool_call", id, name, title, details, arguments: parsed(event.tool.arguments) });
         } else if (event.tool_result) {
-          const { id, ok, summary, content } = event.tool_result;
-          finishTool(id, { ok, summary, output: parsed(content) });
+          const { id, ok, summary, content, shown } = event.tool_result;
+          // shown: the model saw an image, such as a picture of a document. The log keeps only that it did.
+          finishTool(id, { ok, summary, output: parsed(content), ...(shown ? { shown } : {}) });
         } else if (event.place) {
           const { display_name: name, lat, lon } = event.place;
           write({ type: "place", name, lat: Number(lat), lon: Number(lon) }, event.place);

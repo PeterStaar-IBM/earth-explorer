@@ -61,6 +61,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/library/add` | `{"sources": [<path or address>, …], "only": [<format>, …], "skip": […], "flat": …, "via": …, "again": …, "collection": …, "dry_run": …, "session": …}` | Files and folders: makes a `library_add` job, which scans them and waits for Start. Answers with `{"job": <number>}`. The backend resolves each path itself: `~` and relative paths start in the home folder |
 | `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, and its tables |
 | `POST /api/library/thumbnail` | `{"reference": …}` | `{"image"}`: a WebP picture of the first page image, at most 96 × 128 pixels, as a `data:` address; `null` for a document without page images. It is kept in `thumbnails/<id>_v<n>.webp` (an empty file for none), as a version never changes |
+| `POST /api/library/picture` | `{"reference": …, "number": …}` | `{"page", "caption", "width", "height", "image"}`: a picture of the document as `read_document` gives it to a model, at most 1,600 pixels, as a `data:` address. The chat shows it when the model looked at it |
 | `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
 | `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page |
 | `POST /api/library/delete` | `{"ids": [<id>, …], "version": …, "check": …}` | `/library delete`: ids are full ids, their first 8 characters, or references. With `"check": true`, only `{"documents": [...]}`: each with its `title`, the `versions` that would move, `all`, `bytes`, `sessions`, `collections` and `busy` (a job that writes to it). Without, moves them and answers `{"moved": <versions>}`. Refused for tables, descriptions of collections, and while a job writes to a document |
@@ -124,6 +125,7 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `backend:copyAsset` | `copyAsset(asset)` | `POST /api/assets/copy` |
 | `backend:viewDocument` | `viewDocument(reference)` | `POST /api/library/view` |
 | `backend:thumbnail` | `thumbnail(reference)` | `POST /api/library/thumbnail` |
+| `backend:picture` | `picture(reference, number)` | `POST /api/library/picture` |
 | `backend:documentTable` | `documentTable(reference, table, title)` | `POST /api/library/table` |
 | `assets:list` | `assets(cursor, collection)` | `GET /api/assets`, with the sessions that use each table |
 | `assets:byReference` | `assetByReference(reference)` | `GET /api/assets/by-reference/{reference}` |

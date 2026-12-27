@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   viewDocument: (reference) => ipcRenderer.invoke("backend:viewDocument", reference),
   // A small picture of the first page: { image } as a data address, or null.
   thumbnail: (reference) => ipcRenderer.invoke("backend:thumbnail", reference),
+  picture: (reference, number) => ipcRenderer.invoke("backend:picture", reference, number),
   documentTable: (reference, table, title) => ipcRenderer.invoke("backend:documentTable", reference, table, title),
   deleteDocument: (id, version) => ipcRenderer.invoke("library:delete", id, version),
   // Background work: jobs of all kinds, each with an overview that waits for Start.
