@@ -445,6 +445,7 @@ async def describe(
             "name": name, "id": model, "ready": ready and about["chat"], "chat": about["chat"],
             "known": known is not None, "modes": [MODES[mode] for mode in about["modes"]],
             "thinking": {**thinking, "level": levels.get(name)} if thinking else None,
+            "facts": about.get("facts") or {},
         })
     return {
         "name": server.name, "url": server.url, "model": server.model, "key": server.key_label,
@@ -588,7 +589,12 @@ async def read_abilities(client: httpx.AsyncClient, server: Server, model_ids: l
             if isinstance(reasoning, dict):
                 modes.append("thinking")
                 thinking = thinking_options(reasoning.get("allowed_options"), reasoning.get("default"))
-            abilities[item["key"]] = {"chat": item.get("type") != "embedding", "modes": modes, "thinking": thinking}
+            quantization = item.get("quantization")
+            abilities[item["key"]] = {"chat": item.get("type") != "embedding", "modes": modes, "thinking": thinking,
+                                      "facts": model_facts(
+                                          item.get("params_string"),
+                                          quantization.get("name") if isinstance(quantization, dict) else None,
+                                          item.get("format"), item.get("max_context_length"), None)}
     elif isinstance(ollama, dict) and "version" in ollama:
         ollama_servers.add(server.url)
         details = await asyncio.gather(*(
@@ -603,8 +609,26 @@ async def read_abilities(client: httpx.AsyncClient, server: Server, model_ids: l
                 levels = item.get("thinking")
                 levels = levels if isinstance(levels, dict) else {}
                 thinking = thinking_options(levels.get("values"), levels.get("default", True))
-            abilities[model] = {"chat": "completion" in item["capabilities"], "modes": modes, "thinking": thinking}
+            about = item.get("details") if isinstance(item.get("details"), dict) else {}
+            info = item.get("model_info") if isinstance(item.get("model_info"), dict) else {}
+            context = next((value for key, value in info.items() if key.endswith(".context_length")), None)
+            temperature = re.search(r"^temperature\s+(\S+)", str(item.get("parameters") or ""), re.MULTILINE)
+            abilities[model] = {"chat": "completion" in item["capabilities"], "modes": modes, "thinking": thinking,
+                                "facts": model_facts(about.get("parameter_size"), about.get("quantization_level"),
+                                                     about.get("runner"), context,
+                                                     temperature[1] if temperature else None)}
     return abilities
+
+
+def model_facts(parameters: Any, quantization: Any, runner: Any, context: Any, temperature: Any) -> dict[str, Any]:
+    """What a server says about a model, for the user to see: its size, quantization, runner, longest context and
+    default temperature. Only what the server gave, and only short texts and numbers."""
+    facts = {
+        "parameters": parameters, "quantization": quantization, "runner": runner,
+        "context": context if type(context) is int and context > 0 else None, "temperature": temperature,
+    }
+    return {key: value if isinstance(value, int) else str(value)[:40]
+            for key, value in facts.items() if value not in (None, "")}
 
 
 # What the servers last said about their models, by (url, model).

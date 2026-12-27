@@ -4,7 +4,7 @@
 // A view shows a detail with openDetail: its header, intro and list make room (the class detailing), and its way back
 // is the same everywhere: ← in the bar, Escape, ⌘[ or Alt+←, and the back button of a mouse (app.js).
 const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labelPicture, createThumbnails, rowId,
-  detailsBox, idValue } = (() => {
+  detailsBox, idValue, modelFacts } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -163,6 +163,19 @@ const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labe
     return details;
   }
 
+  // What a server says about a model, as short parts: "56.8B nvfp4 (MLX)", "context 1M", "temperature 1".
+  function modelFacts({ parameters, quantization, runner, context, temperature } = {}) {
+    // 1048576 is 1M and 32768 is 32K, but 128000 is 128K: as the model's makers count.
+    const tokens = (count) => (count % (1024 * 1024) === 0 ? `${count / (1024 * 1024)}M`
+      : count % 1000 === 0 ? `${count / 1000}K` : count % 1024 === 0 ? `${count / 1024}K` : count.toLocaleString("en-US"));
+    const size = [parameters, quantization].filter(Boolean).join(" ");
+    return [
+      size && (runner ? `${size} (${runner.length <= 5 ? runner.toUpperCase() : runner})` : size),
+      Number.isInteger(context) && `context ${tokens(context)}`,
+      temperature !== undefined && temperature !== null && `temperature ${temperature}`,
+    ].filter(Boolean);
+  }
+
   // A UUID, whole, to read and select in Details.
   function idValue(id) {
     return create("code", "detail-id", String(id));
@@ -215,9 +228,9 @@ const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labe
   }
 
   return { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labelPicture, createThumbnails, rowId,
-    detailsBox, idValue };
+    detailsBox, idValue, modelFacts };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { detailBar, openDetail, closeDetail, goBack, detailsBox };
+  module.exports = { detailBar, openDetail, closeDetail, goBack, detailsBox, modelFacts };
 }

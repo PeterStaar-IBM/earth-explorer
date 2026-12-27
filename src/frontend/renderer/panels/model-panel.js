@@ -73,12 +73,12 @@ function createModelPanel({ element, call, onUse, onChange }) {
   }
 
   // One model, as a row of the Library: its number for /model <number> as its picture, its name, one line with
-  // what it can do, and its thinking level. A click uses it; one that is in use says so.
+  // what it can do and what the server says about it (size, context), and its thinking level. A click uses it; one that is in use says so.
   function row(number, item) {
     const active = item.name === data.active;
     const modes = item.modes.filter((mode) => mode !== "Thinking");
     const line = [active ? "In use" : null, !item.chat ? "Can't chat" : !item.known ? "Modes not reported by the server" : null,
-      ...modes, !item.ready ? "not ready" : null].filter(Boolean).join(" · ") || "Chat";
+      ...modes, ...modelFacts(item.facts), !item.ready ? "not ready" : null].filter(Boolean).join(" · ") || "Chat";
     const node = listRow({
       picture: labelPicture(String(number), `model-number${active ? " active" : ""}`),
       title: item.id,

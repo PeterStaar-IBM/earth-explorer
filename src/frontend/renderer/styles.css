@@ -687,6 +687,11 @@ body {
   font-size: 0.9rem;
 }
 
+.session-id code {
+  font-size: 0.85em;
+  user-select: all;
+}
+
 .session-bar {
   position: relative;
   display: flex;

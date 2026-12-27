@@ -137,11 +137,11 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 - While it runs, the view shows how many items are done and the time left. **Stop** stops it: what is done stays. After Stop, no file is sent to Docling Serve and nothing is added to the library. If a file is being sent or a version is being saved when you click Stop, Stop waits until that step ends. **Resume** runs the stopped items again, and **Retry the failed** the failed ones.
 - **A restart doesn't lose work.** A job that was running continues where it was, and an item that was saved is not saved again.
 - **Clear finished jobs** hides them from the view. The jobs stay in the catalogue.
-- A model can see the jobs and why items failed (`list_jobs`), but it can't start or stop them.
+- A model can see the jobs and why items failed (`list_jobs`). It can propose to start, stop or retry one (`propose_job_action`), but only your click on its button does it.
 
 ## Sessions
 
-Each session has its own chat, memory and map. The name above the chat is the first question. In the chat, a command that only opens a view, such as `/library`, is one grey line, and long paths are short (`~/…/GeoArabia/1996/Vol_1`): point at a command to see all of it.
+Each session has its own chat, memory and map. The name above the chat is the first question. Under it are the session's UUID, to give in the chat or to `/sessions`, and the model in use, with what its server says about it: its size and quantization, the runner, the longest context, its default temperature, and the thinking level. In the chat, a command that only opens a view, such as `/library`, is one grey line, and long paths are short (`~/…/GeoArabia/1996/Vol_1`): point at a command to see all of it.
 
 - **Start one** with **+**, `/sessions new` or ⌘N (Ctrl+N).
 - **Switch** by clicking the name, with `/sessions switch`, or with ⌘K (Ctrl+K). The map returns to where you left it. What you were typing stays too.

@@ -67,6 +67,7 @@ async function boot() {
   const suggestions = document.getElementById("suggestions");
   const modelsView = document.getElementById("models-view");
   const modelLabel = document.getElementById("active-model");
+  const sessionLabel = document.getElementById("session-id");
   const servicesView = document.getElementById("services-view");
   const toolsView = document.getElementById("tools-view");
   const sessionsView = document.getElementById("sessions-view");
@@ -407,6 +408,10 @@ async function boot() {
 
   function updateSession(session) {
     if (session === active) {
+      // The whole ID, to give in the chat or to /sessions; a log from before sessions had an ID has none.
+      const known = typeof session.id === "string" && !session.id.startsWith("file:");
+      sessionLabel.replaceChildren(...(known ? ["Session ", Object.assign(document.createElement("code"), { textContent: session.id })] : []));
+      sessionLabel.hidden = !known;
       status.textContent = session.status;
       drawActivity();
     }
@@ -536,8 +541,10 @@ async function boot() {
 
   function drawModelLabel() {
     const level = thinkingLevel(activeModel);
+    const facts = panel.choices().find((item) => item.name === activeModel)?.facts ?? {};
     modelLabel.textContent = activeModel
-      ? `Using ${activeModel}${level ? ` · thinking: ${level}` : ""}${preparing === activeModel ? " · getting ready…" : ""}` : "";
+      ? ["Using " + activeModel, ...modelFacts(facts), level && `thinking: ${level}`,
+        preparing === activeModel && "getting ready…"].filter(Boolean).join(" · ") : "";
     modelLabel.hidden = !activeModel;
   }
 
