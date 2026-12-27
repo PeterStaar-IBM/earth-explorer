@@ -89,8 +89,9 @@ test("models from the YAML file can be listed and used", { timeout: 30_000 }, as
   process.env.EARTH_EXPLORER_OLLAMA_URL = `${host}/v1`;
   process.env.EARTH_EXPLORER_LM_STUDIO_URL = "http://127.0.0.1:1/v1";
   const backend = startBackend(path.resolve(__dirname, "..", ".."));
-  t.after(() => {
+  t.after(async () => {
     backend.stop();
+    await backend.closed;
     server.closeAllConnections();
     server.close();
     rmSync(directory, { recursive: true });

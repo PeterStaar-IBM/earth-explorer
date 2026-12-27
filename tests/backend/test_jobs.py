@@ -270,6 +270,22 @@ class JobsTest(unittest.TestCase):
                 (job_no,))]
         self.assertEqual(outcomes, [(1, "lost"), (2, "done")])
 
+    def test_restart_during_stop_keeps_items_resumable(self):
+        number = self.ask(["interrupted", "previously recovered"])
+        self.jobs.wait(number)
+        self.jobs.close()
+
+        def interrupted(db):
+            db.execute("UPDATE jobs SET state = 'stopped' WHERE job_no = ?", (number,))
+            db.execute("UPDATE job_items SET state = CASE ordinal WHEN 1 THEN 'running' ELSE 'waiting' END "
+                       "WHERE job_no = ?", (number,))
+
+        self.catalogue.write(interrupted)
+        self.jobs = self.open()
+        self.assertEqual(self.item_states(number), ["stopped", "stopped"])
+        self.assertEqual(self.jobs.resume(number), 2)
+        self.assertEqual(self.jobs.wait(number), "done")
+
     def test_an_old_answer_is_not_kept(self):
         job_no = self.ask(["a"])
         self.jobs.wait(job_no)

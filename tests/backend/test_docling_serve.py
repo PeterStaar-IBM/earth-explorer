@@ -13,8 +13,11 @@ import threading
 import time
 import unittest
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
+
+import httpx
 
 import samples
 from earth_explorer import library_add, paths, pdf_models, services
@@ -379,7 +382,7 @@ class ServeTest(unittest.TestCase):
         revisions = {job_no: jobs.read(job_no)["revision"] for job_no in (added, again)}
         jobs.close()
         self.assets.close()
-        with sqlite3.connect(paths.catalogue_file()) as db:
+        with closing(sqlite3.connect(paths.catalogue_file())) as db, db:
             for table in ("library_add_options", "library_reconvert_options"):
                 db.execute(f"ALTER TABLE {table} DROP COLUMN service_url")
             for table in ("library_add_items", "library_reconvert_items"):
@@ -440,8 +443,7 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(jobs.wait(job_no, seconds=60), "failed")
         [item] = jobs.items_page(job_no)["items"]
         self.assertEqual((item["state"], item["reason"]), (
-            "needs_review", "The app stopped while it sent this file to Docling Serve, so the server may have it "
-                            "already. Retry sends it again."))
+            "needs_review", library_add.UNCERTAIN_UPLOAD))
         self.assertEqual(FakeServe.received, ["notes.md"])
         jobs.retry(job_no)
         self.assertEqual(jobs.wait(job_no, seconds=60), "done")
@@ -449,6 +451,73 @@ class ServeTest(unittest.TestCase):
         with self.assets.catalogue.reading() as db:
             self.assertEqual(db.execute("SELECT service_sending FROM library_add_items WHERE job_no = ?",
                                         (job_no,)).fetchone()[0], 0)
+
+    def test_ambiguous_http_replies_require_review(self):
+        samples.make(self.papers, "md")
+        self.turn_on()
+        adding, _, jobs = self.jobs_with()
+        for reply in (httpx.ReadTimeout("late"), httpx.Response(504), httpx.Response(200, content=b"bad"),
+                      httpx.Response(200, json={"task_id": " "})):
+            with self.subTest(reply=reply):
+                number = adding.create(jobs, {"sources": [str(self.papers)], "via": "service"})
+                jobs.wait(number)
+                with mock.patch.object(httpx.Client, "request", side_effect=[reply]) as request:
+                    jobs.start(number, jobs.read(number)["revision"])
+                    self.assertEqual(jobs.wait(number, seconds=5), "failed")
+                [item] = jobs.items_page(number)["items"]
+                self.assertEqual((item["state"], item["code"], request.call_count), ("needs_review", "service_sending", 1))
+
+    def test_uncertain_upload_survives_another_crash_and_only_retry_resends(self):
+        samples.make(self.papers, "md")
+        self.turn_on()
+        adding, _, jobs = self.jobs_with()
+        number = adding.create(jobs, {"sources": [str(self.papers)], "via": "service"})
+        jobs.wait(number)
+        submit = DoclingServe.submit
+
+        def lost_reply(client, path):
+            submit(client, path)
+            raise ServeUnreachable("Lost the reply.")
+
+        def marker():
+            with self.assets.catalogue.reading() as db:
+                return db.execute("SELECT service_sending FROM library_add_items WHERE job_no = ?", (number,)).fetchone()[0]
+
+        with mock.patch.object(DoclingServe, "submit", lost_reply):
+            jobs.start(number, jobs.read(number)["revision"])
+            self.assertEqual(jobs.wait(number, seconds=5), "failed")
+        self.assertEqual(jobs.items_page(number)["items"][0]["code"], "service_sending")
+        self.assertEqual(marker(), 1)
+        jobs.close()
+        # Simulate a process exit before finish_item could commit the review state.
+        def interrupted(db):
+            db.execute("UPDATE jobs SET state = 'running' WHERE job_no = ?", (number,))
+            db.execute("UPDATE job_items SET state = 'running', error_code = NULL WHERE job_no = ?", (number,))
+
+        self.assets.catalogue.write(interrupted)
+        _, reconverting, jobs = self.jobs_with()
+        self.assertEqual(jobs.wait(number, seconds=5), "failed")
+        self.assertEqual((marker(), FakeServe.received), (1, ["notes.md"]))
+        # If the Retry transaction fails after clearing the mark, both changes must roll back.
+        with mock.patch("earth_explorer.jobs.change_job", side_effect=RuntimeError("interrupted Retry")):
+            with self.assertRaisesRegex(RuntimeError, "interrupted Retry"):
+                jobs.retry(number)
+        self.assertEqual((marker(), jobs.items_page(number)["items"][0]["state"]), (1, "needs_review"))
+        self.assertEqual(jobs.retry(number), 1)
+        self.assertEqual(jobs.wait(number), "done")
+        self.assertEqual((marker(), len(FakeServe.received)), (0, 2))
+
+        [document] = self.assets.list_page("unstructured")["assets"]
+        number = reconverting.create(jobs, {"ids": [document["id"][:8]], "via": "service"})
+        jobs.wait(number)
+        with mock.patch.object(DoclingServe, "submit", lost_reply):
+            jobs.start(number, jobs.read(number)["revision"])
+            self.assertEqual(jobs.wait(number, seconds=5), "failed")
+        self.assertEqual(jobs.items_page(number)["items"][0]["state"], "needs_review")
+        self.assertEqual(len(FakeServe.received), 3)
+        jobs.retry(number)
+        self.assertEqual(jobs.wait(number), "done")
+        self.assertEqual(len(FakeServe.received), 4)
 
     def test_a_second_copy_waits_for_its_first_copy(self):
         # Review L11: the first copy is on the server; the second copy waits for it, and is then only linked.
@@ -536,7 +605,7 @@ class ServeTest(unittest.TestCase):
         samples.make(self.papers, "md")
         job_no = adding.create(jobs, {"sources": [str(self.papers / "notes.md")], "via": "service"}, "session-1")
         jobs.wait(job_no)
-        unreachable = mock.patch.object(DoclingServe, "submit", side_effect=ServeUnreachable("Docling Serve is not reachable."))
+        unreachable = mock.patch.object(httpx.Client, "request", side_effect=httpx.ConnectError("No connection"))
         unreachable.start()
         self.addCleanup(unreachable.stop)
         jobs.start(job_no, jobs.read(job_no)["revision"])

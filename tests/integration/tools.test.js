@@ -99,8 +99,9 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   });
   const root = path.resolve(__dirname, "..", "..");
   let backend = startBackend(root);
-  t.after(() => {
+  t.after(async () => {
     backend.stop();
+    await backend.closed;
     server.closeAllConnections();
     server.close();
     rmSync(directory, { recursive: true });

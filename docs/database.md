@@ -331,7 +331,7 @@ Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `j
 | `operation_id` | A UUID, the same for each attempt. The version that the item saves names it (`storage_operations.job_item`) |
 | `attempts` | How often it was given out |
 | `generation` | Raised each time it is given out: an answer of an older generation is not kept |
-| `lease_until` | The runner extends it while the item runs. After a restart, a running item is given out again |
+| `lease_until` | The runner extends it while the item runs. On restart, unfinished work returns to waiting under a running job or stopped under a stopped job. A committed version can restore the result without another conversion. Pending collection writes finish when the item runs again |
 | `retry_at` | For `retry_wait`: not before then |
 | `error_code`, `reason` | Why it failed or was skipped, such as `worker_stopped` and "Docling stopped on this file." |
 | `updated` | Its last change |
@@ -395,7 +395,7 @@ One row for each item of a `/library add` job, with its `job_items` row.
 | `outcome`, `result_asset`, `result_number` | What happened, and the version, once done |
 | `pages` | The pages of a PDF or an image (migration 7): the overview estimates the time from them |
 | `service_task`, `service_url` | The task on Docling Serve and its address (migration 8), saved as soon as the server takes the file: after a restart the job asks for this task, and doesn't send the file again |
-| `service_sending` | 1 from just before the upload to Docling Serve until the task id is saved (migration 11). An item that finds 1 and no task was stopped by a crash during its upload: the server may have the file, so the item needs review, and only Retry sends it again |
+| `service_sending` | Set before submitting to Docling Serve (migration 11). Saving the task ID or establishing that the request was refused clears it. An uncertain upload keeps 1 across restarts and review. Explicit Retry clears the reviewed marker and requeues the item in a single transaction |
 | `download`, `final_url`, `content_type` | For an address (migration 6): the downloaded file in `staging/`, the address after redirects, and the content type that the site gave. The downloads of a finished job go to the trash |
 
 ### `library_reconvert_options`

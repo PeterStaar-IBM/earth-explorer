@@ -344,19 +344,68 @@ class LibraryMoreTest(unittest.TestCase):
         self.assertIn("Fresh", [asset["title"] for asset in self.assets.all("unstructured")])
         # After a restart, both jobs stay stopped, and so do their items.
         self.jobs.close()
+        # Publication committed but the process died before recording the result or finishing the attempt.
+        def lost_result(db):
+            db.execute("UPDATE job_items SET state = 'running' WHERE job_no = ?", (published,))
+            db.execute("UPDATE library_add_items SET result_number = NULL, result_asset = NULL, outcome = NULL "
+                       "WHERE job_no = ?", (published,))
+
+        self.assets.catalogue.write(lost_result)
         again = Jobs(self.assets.catalogue, [self.adding.kind, self.reconverting.kind])
         again.start_runner()
         self.addCleanup(again.close)
         time.sleep(0.5)
         self.assertEqual([again.read(number)["state"] for number in (linked, published)], ["stopped", "stopped"])
         self.assertEqual([item["state"] for item in again.items_page(linked)["items"]], ["stopped"])
+        [saved] = again.items_page(published, describe=self.adding.describe_items)["items"]
+        self.assertEqual((saved["state"], saved["version"]), ("done", 1))
         with self.assets.catalogue.reading() as db:
             self.assertEqual(len(sources.sources_of(db, notes["id"])), 1)
+
+    def test_restart_finishes_collection_and_recovers_reconversion(self):
+        path = samples.make(self.papers, "md")
+        number = self.add(str(path), collection="Tarim")
+        with mock.patch.object(self.collections, "add", side_effect=RuntimeError("interrupted")):
+            self.assertEqual(self.run_job(number)["state"], "failed")
+        self.settle()
+        self.jobs.close()
+        path.unlink()  # Recovery must use the receipt even if the original has since disappeared.
+
+        def restart(job_no):
+            def interrupted(db):
+                db.execute("UPDATE jobs SET state = 'running' WHERE job_no = ?", (job_no,))
+                db.execute("UPDATE job_items SET state = 'running' WHERE job_no = ?", (job_no,))
+                db.execute("UPDATE library_reconvert_items SET result_number = NULL WHERE job_no = ?", (job_no,))
+
+            self.assets.catalogue.write(interrupted)
+            self.jobs = Jobs(self.assets.catalogue, [self.adding.kind, self.reconverting.kind])
+            self.addCleanup(self.jobs.close)
+            with mock.patch.object(self.worker, "convert", side_effect=AssertionError("converted twice")):
+                self.jobs.start_runner()
+                self.assertEqual(self.jobs.wait(job_no), "done")
+
+        restart(number)
+        self.assertEqual(self.collections.read("Tarim")["documents"], 1)
+        [saved] = self.items(number).values()
+        again = self.reconverting.create(self.jobs, {"ids": [saved["asset_id"][:8]]})
+        self.jobs.wait(again)
+        self.assertEqual(self.run_job(again)["state"], "done")
+        self.jobs.close()
+        restart(again)
+        with self.assets.catalogue.reading() as db:
+            result = db.execute("SELECT result_number FROM library_reconvert_items WHERE job_no = ?", (again,)).fetchone()
+        self.assertEqual(result[0], 2)
+        self.assertEqual(len(self.assets.read(saved["asset_id"])["versions"]), 2)
 
     def test_names_for_a_model(self):
         for locator, name in (("https://example.org/a/notes.md?token=X#part", "notes.md"),
                               ("https://example.org/?token=X", "example.org"), ("https://example.org", "example.org"),
-                              ("https://example.org/a%20b.pdf", "a b.pdf"), ("~/Project Atlas/private/map.pdf", "map.pdf"),
+                              ("https://example.org/a%20b.pdf", "a b.pdf"),
+                              ("https://example.org/private%2Fnotes.md%3Ftoken%3DX", "Document"),
+                              ("https://example.org/private%5Cnotes.md", "notes.md"),
+                              ("https://example.org/private%252Fnotes.md", "Document"),
+                              ("https://example.org/x%23secret", "Document"),
+                              ("https://example.org/x%3Ftoken%3D%2Fsecret", "Document"), ("~/Project Atlas/private/map.pdf", "map.pdf"),
                               ("C:\\Users\\me\\Project Atlas\\x.pdf", "x.pdf"), ("private/deep/", "deep"),
                               ("map.pdf", "map.pdf")):
             self.assertEqual(jobs.last_name(locator), name, locator)

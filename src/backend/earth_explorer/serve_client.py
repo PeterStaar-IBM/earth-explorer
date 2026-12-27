@@ -37,6 +37,14 @@ class ServeUnreachable(ServeError):
     """The server did not answer: the job tries again later."""
 
 
+class NotSent(ServeUnreachable):
+    """The request could not connect or was explicitly rate limited."""
+
+
+class Rejected(ServeError):
+    """The server explicitly refused the request."""
+
+
 class TaskGone(ServeError):
     """The server does not know the task, such as after it restarted: send the file again."""
 
@@ -66,13 +74,17 @@ class DoclingServe:
     def request(self, method: str, path: str, **arguments: Any) -> httpx.Response:
         try:
             response = self.client.request(method, path, **arguments)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            raise NotSent("Docling Serve is not reachable.") from None
         except httpx.TimeoutException:
             raise ServeUnreachable("Docling Serve took too long to answer.") from None
         except httpx.HTTPError:
             raise ServeUnreachable("Docling Serve is not reachable.") from None
         if response.status_code in (401, 403):
-            raise ServeError("Docling Serve refused the key. Change it in /services.")
-        if response.status_code in (429, 502, 503, 504):
+            raise Rejected("Docling Serve refused the key. Change it in /services.")
+        if response.status_code == 429:
+            raise NotSent("Docling Serve is busy (error 429).")
+        if response.status_code in (502, 503, 504):
             raise ServeUnreachable(f"Docling Serve is busy (error {response.status_code}).")
         return response
 
@@ -88,10 +100,14 @@ class DoclingServe:
         with path.open("rb") as file:
             response = self.request("POST", "/v1/convert/file/async", data=OPTIONS,
                                     files={"files": (path.name, file, kind)})
+        if response.status_code == 408:
+            raise ServeUnreachable("Docling Serve timed out.")
+        if 400 <= response.status_code < 500:
+            raise Rejected(f"Docling Serve did not take the file (error {response.status_code}).")
         if not response.is_success:
-            raise ServeError(f"Docling Serve did not take the file (error {response.status_code}).")
+            raise ServeError(f"Unexpected upload response (error {response.status_code}).")
         task = response.json().get("task_id")
-        if not isinstance(task, str) or not task:
+        if not isinstance(task, str) or not task.strip():
             raise ServeError("Docling Serve sent an unexpected answer.")
         return task
 

@@ -1591,7 +1591,7 @@ MODEL_REASONS = {
     "service_unreachable": "Docling Serve could not be reached.",
     "service_changed": "Docling Serve's address changed after the overview. The file was not sent.",
     "service_unapproved": "The job has no approved address of Docling Serve. The file was not sent.",
-    "service_sending": "The app stopped while it sent this file to Docling Serve. Retry sends it again.",
+    "service_sending": "Docling Serve may have the file. Retry may duplicate a conversion.",
     "error": "The app had an error with this item.",
 }
 OTHER_REASON = "It failed. The user can see why in /jobs."

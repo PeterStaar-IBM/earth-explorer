@@ -49,7 +49,14 @@ def last_name(locator: str) -> str:
     A path can have / or \\ and spaces. An address with no path is its host."""
     if SCHEME.match(locator):
         parts = urlsplit(locator)
-        return unquote(parts.path.rstrip("/").rpartition("/")[2]) or parts.hostname or "an address"
+        path = unquote(parts.path).rstrip("/\\")
+        if not path:
+            return parts.hostname or "an address"
+        name = re.split(r"[\\/]", path)[-1]
+        # Encoded query strings, fragments, control characters and nested escapes are ambiguous.
+        if not path.isprintable() or re.search(r"[?#]|%[0-9A-Fa-f]{2}", path):
+            return "Document"
+        return name
     return re.split(r"[\\/]", locator.rstrip("/\\"))[-1] or locator
 
 
@@ -99,6 +106,10 @@ class Kind:
     dry_run: Callable[[sqlite3.Connection, int], bool] = lambda db, job_no: False
     # What the list of items shows of each item of a page: {ordinal: {"label": …, "name": …, "detail": …}}.
     describe_items: Callable[[sqlite3.Connection, int, list[int]], dict[int, dict[str, Any]]] | None = None
+    # Run in the same transaction as Retry, before the review reasons are cleared.
+    before_retry: Callable[[sqlite3.Connection, int], None] | None = None
+    # Restore an interrupted item's result from a durable publication receipt, if complete.
+    restore_result: Callable[[sqlite3.Connection, sqlite3.Row], bool] | None = None
     # A change of what the overview selects, such as a format check box: returns the new revision (change_overview).
     select: Callable[["Jobs", int, Any], int] | None = None
 
@@ -340,8 +351,25 @@ class Jobs:
             db.execute(
                 "UPDATE job_attempts SET ended = ?, outcome = 'lost', message = 'The app stopped.' "
                 "WHERE ended IS NULL", (stamp,))
-            db.execute(
-                "UPDATE job_items SET state = 'waiting', lease_until = NULL, updated = ? WHERE state = 'running'", (stamp,))
+            # Also repair waiting items left under a stopped parent by older recovery code.
+            interrupted = db.execute("""
+                SELECT i.job_no, i.ordinal, i.operation_id, j.kind, j.state AS parent
+                FROM job_items i JOIN jobs j USING (job_no)
+                WHERE i.state = 'running' OR (j.state = 'stopped' AND i.state IN ('waiting', 'retry_wait'))
+            """).fetchall()
+            completed = set()
+            for row in interrupted:
+                kind = self.kinds.get(row["kind"])
+                if kind and kind.restore_result and kind.restore_result(db, row):
+                    state = "done"
+                    completed.add(row["job_no"])
+                else:
+                    state = "stopped" if row["parent"] == "stopped" else "waiting"
+                db.execute("UPDATE job_items SET state = ?, lease_until = NULL, retry_at = NULL, "
+                           "reason = NULL, error_code = NULL, updated = ? "
+                           "WHERE job_no = ? AND ordinal = ?", (state, stamp, row["job_no"], row["ordinal"]))
+            for number in completed:
+                self.end_if_finished(db, number)
             for (job_no,) in db.execute("SELECT job_no FROM jobs WHERE state = 'scanning'").fetchall():
                 # The scan starts from the beginning: what it found before is forgotten.
                 for table in self.kind_tables(db, job_no):
@@ -463,6 +491,10 @@ class Jobs:
             job = self.job_row(db, job_no)
             if job["state"] in ("scanning", "waiting_for_start", "dry_run", "cancelled"):
                 raise AppError(f"Job #{job_no} has not started.")
+            if "needs_review" in states:
+                kind = self.kinds[job["kind"]]
+                if kind.before_retry:
+                    kind.before_retry(db, job_no)
             marks = ", ".join("?" for _ in states)
             count = db.execute(
                 f"UPDATE job_items SET state = 'waiting', reason = NULL, error_code = NULL, updated = ? "

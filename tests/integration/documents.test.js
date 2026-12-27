@@ -108,8 +108,9 @@ test("Wikidata queries, web search and web pages become tables and documents", {
     EARTH_EXPLORER_TEST_LOCAL_PAGES: "1",
   });
   const backend = startBackend(path.resolve(__dirname, "..", ".."));
-  t.after(() => {
+  t.after(async () => {
     backend.stop();
+    await backend.closed;
     server.closeAllConnections();
     server.close();
     // Test folders are moved aside, not deleted.

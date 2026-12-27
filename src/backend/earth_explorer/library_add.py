@@ -16,6 +16,7 @@ import threading
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -26,7 +27,7 @@ from earth_explorer import formats, paths, pdf_models, services
 from earth_explorer.assets import AssetStore, PartialNotSaved
 from earth_explorer.collection_store import CollectionStore, checked_name
 from earth_explorer.documents import DocumentError, download
-from earth_explorer.serve_client import DoclingServe, ServeError, ServeUnreachable, TaskGone
+from earth_explorer.serve_client import DoclingServe, NotSent, Rejected, ServeError, ServeUnreachable, TaskGone
 from earth_explorer.jobs import OPEN_ITEMS, Item, ItemFailed, Jobs, Kind, add_item, change_job, last_name
 from earth_explorer.settings import AppError
 from earth_explorer.store import sources
@@ -322,6 +323,40 @@ class Found:
         return self
 
 
+def approve_resend(table: str, db: sqlite3.Connection, job_no: int) -> None:
+    """Only Retry of a reviewed upload authorizes a resend. Resume never clears this mark."""
+    db.execute(f"""
+        UPDATE {table} SET service_sending = 0
+        WHERE job_no = ? AND service_sending = 1 AND service_task IS NULL AND ordinal IN (
+            SELECT ordinal FROM job_items WHERE job_no = ? AND state = 'needs_review'
+            AND error_code = 'service_sending')
+    """, (job_no, job_no))
+
+
+def restore_publication(db: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """Restore the result of a committed conversion without reading or sending the original again."""
+    receipt = db.execute("SELECT asset_id, number FROM storage_operations WHERE job_item = ? AND state = 'committed'",
+                         (row["operation_id"],)).fetchone()
+    if not receipt:
+        return False
+    key = row["job_no"], row["ordinal"]
+    asset, number = receipt
+    if row["kind"] == KIND:
+        # Collection membership is a separate write. Finish it through record() when the item runs again.
+        if db.execute("SELECT collection FROM library_add_options WHERE job_no = ?", (key[0],)).fetchone()[0]:
+            return False
+        db.execute("UPDATE library_add_items SET result_asset = ?, result_number = ?, outcome = coalesce(outcome, ?) "
+                   "WHERE job_no = ? AND ordinal = ?", (asset, number, "new" if number == 1 else "version", *key))
+    else:
+        db.execute("UPDATE library_reconvert_items SET result_number = ? WHERE job_no = ? AND ordinal = ?",
+                   (number, *key))
+    return True
+
+
+UNCERTAIN_UPLOAD = ("Docling Serve may already have this file. No task ID was saved. "
+                    "Retry sends the file again and may duplicate a conversion.")
+
+
 class LibraryAdd:
     """The kind library_add: its request, scan, overview and items."""
 
@@ -336,7 +371,8 @@ class LibraryAdd:
         self.kind = Kind(
             KIND, "Add to the library", ("file", "files"), self.plan, self.run, lane=self.lane, overview=self.overview,
             stop=self.stop, worker=self.worker_of, dry_run=self.dry_run, describe_items=self.describe_items,
-            select=self.select, ready=self.ready,
+            select=self.select, ready=self.ready, restore_result=restore_publication,
+            before_retry=partial(approve_resend, "library_add_items"),
         )
 
     def close(self) -> None:
@@ -852,11 +888,7 @@ class LibraryAdd:
 
         task = row["service_task"] if row["service_url"] == url else None
         if not task and row["service_sending"]:
-            # The app stopped during an upload, before it saved the task id (review §20 L9). The mark is cleared, so
-            # that Retry sends the file again.
-            save_task(None)
-            raise ItemFailed("The app stopped while it sent this file to Docling Serve, so the server may have it "
-                             "already. Retry sends it again.", "service_sending", review=True)
+            raise ItemFailed(UNCERTAIN_UPLOAD, "service_sending", review=True)
         # Docling's JSON, and the checked copy, wait in a folder of their own, which goes to the trash: only the DCLX
         # is published.
         result_folder = self.assets.stage_document()
@@ -872,10 +904,12 @@ class LibraryAdd:
                             save_task(None, sending=True)
                             try:
                                 task = client.submit(source)
-                            except BaseException as error:
-                                if isinstance(error, Exception):
-                                    save_task(None)  # The app knows that the upload failed.
+                            except (NotSent, Rejected):
+                                save_task(None)
                                 raise
+                            except Exception as error:
+                                # A lost or malformed reply cannot establish whether the server accepted the file.
+                                raise ItemFailed(UNCERTAIN_UPLOAD, "service_sending", review=True) from error
                             save_task(task)
                     try:
                         client.wait(task, TIME_LIMITS.get(row["format"], TIME_LIMIT), item.stopped)
@@ -919,7 +953,14 @@ class LibraryAdd:
     def run(self, jobs: Jobs, item: Item) -> None:
         with jobs.catalogue.reading() as db:
             row = self.item_row(db, item.job_no, item.ordinal)
-            again = bool(self.options(db, item.job_no)["again"])
+            options = self.options(db, item.job_no)
+            again = bool(options["again"])
+        if options["collection"] and item.attempts > 1:
+            saved = self.assets.saved_by(item.operation_id)
+            if saved:
+                with jobs.side_effect(item):
+                    self.record(item, row["outcome"] or ("new" if saved[1]["number"] == 1 else "version"), *saved)
+                return
         locator = row["locator"]
         # An address was downloaded by the scan.
         kind, path = ("web", Path(row["download"])) if row["download"] else ("file", Path(locator))
@@ -983,7 +1024,8 @@ class LibraryReconvert:
         self.kind = Kind(
             RECONVERT, "Convert again", ("document", "documents"), self.plan, self.run,
             lane=self.lane, overview=self.overview, stop=adding.stop,
-            worker=self.worker_of, describe_items=self.describe_items,
+            worker=self.worker_of, describe_items=self.describe_items, restore_result=restore_publication,
+            before_retry=partial(approve_resend, "library_reconvert_items"),
         )
 
     def create(self, jobs: Jobs, payload: dict[str, Any], session_id: str | None = None) -> int:
