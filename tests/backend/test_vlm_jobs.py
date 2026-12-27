@@ -135,9 +135,23 @@ class VlmJobTest(unittest.TestCase):
         ready = Converters(models="The standard models are missing.", model="granite_docling_v2_2b", choice=MLX)
         self.assertEqual(route_for("pdf", None, ready), ("app_models", None))
         self.assertEqual(route_for("image", "app", ready), ("app_models", None))
-        # Docling Serve does not get the model yet: never the standard pipeline on the server in its place.
-        self.assertEqual(route_for("pdf", "service", ready)[0], None)
-        self.assertIn("leave out --via service", route_for("pdf", "service", ready)[1])
+        # Docling Serve gets the files that the app can't convert with the model, if it takes the preset (§3.4).
+        serve = ("http://serve:5001", None)
+
+        def converters(choice=None, takes=True, **values):
+            found = Converters(serve=serve, check=False, model="granite_docling_v2_2b", choice=choice,
+                               model_problem=None if choice else "Not downloaded.", **values)
+            found.serve_checked = ("http://serve:5001", None) if takes else (None, "It can't be shown to accept it.")
+            return found
+
+        self.assertEqual(route_for("pdf", "service", converters(MLX)), ("service", None))
+        self.assertEqual(route_for("pdf", None, converters(MLX)), ("app_models", None))
+        self.assertEqual(route_for("pdf", None, converters()), ("service", None))
+        self.assertEqual(route_for("pdf", "app", converters()), (None, "Not downloaded."))
+        self.assertEqual(route_for("pdf", None, converters(app=False)), ("service", None))
+        self.assertEqual(route_for("pdf", None, converters(takes=False)),
+                         (None, "Not downloaded. It can't be shown to accept it."))
+        self.assertEqual(route_for("pdf", "service", converters(takes=False)), (None, "It can't be shown to accept it."))
         missing = Converters(model="granite_docling_v2_2b", model_problem="Not downloaded.")
         self.assertEqual(route_for("pdf", None, missing), (None, "Not downloaded."))
         self.assertEqual(route_for("pdf", "app", missing), (None, "Not downloaded."))

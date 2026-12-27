@@ -21,7 +21,7 @@ from unittest import mock
 import httpx
 
 import samples
-from earth_explorer import library_add, paths, pdf_models, services
+from earth_explorer import library_add, paths, pdf_models, services, vlm_models
 from earth_explorer.assets import AssetStore
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import Converters, LibraryAdd, LibraryReconvert, route_for
@@ -47,7 +47,12 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
     received: list[str] = []
     keys: set[str] = set()
     # pending: tasks wait until a test sets release; fail: the conversion fails; partial: some pages fail.
+    # presets: what /v1/capabilities allows, or "openapi" for an older server with the fields only in /openapi.json,
+    # or "old" for one without them; refuse: the presets that the upload refuses.
     mode = {"pending": False, "fail": False, "partial": False}
+    presets: dict = {"allowed": ["granite_docling_v2_2b"], "refuse": []}
+    # The preset of each upload, or None.
+    asked: list = []
     release = threading.Event()
 
     def answer(self, status: int, body: dict) -> None:
@@ -64,6 +69,21 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"status": "ok"})
         if self.path == "/version":
             return self.answer(200, {"docling": "9.9.9", "docling-serve": "1.0.0"})
+        allowed = self.presets["allowed"]
+        if self.path == "/v1/capabilities":
+            if allowed in ("openapi", "old"):
+                return self.answer(404, {"detail": "Not Found"})
+            return self.answer(200, {"pipelines": {"allowed": ["standard", "vlm"], "default": "standard"},
+                                     "stages": {"vlm_pipeline": {"option": "vlm_pipeline_preset",
+                                                                 "presets": [{"id": name} for name in allowed]}}})
+        if self.path == "/openapi.json":
+            fields = {"to_formats": {}, **({"pipeline": {"$ref": "#/components/schemas/ProcessingPipeline"},
+                                            "vlm_pipeline_preset": {"type": "string"}} if allowed == "openapi" else {})}
+            return self.answer(200, {
+                "paths": {"/v1/convert/file/async": {"post": {"requestBody": {"content": {"multipart/form-data": {
+                    "schema": {"$ref": "#/components/schemas/Form"}}}}}}},
+                "components": {"schemas": {"Form": {"properties": fields},
+                                           "ProcessingPipeline": {"enum": ["standard", "vlm"]}}}})
         task = self.path.split("/")[-1].partition("?")[0]
         if task not in self.tasks:
             return self.answer(404, {"detail": "Task not found."})
@@ -85,6 +105,14 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         name = body.split(b'filename="', 1)[1].split(b'"', 1)[0].decode()
         assert b'name="to_formats"' in body and b"include_page_images" in body
+        preset = None
+        if b'name="vlm_pipeline_preset"' in body:
+            preset = body.split(b'name="vlm_pipeline_preset"', 1)[1].split(b"\r\n\r\n", 1)[1].split(b"\r\n", 1)[0]
+            preset = preset.decode()
+            assert b'name="pipeline"\r\n\r\nvlm\r\n' in body
+        if preset in self.presets["refuse"]:
+            return self.answer(422, {"detail": f"vlm_pipeline_preset '{preset}' is not allowed."})
+        self.asked.append(preset)
         task = f"task-{len(self.tasks) + 1}"
         self.tasks[task] = {"name": Path(name).stem.title()}
         self.received.append(name)
@@ -124,6 +152,8 @@ class ServeTest(unittest.TestCase):
         FakeServe.received.clear()
         FakeServe.keys.clear()
         FakeServe.mode.update(pending=False, fail=False, partial=False)
+        FakeServe.presets.update(allowed=["granite_docling_v2_2b"], refuse=[])
+        FakeServe.asked.clear()
         FakeServe.release.clear()
         self.assets = AssetStore()
         self.addCleanup(self.assets.close)
@@ -427,11 +457,11 @@ class ServeTest(unittest.TestCase):
         jobs.wait(job_no)
         submit, marks = DoclingServe.submit, []
 
-        def crash(client, path):
+        def crash(client, path, *options):
             with self.assets.catalogue.reading() as db:
                 marks.append(db.execute("SELECT service_sending FROM library_add_items WHERE job_no = ?",
                                         (job_no,)).fetchone()[0])
-            submit(client, path)
+            submit(client, path, *options)
             raise Crash
 
         with mock.patch.object(DoclingServe, "submit", crash):
@@ -478,8 +508,8 @@ class ServeTest(unittest.TestCase):
         jobs.wait(number)
         submit = DoclingServe.submit
 
-        def lost_reply(client, path):
-            submit(client, path)
+        def lost_reply(client, path, *options):
+            submit(client, path, *options)
             raise ServeUnreachable("Lost the reply.")
 
         def marker():
@@ -631,6 +661,83 @@ class ServeTest(unittest.TestCase):
             self.assertEqual(client.result(task, self.root / "a.json"), {"status": "success", "warnings": []})
             self.assertEqual(json.loads((self.root / "a.json").read_text())["name"], "A")
 
+    # A model on Docling Serve (plan of Docling's models, step 7)
+
+    def model_job(self, *names, **options):
+        """A job with --model whose PDFs the app can't convert with the model: they go to Docling Serve."""
+        adding, reconverting, jobs = self.jobs_with()
+        job_no = adding.create(jobs, {"sources": [str(self.papers / name) for name in names],
+                                      "model": "granite-docling-v2-2b", **options}, "session-1")
+        self.assertIn(jobs.wait(job_no), ("waiting_for_start", "done"))
+        with self.assets.catalogue.reading() as db:
+            overview = adding.overview(db, job_no)
+        return adding, jobs, job_no, overview
+
+    def model_states(self, adding, jobs, job_no):
+        return {item["label"]: (item["state"], item["code"], item["reason"])
+                for item in jobs.items_page(job_no, describe=adding.describe_items)["items"]}
+
+    def test_a_model_on_docling_serve(self):
+        samples.pdf(self.papers / "report.pdf")
+        samples.make(self.papers, "md")
+        self.turn_on()
+        with mock.patch.object(vlm_models, "choose_or_reason", return_value=(None, "Not downloaded here.")):
+            adding, jobs, job_no, overview = self.model_job("report.pdf", "notes.md")
+            self.assertIn("· 1 PDF: with Docling Serve on this computer, with granite_docling_v2_2b", overview["lines"])
+            self.assertIn("· 1 Markdown: in the app", overview["lines"])
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            self.assertEqual(jobs.wait(job_no, seconds=60), "done")
+        # Only the PDF gets the preset, with pipeline=vlm.
+        self.assertEqual(FakeServe.asked, ["granite_docling_v2_2b"])
+        with closing(sqlite3.connect(paths.catalogue_file())) as db:
+            records = db.execute("SELECT d.format, c.converter, c.pipeline, c.model, c.model_revision, c.engine, "
+                                 "c.reported FROM conversions c JOIN document_versions d USING (asset_id, number) "
+                                 "ORDER BY d.format").fetchall()
+        # What was asked for: the server does not say what ran.
+        self.assertEqual(records, [("md", "app", "simple", None, None, None, "app"),
+                                   ("pdf", "service", "vlm", "granite_docling_v2_2b", None, None, "request")])
+
+    def test_a_server_that_cant_be_shown_to_take_the_model(self):
+        samples.pdf(self.papers / "report.pdf")
+        self.turn_on()
+        with mock.patch.object(vlm_models, "choose_or_reason", return_value=(None, "Not downloaded here.")):
+            for allowed, why in (("old", "its form has no pipeline vlm with a preset"),
+                                 (["granite_docling_v2_500m"], "it does not allow the preset granite_docling_v2_2b")):
+                FakeServe.presets["allowed"] = allowed
+                adding, jobs, job_no, overview = self.model_job("report.pdf")
+                [(state, code, reason)] = self.model_states(adding, jobs, job_no).values()
+                self.assertEqual((state, code), ("skipped", "no_converter"))
+                self.assertIn(f"can't be shown to accept --model granite_docling_v2_2b: {why}.", reason)
+                self.assertTrue(reason.startswith("Not downloaded here. Docling Serve at 127.0.0.1:"), reason)
+            # An older server with the fields in its form.
+            FakeServe.presets["allowed"] = "openapi"
+            self.assertIn("· 1 PDF: with Docling Serve on this computer, with granite_docling_v2_2b",
+                          self.model_job("report.pdf")[3]["lines"])
+        self.assertEqual(FakeServe.received, [])
+
+    def test_a_server_that_stops_taking_the_model(self):
+        samples.pdf(self.papers / "report.pdf")
+        samples.scanned_pdf(self.papers / "scan.pdf")
+        self.turn_on()
+        with mock.patch.object(vlm_models, "choose_or_reason", return_value=(None, "Not downloaded here.")):
+            adding, jobs, job_no, _ = self.model_job("report.pdf", via="service")
+            # After the overview, the server no longer lists the preset: nothing is sent.
+            FakeServe.presets["allowed"] = ["granite_docling_v2_500m"]
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            jobs.wait(job_no, seconds=60)
+            [(state, code, reason)] = self.model_states(adding, jobs, job_no).values()
+            self.assertEqual((state, code), ("needs_review", "docling_serve"))
+            self.assertIn("does not take --model granite_docling_v2_2b any more", reason)
+            self.assertEqual(FakeServe.received, [])
+            # A server that lists the preset, and refuses it at the upload: the server's reason.
+            FakeServe.presets.update(allowed=["granite_docling_v2_2b"], refuse=["granite_docling_v2_2b"])
+            adding, jobs, job_no, _ = self.model_job("scan.pdf", via="service")
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            jobs.wait(job_no, seconds=60)
+            [(state, code, reason)] = self.model_states(adding, jobs, job_no).values()
+            self.assertEqual(code, "docling_serve")
+            self.assertIn("error 422", reason)
+            self.assertIn("vlm_pipeline_preset 'granite_docling_v2_2b' is not allowed.", reason)
 
 @unittest.skipIf(pdf_models.missing() is None, "Docling's models are installed: PDFs go to the app")
 class WithoutModelsTest(unittest.TestCase):

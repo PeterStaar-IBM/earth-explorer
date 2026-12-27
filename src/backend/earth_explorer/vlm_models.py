@@ -198,6 +198,23 @@ def seconds_for(model: dict[str, str], pages: int | None) -> float:
     return max(LEAST_SECONDS, TIME_MARGIN * estimate(model, pages))
 
 
+def serve_seconds(preset: str, pages: int | None) -> float:
+    """How long a job waits for Docling Serve to convert a file with a preset: its engine and computer are not known,
+    so at the rate of transformers, with the weights of the preset as they are here, or 5 GB."""
+    if not pages:
+        return UNKNOWN_PAGES_SECONDS
+    try:
+        spec, _ = spec_of(preset)
+        kind = engine_type("transformers")
+        size = weights_bytes(spec.get_repo_id(kind), spec.get_revision(kind))
+    except Exception:  # A preset that this Docling does not know, or one without transformers weights.
+        size = 0
+    gb = size / 1024 ** 3 or 5.0
+    base, per_gb = SECONDS_PER_PAGE["transformers"]
+    load = SECONDS_TO_LOAD[0] + SECONDS_TO_LOAD[1] * gb
+    return max(LEAST_SECONDS, TIME_MARGIN * (load + pages * (base + per_gb * gb)))
+
+
 ENGINE_NAMES = {"mlx": "MLX", "transformers": "transformers"}
 # The project whose lock the installation uses: src/backend.
 PROJECT = Path(__file__).resolve().parents[1]

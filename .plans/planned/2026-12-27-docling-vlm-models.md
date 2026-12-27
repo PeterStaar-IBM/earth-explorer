@@ -271,7 +271,7 @@ Each conversion records **what made it**, in `conversions` (migration `0012_mode
 
 ## 4. Steps
 
-Done so far: steps 0 to 6 (27 December 2026).
+Done so far: steps 0 to 7, and the command line of step 8 (27 December 2026).
 
 0. **Done:** the lock (commits `0506d79` and `62d1353`).
    - `transformers` 5.27.1, without the cap of `gliner2`;
@@ -336,6 +336,15 @@ Done so far: steps 0 to 6 (27 December 2026).
    - a server that ignores the fields;
    - one that refuses the preset;
    - resuming a task without sending again.
+
+   **Done.** Checked against Docling Serve 1.43.0 (with Docling 2.159.2), run in a scratch environment:
+   - **The fields:** `pipeline` (`legacy`, `standard`, `native`, `vlm`, `asr`) and `vlm_pipeline_preset`. `vlm_pipeline_model` is deprecated.
+   - **`/v1/capabilities`** answers better than `/openapi.json`: the allowed pipelines (`standard` and `vlm`), the form field of the preset (`stages.vlm_pipeline.option`), the allowed presets, and the server's default (`granite_docling_v2_500m`). The app reads it, and `/openapi.json` only for a server without it.
+   - **An unknown preset** is refused at the upload with 422 and the list of allowed presets; the item fails with that reason. **An unknown field is taken silently**, so the check before sending is needed.
+   - **The result** says nothing of the pipeline, model, weights or engine: the records are marked `request`. The server ran `granite_docling_v2_500m` with MLX, at the revision `main`, as only its log says.
+   - A real job with `--via service`: 5 pages in 18 s, recorded as `vlm`, `granite_docling_v2_500m`, `request`.
+   - The check runs at the scan and again before the first upload of each file; a saved task is asked for without a check or a new upload. The wait uses the rate of transformers, as the server's engine and computer are not known.
+
 8. **Commands and display** (§3.8): `commands.js`, the completion, `/services`, and the filters of `/library`. Tests: the command parser.
 9. **In the app.**
    - On this Mac, without `mlx-vlm`, convert `expansn101` with `--model granite_docling_v2_2b`: the job installs the group and uses MLX.

@@ -229,6 +229,8 @@ class Converters:
         self.checked: tuple[str | None, str | None] | None = None
         # The preset of --model, and the choice for it, or why there is none.
         self.model, self.choice, self.model_problem = model, choice, model_problem
+        # Whether Docling Serve takes the preset: its address, or None and why not.
+        self.serve_checked: tuple[str | None, str | None] | None = None
 
     @classmethod
     def now(cls, model: str | None = None) -> "Converters":
@@ -267,6 +269,22 @@ class Converters:
         return self.checked
 
 
+    def serve_model(self) -> tuple[str | None, str | None]:
+        """The address of Docling Serve when it is shown to take the model (plan of Docling's models, §3.4), or None
+        and why not."""
+        if self.serve_checked is None:
+            url, why = self.serve()
+            if url and self.check and self.serve_config:
+                try:
+                    with DoclingServe(url, self.serve_config[1]) as client:
+                        client.model_field(self.model or "")
+                except ServeError as error:
+                    url, why = None, (f"Docling Serve at {host_of(url)} can't be shown to accept --model {self.model}: "
+                                      f"{str(error).rstrip('.')}.")
+            self.serve_checked = url, why
+        return self.serve_checked
+
+
 def route_for(format_name: str, via: str | None, converters: Converters | None = None) -> tuple[str | None, str | None]:
     """The converter of a format (plan §4.2): a route, or why there is none. --via app or service allows only that
     converter, with no fallback. Without converters: Docling in the app, and Docling Serve off."""
@@ -284,13 +302,20 @@ def route_for(format_name: str, via: str | None, converters: Converters | None =
 
     off = "Docling in the app is off: turn it on in /services."
     if group == formats.PAGES and found.model:
-        # With a model: in the app with its choice, never with the standard pipeline in its place. Docling Serve does
-        # not get the model yet (step 7 of the plan of Docling's models).
+        # With a model: in the app with its choice, else on Docling Serve if it takes the preset; never with the
+        # standard pipeline in its place (plan of Docling's models, §3.4 and §3.5).
+        if via != "service" and found.app and found.choice:
+            return "app_models", None
+        local = found.model_problem if found.app else off
+        if via == "app":
+            return None, local
+        url, why = found.serve_model()
+        if url:
+            return "service", None
         if via == "service":
-            return None, "Docling Serve can't convert with a model yet: leave out --via service."
-        if not found.app:
-            return None, off
-        return ("app_models", None) if found.choice else (None, found.model_problem)
+            return None, why
+        # Docling Serve that is on but refuses the model is said too; one that is off is not.
+        return None, f"{local} {why}" if found.serve_config and why else local
     if via == "service":
         return serve()
     if group == formats.TEXT:
@@ -325,15 +350,26 @@ def host_of(url: str) -> str:
     return f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname or url
 
 
-def route_text(route: str, url: str | None = None, model: dict[str, str] | None = None) -> str:
+def route_model(route: str, model: str | None, names: list[str | None]) -> str | None:
+    """For files on Docling Serve with a model: ", with granite_docling_v2_2b", or "; PDFs and images with …" when
+    other formats go there too. None when no PDF or image goes there."""
+    pages = [formats.GROUP_OF.get(name) == formats.PAGES for name in names]
+    if route != "service" or not model or not any(pages):
+        return None
+    return f", with {model}" if all(pages) else f"; PDFs and images with {model}"
+
+
+def route_text(route: str, url: str | None = None, model: dict[str, str] | None = None,
+               preset: str | None = None) -> str:
     """How the overview names a route. Files that go to Docling Serve name its server (plan §10): url, the address that
-    the scan found, which Start approves. model: the job's choice, for PDFs and images in the app."""
+    the scan found, which Start approves. model: the job's choice, for PDFs and images in the app. preset: what
+    route_model says of the job's model on Docling Serve."""
     if route == "app_models" and model:
         return f"in the app with {model['preset']} ({vlm_models.ENGINE_NAMES[model['engine']]})"
     if route == "service":
         url = url or services.service_url("docling_serve")
         where = "on this computer" if services.on_this_computer(url) else f"at {urlsplit(url).hostname}: the files are sent there"
-        return f"{ROUTES[route]} {where}"
+        return f"{ROUTES[route]} {where}{preset or ''}"
     return ROUTES[route]
 
 
@@ -781,7 +817,8 @@ class LibraryAdd:
             if route == "link":
                 continue
             names = ", ".join(f"{count:,} {formats.describe(name)['name']}" for name, count in counts.most_common())
-            lines.append(f"· {names}: {route_text(route, options['service_url'], saved_choice(options))}")
+            preset = route_model(route, options["model"], list(counts))
+            lines.append(f"· {names}: {route_text(route, options['service_url'], saved_choice(options), preset)}")
         lines += pages_line(to_do, options)
         lines += model_problem_line(options, rows)
         changes = [plural(expected[name], *words_for) for name, words_for in (
@@ -1066,8 +1103,11 @@ class LibraryAdd:
         url, key = config
         # Only to the server that the overview named, and that you approved with Start (review L2).
         with jobs.catalogue.reading() as db:
-            approved = db.execute(f"SELECT service_url FROM {table.removesuffix('_items')}_options WHERE job_no = ?",
-                                  (item.job_no,)).fetchone()[0]
+            approved, model = db.execute(
+                f"SELECT service_url, model FROM {table.removesuffix('_items')}_options WHERE job_no = ?",
+                (item.job_no,)).fetchone()
+        # The job's model, for PDFs and images: the server is asked for the preset, never its own default.
+        preset = model if formats.GROUP_OF.get(row["format"]) == formats.PAGES else None
         if not approved:
             raise ItemFailed("This job was planned before the app kept the approved address of Docling Serve. The file "
                              "was not sent. Add it again to see the address in an overview.", "service_unapproved",
@@ -1095,12 +1135,20 @@ class LibraryAdd:
                 copy_checked(source, copy, sha256)
                 source = copy
             with DoclingServe(url, key) as client:
+                field = "vlm_pipeline_preset"
+                if preset and not task:
+                    # Checked again before sending: the server may have changed since the overview.
+                    try:
+                        field = client.model_field(preset)
+                    except Rejected as error:
+                        raise ItemFailed(f"Docling Serve at {host_of(url)} does not take --model {preset} any more: "
+                                         f"{error} The file was not sent.", "docling_serve", review=True) from None
                 for attempt in range(2):
                     if not task:
                         with jobs.side_effect(item):
                             save_task(None, sending=True)
                             try:
-                                task = client.submit(source)
+                                task = client.submit(source, preset, field)
                             except (NotSent, Rejected):
                                 save_task(None)
                                 raise
@@ -1109,7 +1157,9 @@ class LibraryAdd:
                                 raise ItemFailed(UNCERTAIN_UPLOAD, "service_sending", review=True) from error
                             save_task(task)
                     try:
-                        client.wait(task, TIME_LIMITS.get(row["format"], TIME_LIMIT), item.stopped)
+                        seconds = (vlm_models.serve_seconds(preset, row["pages"]) if preset
+                                   else TIME_LIMITS.get(row["format"], TIME_LIMIT))
+                        client.wait(task, seconds, item.stopped)
                         if item.stopped.is_set():
                             raise ItemFailed("Stopped.", "stopped")
                         result = client.result(task, result_folder / "docling.json")
@@ -1133,7 +1183,9 @@ class LibraryAdd:
             raise ItemFailed(str(error), "docling_serve") from None
         finally:
             self.assets.discard_staged(result_folder, "serve_")
-        return {**details, **result, "docling": version, "endpoint": url}
+        # What was asked for (§3.6): the result does not say which pipeline, model, weights or engine ran.
+        asked = {"pipeline": "vlm", "model": preset, "reported": "request"} if preset else {}
+        return {**details, **result, "docling": version, "endpoint": url, **asked}
 
     @staticmethod
     def check_file(kind: str, path: Path, row: sqlite3.Row) -> None:
@@ -1351,7 +1403,9 @@ class LibraryReconvert:
         by_route = Counter(row["route"] for row in planned)
         lines = [f"{plural(len(planned), 'document')} to convert again, each into a new version:"] if planned else []
         options = db.execute("SELECT * FROM library_reconvert_options WHERE job_no = ?", (job_no,)).fetchone()
-        lines += [f"· {plural(count, 'document')} {route_text(route, options['service_url'], saved_choice(options))}"
+        lines += [f"· {plural(count, 'document')} " + route_text(
+            route, options["service_url"], saved_choice(options),
+            route_model(route, options["model"], [row["format"] for row in planned if row["route"] == route]))
                   for route, count in by_route.items()]
         lines += pages_line(planned, options)
         lines += model_problem_line(options, rows)
