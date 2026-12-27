@@ -143,15 +143,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     const filterBox = element.querySelector("#library-filter");
     // The text that the list is filtered by.
     let query = "";
-    // The thumbnails that were loaded, by reference: a version never changes. null: the document has none.
-    const thumbnails = new Map();
-    // A thumbnail loads when its row comes near the screen.
-    const nearScreen = new IntersectionObserver((entries) => {
-      for (const entry of entries.filter(({ isIntersecting }) => isIntersecting)) {
-        nearScreen.unobserve(entry.target);
-        entry.target.load();
-      }
-    }, { root: element, rootMargin: "400px 0px" });
+    // The first page of each row, loaded once the row comes near the screen (detail-view.js).
+    const drawPicture = createThumbnails(element, call);
     let latest = 0;
     // The list behind an open document may be older than it: it is loaded again when you go back to it.
     let stale = true;
@@ -227,7 +220,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     function closeDocument() {
       details.hidden = true;
       list.hidden = false;
-      element.classList.remove("reading");
+      closeDetail(element);
       opened = null;
       stopViewer();
     }
@@ -327,7 +320,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         message.textContent = "";
         // The open version's own title and source: an older version can differ from the document now.
         details.querySelector("h3").textContent = version.title ?? asset.title;
-        details.querySelector(".document-origin").replaceChildren(
+        details.querySelector(".detail-origin").replaceChildren(
           sourceLink(asset, version), ` · read ${dateTime(version.created)} · version ${version.number} · ${formatSize(version.bytes)}`,
           pages ? ` · ${count(pages, "page")}` : "",
         );
@@ -342,8 +335,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         startViewer();
         list.hidden = true;
         details.hidden = false;
-        element.classList.add("reading");
-        element.scrollTop = 0;
+        openDetail(element, backToList);
         back.focus();
       } catch (error) {
         if (current === latest) {
@@ -352,14 +344,16 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       }
     }
 
-    back.addEventListener("click", () => {
+    // ← and the other ways back (detail-view.js): the list, loaded again if it may be older than the document.
+    function backToList() {
       closeDocument();
       if (stale) {
         listDocuments();
       } else {
         cards.querySelector("button")?.focus();
       }
-    });
+    }
+    back.addEventListener("click", backToList);
 
     function drawVersion(asset, version) {
       const row = create("div", "asset-version");
@@ -399,58 +393,18 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       return row;
     }
 
-    // The picture of a row: the first page, once the row comes near the screen, or the format of the document.
-    function drawThumbnail(asset) {
-      const current = asset.versions.at(-1);
-      const box = create("div", "document-thumb", create("span", "", formatLabel(asset)));
-      box.setAttribute("aria-hidden", "true");
-      const show = (image) => {
-        if (image) {
-          const picture = create("img", "");
-          picture.src = image;
-          picture.alt = "";
-          box.replaceChildren(picture);
-          box.classList.add("has-page");
-        }
-      };
-      if (thumbnails.has(current.reference)) {
-        show(thumbnails.get(current.reference));
-      } else if (current.pages) {
-        box.load = () => call("thumbnail", current.reference).then(({ image }) => {
-          thumbnails.set(current.reference, image);
-          show(image);
-        }).catch(() => {});
-        nearScreen.observe(box);
-      }
-      return box;
-    }
-
     // One row: the first page, the title, one line with the file, pages, tables and size, the collections, and a menu.
     // Below the row, what the menu shows: the versions, the sessions, a collection to add it to, or the trash.
     function drawDocument(asset) {
       const current = asset.versions.at(-1);
-      const row = create("article", "document-row");
-      const title = button(asset.title, "document-title", () => openDocument(asset, current));
-      const line = create("div", "model-detail document-line", documentLine(asset));
-      if (current.number > 1) {
-        line.append(" · ", create("span", "document-version", `v${current.number}`));
-      }
-      const chips = create("div", "document-chips",
-        ...asset.collections.map((collection) => button(collection.name, "collection-chip", () => onOpenCollection(collection))));
-      const more = button("⋯", "row-menu-button", () => openMenu(asset, row, more));
-      more.setAttribute("aria-label", `More for “${asset.title}”`);
-      more.setAttribute("aria-haspopup", "menu");
-      const extra = create("div", "document-extra");
-      extra.hidden = true;
-      row.append(drawThumbnail(asset), create("div", "document-main", title, line), chips, more, extra);
-      row.extra = extra;
-      // A click on the row, but not on one of its buttons, opens the document.
-      row.addEventListener("click", (event) => {
-        if (!event.target.closest("button, a, input, .document-extra")) {
-          title.click();
-        }
+      return listRow({
+        picture: drawPicture(current, formatLabel(asset)),
+        title: asset.title,
+        line: [documentLine(asset), ...(current.number > 1 ? [" · ", create("span", "document-version", `v${current.number}`)] : [])],
+        chips: asset.collections.map((collection) => button(collection.name, "collection-chip", () => onOpenCollection(collection))),
+        onOpen: () => openDocument(asset, current),
+        menu: (row, anchor) => openMenu(asset, row, anchor),
       });
-      return row;
     }
 
     // Shows something below a row, with Close.
@@ -494,36 +448,13 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       move.focus();
     }
 
-    // The menu of a row. It closes when you choose, click elsewhere, press Escape or scroll.
-    const menu = create("div", "row-menu");
-    menu.popover = "auto";
-    menu.setAttribute("role", "menu");
-    element.append(menu);
-    const closeMenu = () => {
-      if (menu.matches(":popover-open")) {
-        menu.hidePopover();
-      }
-    };
-    element.addEventListener("scroll", closeMenu);
-    menu.addEventListener("keydown", (event) => {
-      const items = [...menu.querySelectorAll("button")];
-      const at = items.indexOf(document.activeElement);
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        items[(at + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
-      }
-    });
+    // The menu of a row (detail-view.js).
+    const rowMenu = createRowMenu(element);
+    const closeMenu = rowMenu.close;
 
     function openMenu(asset, row, anchor) {
       const current = asset.versions.at(-1);
-      const item = (text, action, className = "") => {
-        const node = button(text, `row-menu-item ${className}`.trim(), () => {
-          closeMenu();
-          action();
-        });
-        node.setAttribute("role", "menuitem");
-        return node;
-      };
+      const item = (text, action, className = "") => ({ text, action, danger: className === "danger" });
       const items = [item("Open", () => openDocument(asset, current))];
       if (/^https?:\/\//.test(asset.origin?.url ?? "")) {
         items.push(item("Open the web page", () => window.open(asset.origin.url, "_blank", "noopener")));
@@ -546,14 +477,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       items.push(item(`Copy the ID (${asset.id.slice(0, 8)})`, () => navigator.clipboard.writeText(asset.id.slice(0, 8))
         .then(() => { message.textContent = `Copied ${asset.id.slice(0, 8)}.`; })
         .catch((error) => { message.textContent = error.message; })));
-      items.push(create("hr", ""), item("Move to the trash…", () => confirmTrash(asset, row), "danger"));
-      menu.replaceChildren(...items);
-      const box = anchor.getBoundingClientRect();
-      menu.showPopover();
-      const height = menu.offsetHeight;
-      menu.style.left = `${Math.max(8, box.right - menu.offsetWidth)}px`;
-      menu.style.top = `${box.bottom + 4 + height > window.innerHeight ? Math.max(8, box.top - height - 4) : box.bottom + 4}px`;
-      items[0].focus();
+      items.push("-", item("Move to the trash…", () => confirmTrash(asset, row), "danger"));
+      rowMenu.open(anchor, items);
     }
 
     // Opens the document that a reference such as 3f0c1a2b_v1 means.

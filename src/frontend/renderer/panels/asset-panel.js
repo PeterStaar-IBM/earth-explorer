@@ -101,6 +101,7 @@ const { createAssetPanel } = (() => {
 
     function closeTable() {
       details.hidden = true;
+      closeDetail(element);
       list.hidden = false;
       shown = null;
     }
@@ -126,6 +127,7 @@ const { createAssetPanel } = (() => {
       details.querySelector("#show-table").hidden = false;
       list.hidden = true;
       details.hidden = false;
+      openDetail(element, () => back.click());
       element.scrollTop = 0;
       back.focus();
       if (chart) {

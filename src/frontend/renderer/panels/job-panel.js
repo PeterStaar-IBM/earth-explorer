@@ -117,6 +117,10 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
     let onlyFailed = false;
     let timer = null;
     let drawing = 0;
+    let overviewOpen = false;
+    let shownJob = null;
+    // The first page of each converted file (detail-view.js).
+    const drawPicture = createThumbnails(element, call);
 
     const visible = () => !element.classList.contains("hidden-view");
 
@@ -151,19 +155,20 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
       return create("div", "form-actions", ...buttons);
     }
 
+    // One row, as in the Library: a picture with how far it is, its name, one line, and the bar while it runs.
     function drawCard(job) {
-      const card = create("section", "server job");
-      const open = button(jobLine(job), "text-button job-title", () => openJob(job.number));
-      card.append(create("header", "server-title", open, create("span", `model-status${job.state === "done" ? " ready" : ""}`,
-        jobStateText(job.state))));
-      card.append(create("p", "model-detail", `${job.kind_title} · ${new Date(job.created).toLocaleString()}`));
-      if (job.message) {
-        card.append(create("p", "model-detail", job.message));
-      }
-      if (job.state === "running" && job.total) {
-        card.append(progressBlock(job));
-      }
-      return card;
+      const found = progressOf(job);
+      const label = job.state === "running" ? `${Math.floor((100 * found.value) / found.max)}%`
+        : MARKS[job.state] ?? MARKS[{ done_with_errors: "failed", waiting_for_start: "waiting" }[job.state]] ?? "·";
+      return listRow({
+        picture: labelPicture(label, `job-mark ${job.state}`),
+        title: jobName(job.title),
+        line: [job.kind_title, jobStateText(job.state), ...(job.state === "running" ? [] : [found.text]),
+          new Date(job.created).toLocaleString()].filter(Boolean).join(" · "),
+        below: job.state === "running" && job.total ? [progressBlock(job)] : [],
+        onOpen: () => openJob(job.number),
+        className: "job",
+      });
     }
 
     async function loadList(cursor = null, quiet = false) {
@@ -171,6 +176,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
       opened = null;
       details.hidden = true;
       listBox.hidden = false;
+      closeDetail(element);
       if (!quiet) {
         message.textContent = cursor ? "" : "Loading the jobs…";
       }
@@ -241,19 +247,22 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
       return form;
     }
 
-    // One quiet row: a mark, the name, what differs from file to file, and the state when it is not done.
+    // One row, as in the Library: the first page once it is converted, else a mark of its state; the name; what
+    // differs from file to file, and the state when it is not done; and why it failed, below.
     function drawItem(item) {
-      const row = create("li", `job-item ${item.state}`);
       const name = item.label ?? `Item ${item.ordinal}`;
-      const label = item.asset ? button(name, "text-button job-item-name", () => onOpenItem?.(item))
-        : create("span", "job-item-name", name);
       const state = { running: "converting", waiting: "", planned: "", done: "" }[item.state] ?? jobStateText(item.state);
-      row.append(create("span", "job-mark", MARKS[item.state] ?? "·"), label,
-        create("span", "model-detail", [item.detail, state].filter(Boolean).join(" · ")));
-      if (item.reason && !["done", "waiting", "planned", "running"].includes(item.state)) {
-        row.append(create("p", "job-item-reason", item.reason));
-      }
-      return row;
+      const failed = item.reason && !["done", "waiting", "planned", "running"].includes(item.state);
+      return listRow({
+        picture: item.asset && item.state === "done"
+          ? drawPicture({ reference: item.asset, pages: item.pages }, (item.format ?? "").slice(0, 4).toUpperCase() || "✓")
+          : labelPicture(MARKS[item.state] ?? "·", `job-mark ${item.state}`),
+        title: name,
+        line: [item.detail, state].filter(Boolean).join(" · "),
+        onOpen: item.asset ? () => onOpenItem?.(item) : null,
+        note: failed ? create("p", "job-item-reason", item.reason) : null,
+        className: `job-item ${item.state}`,
+      });
     }
 
     async function openJob(number, quiet = false) {
@@ -266,6 +275,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
         if (current !== drawing) {
           return;
         }
+        const firstShown = details.hidden;
         listBox.hidden = true;
         details.hidden = false;
         itemCursor = items.next_cursor;
@@ -275,6 +285,14 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
         const waiting = job.state === "waiting_for_start" || job.state === "scanning" || !job.started;
         const overviewBox = waiting ? create("div", "job-overview", ...lines)
           : create("details", "job-overview", create("summary", "", "Overview"), ...lines);
+        // It stays open, or closed, as the page refreshes.
+        if (!waiting) {
+          overviewBox.open = overviewOpen && opened === shownJob;
+          overviewBox.addEventListener("toggle", () => {
+            overviewOpen = overviewBox.open;
+          });
+        }
+        shownJob = opened;
         const counts = job.counts ?? {};
         const failures = (counts.failed ?? 0) + (counts.needs_review ?? 0);
         const failedToggle = create("label", "model-detail");
@@ -287,7 +305,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
         });
         failedToggle.append(box, " Only the failed");
         failedToggle.hidden = !failures && !onlyFailed;
-        const itemList = create("ol", "job-items", ...items.items.map(drawItem));
+        const itemList = create("div", "card-list document-rows job-items", ...items.items.map(drawItem));
         const more = button("Show more", "text-button", async () => {
           const next = await call("jobItems", number, onlyFailed ? "failed" : null, itemCursor);
           itemCursor = next.next_cursor;
@@ -295,22 +313,31 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
           more.hidden = !next.has_more;
         });
         more.hidden = !items.has_more;
-        const name = typeof jobName === "function" ? jobName(job.title) : job.title;
+        const name = jobName(job.title);
+        const bar = detailBar({
+          title: name, label: "All jobs", back: () => loadList(),
+          origin: `${job.kind_title} · #${job.number} · ${jobStateText(job.state)}${name !== job.title ? ` · ${job.title}` : ""}`,
+          tools: [actions(job)],
+        });
+        const focused = details.contains(document.activeElement);
         details.replaceChildren(
-          button("← All jobs", "text-button", () => loadList()),
-          create("header", "job-head", create("h3", "", name),
-            create("span", `model-status${job.state === "done" ? " ready" : ""}`, jobStateText(job.state))),
-          create("p", "model-detail source-path", `${job.kind_title} · #${job.number}${name !== job.title ? ` · ${job.title}` : ""}`),
+          bar,
           ...(job.started ? [progressBlock(job)] : []),
           ...(job.message ? [create("p", "model-detail", job.message)] : []),
           overviewBox,
           ...(job.state === "waiting_for_start" && overview.formats?.length ? [formatChoices(job)] : []),
           ...(job.state === "waiting_for_start" && job.kind === "library_add" ? [collectionChoice(job)] : []),
-          actions(job),
           create("div", "job-items-head", create("h4", "", plural(job.total ?? 0, job.items_name ?? ["item", "items"])),
             failedToggle),
           itemList, more,
         );
+        openDetail(element, () => loadList());
+        if (firstShown) {
+          bar.back.focus();
+        } else if (focused && !details.contains(document.activeElement)) {
+          // A refresh drew the page again: keep the focus in it.
+          bar.back.focus({ preventScroll: true });
+        }
         if (!quiet) {
           message.textContent = "";
         }

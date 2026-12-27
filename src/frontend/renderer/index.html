@@ -84,12 +84,12 @@
             <p class="model-detail page-file"></p>
           </div>
           <div id="session-details" hidden>
-            <div class="session-actions">
-              <button id="close-session" type="button" class="text-button">← All sessions</button>
+            <div class="detail-bar">
+              <button id="close-session" type="button" class="detail-back" aria-label="All sessions" title="All sessions">←</button>
+              <div class="detail-heading"><h3></h3></div>
               <button id="expand-session" type="button" class="text-button">Expand all</button>
               <button id="continue-session" type="button">Continue</button>
             </div>
-            <h3></h3>
             <div class="timeline"></div>
           </div>
         </section>
@@ -146,11 +146,11 @@
             <div class="card-list document-rows"></div>
           </div>
           <div id="document-details" hidden>
-            <div class="document-bar">
-              <button id="close-document" type="button" class="document-back" aria-label="All documents" title="All documents">←</button>
-              <div class="document-heading">
+            <div class="detail-bar">
+              <button id="close-document" type="button" class="detail-back" aria-label="All documents" title="All documents">←</button>
+              <div class="detail-heading">
                 <h3></h3>
-                <p class="model-detail document-origin"></p>
+                <p class="model-detail detail-origin"></p>
               </div>
               <div class="document-show" role="group" aria-label="Show">
                 <button type="button" data-show="pages">Pages</button>
@@ -184,12 +184,14 @@
             <p class="model-detail page-file"></p>
           </div>
           <div id="asset-table" hidden>
-            <div class="session-actions">
-              <button id="close-table" type="button" class="text-button">← All assets</button>
+            <div class="detail-bar">
+              <button id="close-table" type="button" class="detail-back" aria-label="All assets" title="All assets">←</button>
+              <div class="detail-heading">
+                <h3></h3>
+                <p class="model-detail detail-origin table-origin"></p>
+              </div>
               <button id="show-table" type="button">Show on the globe</button>
             </div>
-            <h3></h3>
-            <p class="model-detail table-origin"></p>
             <details class="table-sql"><summary>How it was made</summary><pre class="session-json"></pre></details>
             <div class="asset-chart" hidden></div>
             <div class="table-tools"></div>
@@ -267,6 +269,7 @@
     <script defer src="./map-view.js"></script>
     <script defer src="./layout.js"></script>
     <script defer src="./list-pager.js"></script>
+    <script defer src="./detail-view.js"></script>
     <script defer src="./panels/model-panel.js"></script>
     <script defer src="./panels/job-panel.js"></script>
     <script defer src="./job-card.js"></script>

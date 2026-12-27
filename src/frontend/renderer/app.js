@@ -1185,6 +1185,22 @@ async function boot() {
   // Commands work without the backend; place searches wait until it is ready.
   chatInput.disabled = false;
   status.textContent = STARTING_MESSAGE;
+  // The way back of a detail, the same in every view (detail-view.js): ⌘[ or Alt+←, Escape outside a field, and the
+  // back button of a mouse.
+  const shownView = () => document.querySelector(".view.page:not(.hidden-view)");
+  document.addEventListener("keydown", (event) => {
+    const inField = event.target.closest?.("input, textarea, select, [contenteditable]");
+    const backKey = ((event.metaKey || event.ctrlKey) && event.key === "[") || (event.altKey && event.key === "ArrowLeft")
+      || (event.key === "Escape" && !inField && !document.querySelector(":popover-open"));
+    if (backKey && !event.defaultPrevented && goBack(shownView())) {
+      event.preventDefault();
+    }
+  });
+  document.addEventListener("mouseup", (event) => {
+    if (event.button === 3 && goBack(shownView())) {
+      event.preventDefault();
+    }
+  });
   document.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (key === "n" || key === "k")) {

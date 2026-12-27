@@ -95,30 +95,51 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
     filter.hidden = true;
     list.before(filter);
     const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => load() });
+    // The menu of a row, and the first page of each member (detail-view.js).
+    const rowMenu = createRowMenu(element);
+    const drawPicture = createThumbnails(element, call);
+    const shortId = (collection) => collection.id.slice(0, 8);
 
-    function drawCollection(collection) {
-      const card = create("section", "server");
-      const actions = create("span", "server-actions");
-      const openButton = button("Open", "text-button", () => open(collection.id.slice(0, 8)));
-      const remove = button("Delete", "text-button", () => {
-        const keep = button("Keep", "text-button", () => {
-          actions.replaceChildren(openButton, remove);
-          remove.focus();
-        });
-        actions.replaceChildren(
-          create("span", "model-detail", "Move the collection to the trash? Its documents and tables stay."), keep,
-          button("Move to trash", "text-button danger", () => change({ action: "delete", collection: collection.id.slice(0, 8) }, true)),
-        );
-        keep.focus();
+    // Shows something below a row, with Close; as in the Library.
+    function showExtra(row, ...content) {
+      const close = button("Close", "text-button", () => {
+        row.extra.hidden = true;
+        row.extra.replaceChildren();
       });
-      actions.append(openButton, remove);
-      card.append(
-        create("header", "server-title", create("h3", "", collection.name), create("code", "model-detail", collection.id.slice(0, 8))),
-        ...(collection.description ? [create("p", "collection-description", collection.description)] : []),
-        ...(collection.topics.length ? [create("p", "model-detail", topicChips(collection.topics))] : []),
-        create("div", "asset-version", create("span", "model-detail", collectionLine(collection)), actions),
-      );
-      return card;
+      row.extra.replaceChildren(...content, create("div", "form-actions", close));
+      row.extra.hidden = false;
+      return close;
+    }
+
+    function confirmTrash(collection, row) {
+      const keep = showExtra(row, create("p", "", "Move the collection to the trash? Its documents and tables stay."));
+      keep.textContent = "Keep";
+      const move = button("Move to the trash", "danger", () => change({ action: "delete", collection: shortId(collection) }, true));
+      keep.after(move);
+      move.focus();
+    }
+
+    function collectionMenu(collection, row, anchor) {
+      rowMenu.open(anchor, [
+        { text: "Open", action: () => open(shortId(collection)) },
+        { text: "Show in the library", action: () => onShowLibrary(collection) },
+        { text: "Show in the assets", action: () => onShowAssets(collection) },
+        { text: `Copy the ID (${shortId(collection)})`, action: () => navigator.clipboard.writeText(shortId(collection)) },
+        "-",
+        { text: "Move to the trash…", action: () => confirmTrash(collection, row), danger: true },
+      ]);
+    }
+
+    // One row, as in the Library: the name, its description or what it holds, and its topics.
+    function drawCollection(collection) {
+      return listRow({
+        picture: labelPicture(String(collection.documents + collection.tables), "collection-count"),
+        title: collection.name,
+        line: [collection.description, collectionLine(collection)].filter(Boolean).join(" · "),
+        chips: collection.topics.map((topic) => button(topic, "collection-chip", () => load(topic))),
+        onOpen: () => open(shortId(collection)),
+        menu: (row, anchor) => collectionMenu(collection, row, anchor),
+      });
     }
 
     // All collections, or those with a topic.
@@ -129,6 +150,7 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
       shown = null;
       details.hidden = true;
       list.hidden = false;
+      closeDetail(element);
       message.textContent = "Loading the collections…";
       try {
         const page = await call("collections", null, topic ?? undefined);
@@ -181,25 +203,24 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
       }
     }
 
+    // One member, as a row of the Library: its first page, title, one line, and a menu with Open and Remove.
     function drawMember(collection, { asset, path }) {
-      const row = create("div", "asset-version");
-      const kind = asset.kind === "structured" ? "Table" : "Document";
+      const table = asset.kind === "structured";
       const latestVersion = asset.versions.at(-1);
-      const actions = create("span", "server-actions");
-      if (asset.state === "trash") {
-        actions.append(create("span", "model-detail", "In the trash"));
-      } else {
-        actions.append(button("Open", "text-button", () =>
-          (asset.kind === "structured" ? onOpenTable : onOpenDocument)(latestVersion.reference)));
-      }
-      actions.append(button("Remove", "text-button", () =>
-        change({ action: "remove", collection: collection.id.slice(0, 8), ids: [asset.id] })));
-      row.append(
-        create("span", "", asset.title),
-        create("span", "model-detail", [kind, ...(latestVersion ? [`version ${latestVersion.number}`] : []), ...(path ? [path] : [])].join(" · ")),
-        actions,
-      );
-      return row;
+      const trash = asset.state === "trash";
+      const openIt = trash || !latestVersion ? null
+        : () => (table ? onOpenTable : onOpenDocument)(latestVersion.reference);
+      const label = table ? "TABLE" : (latestVersion?.format ?? "").slice(0, 4).toUpperCase() || "DOC";
+      const remove = { text: "Remove from the collection", danger: true,
+        action: () => change({ action: "remove", collection: shortId(collection), ids: [asset.id] }) };
+      return listRow({
+        picture: table || trash ? labelPicture(label) : drawPicture(latestVersion, label),
+        title: asset.title,
+        line: [table ? "Table" : null, path, latestVersion?.number > 1 ? `version ${latestVersion.number}` : null,
+          trash ? "in the trash" : null].filter(Boolean).join(" · ") || (table ? "Table" : "Document"),
+        onOpen: openIt,
+        menu: (row, anchor) => rowMenu.open(anchor, [...(openIt ? [{ text: "Open", action: openIt }, "-"] : []), remove]),
+      });
     }
 
     function editForm(collection) {
@@ -247,33 +268,39 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
           details.querySelector(".member-list").append(...rows);
         } else {
           shown = collection.id;
-          const members = create("div", "member-list", ...rows);
-          const back = button("← All collections", "text-button", () => load());
+          const members = create("div", "card-list document-rows member-list", ...rows);
           filter.hidden = true;
-          const edit = button("Edit description", "secondary", () => {
+          const edit = button("Edit", "text-button", () => {
             details.querySelector("form")?.remove();
-            details.querySelector(".collection-actions").after(editForm(collection));
+            details.querySelector(".detail-bar").after(editForm(collection));
             details.querySelector("form input").focus();
           });
+          const more = button("⋯", "row-menu-button", () => rowMenu.open(more, [
+            { text: "Show in the library", action: () => onShowLibrary(collection) },
+            { text: "Show in the assets", action: () => onShowAssets(collection) },
+            ...(collection.description_document ? [{ text: `Description document, version ${collection.description_version}`,
+              action: () => onOpenDocument(collection.description_document) }] : []),
+            { text: `Copy the ID (${shortId(collection)})`, action: () => navigator.clipboard.writeText(shortId(collection)) },
+          ]));
+          more.setAttribute("aria-label", `More for “${collection.name}”`);
+          more.setAttribute("aria-haspopup", "menu");
+          const bar = detailBar({
+            title: collection.name, label: "All collections", back: () => load(),
+            origin: collectionLine(collection), tools: [edit, more],
+          });
           details.replaceChildren(
-            create("div", "session-actions", back),
-            create("h3", "", collection.name),
+            bar,
             create("p", collection.description ? "collection-description" : "model-detail",
-              collection.description || "No description yet. Write one, or ask a chat model to propose one."),
+              collection.description || "No description yet. Write one with Edit, or ask a chat model to propose one."),
             ...(collection.topics.length ? [create("p", "model-detail", topicChips(collection.topics))] : []),
-            create("p", "model-detail", collectionLine(collection),
-              ...(collection.description_document ? [" · ", button(`Description document, version ${collection.description_version}`, "text-button",
-                () => onOpenDocument(collection.description_document))] : [])),
-            create("div", "server-actions collection-actions", edit,
-              button("Show in the library", "secondary", () => onShowLibrary(collection)),
-              button("Show in the assets", "secondary", () => onShowAssets(collection))),
             members,
-            ...(page.members.length ? [] : [create("p", "model-detail", "No documents or tables yet. Use Add to collection… on a card in the Library or the Assets, or /collections add.")]),
+            ...(page.members.length ? [] : [create("p", "model-detail", "No documents or tables yet. Use Add to a collection… in the menu of a row in the Library or the Assets, or /collections add.")]),
           );
           list.hidden = true;
           details.hidden = false;
+          openDetail(element, () => load());
           element.scrollTop = 0;
-          back.focus();
+          bar.back.focus();
         }
         details.querySelector(".members-more")?.remove();
         if (page.has_more) {

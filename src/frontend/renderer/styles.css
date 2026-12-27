@@ -689,12 +689,6 @@ body {
   pointer-events: none;
 }
 
-.session-actions {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
 .msg.note {
   max-width: none;
   color: var(--muted);
@@ -1468,66 +1462,74 @@ body {
   background: var(--bg-0);
 }
 
-/* An open document: the whole view, under one bar with the way back, the title and what to show. */
-#library-view.reading {
+/* A detail in any view (detail-view.js): the view's header, intro and forms make room for one bar with the way
+   back, the title, and what the detail can do. */
+.page.detailing > .page-header,
+.page.detailing > .page-intro,
+.page.detailing > .server-form {
+  display: none;
+}
+
+/* An open document: the whole view, under its bar. */
+#library-view.detailing {
   display: flex;
   flex-direction: column;
   padding: 0.6rem 0.9rem 0.9rem;
 }
 
-#library-view.reading > * {
+#library-view.detailing > * {
   max-width: none;
   width: 100%;
 }
 
-#library-view.reading > .library-header,
-#library-view.reading > .page-intro {
-  display: none;
-}
-
-#library-view.reading > #document-details:not([hidden]) {
+#library-view.detailing > #document-details:not([hidden]) {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
-#library-view.reading .document-viewer {
+#library-view.detailing .document-viewer {
   flex: 1;
   height: auto;
   min-height: 20rem;
   margin-top: 0.5rem;
 }
 
-.document-bar {
+.detail-bar {
   display: flex;
   align-items: center;
   gap: 0.7rem;
+  margin-bottom: 0.6rem;
 }
 
-.document-heading {
+.detail-bar .form-actions {
+  margin: 0;
+}
+
+.detail-heading {
   flex: 1;
   min-width: 0;
 }
 
-.document-heading h3,
-.document-heading .document-origin {
+.detail-heading h3,
+.detail-heading .detail-origin {
   margin: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.document-heading h3 {
+.detail-heading h3 {
   font-size: 0.98rem;
 }
 
-.document-heading .document-origin {
+.detail-heading .detail-origin {
   margin-top: 0.1rem;
   font-size: 0.8rem;
 }
 
-.page button.document-back {
+.page button.detail-back {
   flex: none;
   width: 1.9rem;
   height: 1.9rem;
@@ -1540,7 +1542,7 @@ body {
   line-height: 1;
 }
 
-.page button.document-back:not(:disabled):hover {
+.page button.detail-back:not(:disabled):hover {
   background: rgba(79, 195, 255, 0.12);
   color: var(--text);
 }
@@ -1585,26 +1587,18 @@ body {
   margin-left: 0.3rem;
 }
 
-/* One job: its name and state, the progress, the overview (folded after Start), and its items. */
-.job-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-top: 0.6rem;
-}
-
-.job-head h3 {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.job-details > .source-path {
-  margin: 0.2rem 0 0.8rem;
-}
-
+/* One job: its bar, the progress, the overview (folded after Start), and its files as rows of the Library. */
 .job-progress {
-  margin: 0.6rem 0 0.8rem;
+  margin: 0.4rem 0 0.8rem;
+}
+
+.document-main .job-progress {
+  margin: 0.35rem 0 0;
+  max-width: 34rem;
+}
+
+.document-main .job-progress-text {
+  font-size: 0.82rem;
 }
 
 .job-progress progress {
@@ -1648,53 +1642,33 @@ details.job-overview summary {
   font-weight: 600;
 }
 
-.job-items {
-  list-style: none;
-  padding: 0;
-  margin: 0.3rem 0;
+/* The picture of a job or a file that has no page yet: how far it is, or a mark of its state. */
+.document-thumb.job-mark {
+  font-size: 0.75rem;
 }
 
-.job-item {
-  display: grid;
-  grid-template-columns: 1.2rem minmax(0, auto) 1fr;
-  gap: 0.6rem;
-  align-items: baseline;
-  padding: 0.2rem 0;
-}
-
-.job-item .job-mark {
-  color: var(--muted);
-  text-align: center;
-}
-
-.job-item.done .job-mark {
+.document-thumb.job-mark.done {
   color: #7ee2a8;
 }
 
-.job-item.running .job-mark {
+.document-thumb.job-mark.running {
   color: var(--accent);
 }
 
-.job-item.waiting,
-.job-item.planned {
-  color: var(--muted);
-}
-
-.job-item-name {
-  overflow-wrap: anywhere;
-  text-align: left;
-}
-
-.job-item.failed .job-mark,
-.job-item.needs_review .job-mark,
+.document-thumb.job-mark.failed,
+.document-thumb.job-mark.needs_review,
+.document-thumb.job-mark.done_with_errors,
 .job-item-reason {
   color: #ffb3a7;
 }
 
-.job-item-reason {
-  grid-column: 2 / -1;
-  margin: 0;
-  font-size: 0.9em;
+.job-item.waiting .document-title,
+.job-item.planned .document-title {
+  color: var(--muted);
+}
+
+.document-thumb.collection-count {
+  font-size: 0.75rem;
 }
 
 .job-formats {
@@ -1857,12 +1831,19 @@ details.job-overview summary {
   padding: 0.55rem 0.4rem;
   border-bottom: 1px solid rgba(164, 197, 255, 0.07);
   border-radius: 6px;
+}
+
+.document-row.opens {
   cursor: pointer;
 }
 
-.document-row:hover,
+.document-row.opens:hover,
 .document-row:focus-within {
   background: rgba(164, 197, 255, 0.06);
+}
+
+.document-title {
+  font-weight: 600;
 }
 
 .page button.document-title {

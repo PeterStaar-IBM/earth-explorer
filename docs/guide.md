@@ -2,6 +2,8 @@
 
 Type a place name to fly there, or `/` for the [commands](commands.md). This page is about the rest: chat models, tables, documents and sessions.
 
+**Every view works the same way.** A list has one row for each thing: a picture, a title, one line, and a ⋯ menu. Click a row to open it. What you open fills the view under one bar: ← with its title on the left, and what it can do on the right. ←, Escape, ⌘[ (Alt+←) or the back button of a mouse goes back to the list.
+
 ## Chat models
 
 Connect a model to ask questions such as *"What is the highest mountain in Switzerland? Show it to me."* The model answers, and can use [tools](tools.md) to search and to change the map.
@@ -103,7 +105,7 @@ Type `/library add ~/papers`, or drop files and folders on the Library. **Drop t
 - Each file is converted in a separate process, with a time limit, so a damaged file fails alone. The original file is kept inside the DCLX; the file on your disk is never changed.
 - **A file that changed after the scan needs review.** Before anything is saved, linked or sent, the app reads the file again and checks that it is what the overview showed. Add it again to see the new file in an overview.
 - The chat shows the progress, and a line at the end with **Show in Library** and **Details**. An open Library shows the new documents at once. The documents are in the session in which you added them.
-- **The progress bar** counts pages when every file to convert has them, such as a folder of PDFs: "184 of 397 pages · 4 of 8 files · about 21 min left", with the file that is being converted now. Else it counts files. The time left goes by the seconds of each page so far. In the Jobs view, the overview folds away after Start, and each file is one row: a mark (✓ done, ● converting, ○ waiting, ! failed), its name, its pages and size, and why it failed.
+- **The progress bar** counts pages when every file to convert has them, such as a folder of PDFs: "184 of 397 pages · 4 of 8 files · about 21 min left", with the file that is being converted now. Else it counts files. The time left goes by the seconds of each page so far. In the Jobs view, the overview folds away after Start, and each file is a row as in the Library: its first page once it is converted, else a mark (● converting, ○ waiting, ! failed), its name, its pages and size, and why it failed.
 - `~` and paths that don't start with `/` start in your home folder.
 
 - **Addresses** work too, such as `/library add https://example.org/report.docx`, also several in one command. Each address is one document: the app downloads what is there (at most 15 MB of HTML, or 200 MB of anything else) and follows no links. The service **Web pages** must be on. The format comes from what the site says, else from the name, else from the first bytes; when the site and the name disagree, the address is skipped. A web page keeps only its content, as when a model reads it, and the same address is the same document: a changed page is a new version. The downloads wait in `staging/` until Start, and go to the trash after the job.
@@ -122,8 +124,8 @@ A **collection** is a named group of documents and tables, such as all papers on
 - **A document or table can be in several collections.** Removing it from one deletes nothing. Collections are flat: a member keeps its path, such as `2019/survey.docx`, but there are no collections inside collections.
 - A collection shows the current version of each member. A member that you move to the trash stays in it, shown as in the trash.
 - Make one with **New collection**, `/collections new "Tarim Basin"`, or `/library add ~/papers --collection "Tarim Basin"`. **Add to collection…** on a card in the Library or the Assets puts it in one; the names on a card open its collections.
-- **Each collection has a description:** its name, a short text and topics, such as `basins, Xinjiang`. It is a document of its own (a DCLX), and each change is a new version of it, so the old ones stay. It shows only with its collection. Write it with **Edit description** or `/collections describe`, or ask a chat model to propose one, and save it with **Save**.
-- **Show in the library** and **Show in the assets** show only the members of a collection.
+- **Each collection has a description:** its name, a short text and topics, such as `basins, Xinjiang`. It is a document of its own (a DCLX), and each change is a new version of it, so the old ones stay. It shows only with its collection. Write it with **Edit** or `/collections describe`, or ask a chat model to propose one, and save it with **Save**.
+- **Show in the library** and **Show in the assets**, in the ⋯ menu of a collection, show only its members.
 - `/collections delete` moves a collection and its description to the trash, after you confirm. Its documents and tables stay. Restoring the description brings the collection back.
 - Models can read collections (`list_collections`, `list_assets`), but they can't change them.
 

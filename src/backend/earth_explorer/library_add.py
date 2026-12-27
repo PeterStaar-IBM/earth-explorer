@@ -957,7 +957,7 @@ class LibraryAdd:
             described[row["ordinal"]] = {
                 # The path below its root (or the address) for the app; the name only for a model.
                 "label": row["relative_path"], "name": last_name(row["relative_path"]),
-                "detail": " · ".join(part for part in parts if part),
+                "detail": " · ".join(part for part in parts if part), "format": row["format"], "pages": row["pages"],
                 **({"asset": f"{row['result_asset'][:8]}_v{row['result_number']}", "asset_id": row["result_asset"],
                     "version": row["result_number"], "outcome": row["outcome"]}
                    if row["result_asset"] and row["result_number"] else {}),
@@ -1463,6 +1463,7 @@ class LibraryReconvert:
                      plural(row["pages"], "page") if row["pages"] else None]
             described[row["ordinal"]] = {
                 "label": row["title"], "name": row["title"], "detail": " · ".join(part for part in parts if part),
+                "format": row["format"], "pages": row["pages"],
                 **({"asset": f"{row['asset_id'][:8]}_v{row['result_number']}", "asset_id": row["asset_id"],
                     "version": row["result_number"], "outcome": "version"} if row["result_number"] else {}),
             }

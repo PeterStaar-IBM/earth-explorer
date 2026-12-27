@@ -134,6 +134,7 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
       expand.textContent = "Expand all";
       list.hidden = true;
       details.hidden = false;
+      openDetail(element, () => back.click());
       element.scrollTop = 0;
       back.focus();
     } catch (error) {
@@ -145,6 +146,7 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
 
   function close() {
     details.hidden = true;
+    closeDetail(element);
     timeline.replaceChildren();
     list.hidden = false;
   }
