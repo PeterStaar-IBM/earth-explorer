@@ -720,3 +720,96 @@ A failing test comes first, then the change. One commit for each group.
 7. **L7 + L8 limit.** The title of the version, else of the asset, in the screen note, `describe_document` and citations. The 50 MB check when a page is found again.
 8. **L9.** The wording of §16.1 and the docs is corrected.
 9. **Record.** §19 below tells how each fix was done, with its tests and commit.
+
+---
+
+## 19. Post-implementation: the fixes of §18
+
+27 December 2026 · Commits `f815d43` to `07160f3` on `library-add` · For each fix, the test came first and failed, then the change made it pass.
+
+### 19.1 Result for each finding
+
+| ID | Result | Regression test | Commit |
+| --- | --- | --- | --- |
+| **L1** | Fixed | `test_docling_serve`: `test_a_changed_file_is_not_sent` | `f815d43` |
+| **L2** | Fixed | `test_docling_serve`: `test_files_go_only_to_the_server_of_the_overview` | `b27392a` |
+| **L3** | Fixed | `test_library_add`: `test_only_the_current_version_is_the_same_content` | `4815896` |
+| **L4** | Fixed | `test_library_add`: `test_a_copy_that_changes_after_the_scan_is_not_linked` | `f815d43` |
+| **L5** | Fixed | `test_jobs`: `test_the_model_gets_no_paths` | `a959c20` |
+| **L6** | Fixed | `test_library_more`: `test_delete_moves_only_what_the_confirmation_showed` | `6e837ec` |
+| **L7** | Fixed | `test_library_more`: `test_an_older_version_has_its_own_title` | `5082429` |
+| **L8** | Size limit fixed; Docling Serve fallback not added (§18.2); cached Markdown disputed | `test_library_more`: `test_a_large_original_is_not_read_again` | `5082429` |
+| **L9** | Wording corrected in the docs; the "sending" mark deferred | – | `d9505c4` |
+| **L10** | Disputed, no change (§18.1) | – | – |
+| **L11** | Fixed | `test_docling_serve`: `test_a_second_copy_waits_for_its_first_copy` | `b35f2ff` |
+| **L12, L13, L14, L15, L16, L17** | Deferred (§18.2) | – | – |
+
+### 19.2 How each fix was done
+
+**L1 and L4: check the file before anything changes (`f815d43`).**
+
+- `LibraryAdd.check_file` is the first step of `LibraryAdd.run`. It checks that the file is there and is a regular file, and that its size and SHA-256 are what the scan found. A difference raises `ItemFailed(CHANGED, "changed", review=True)`: the item needs review with "The file changed since the scan. Add it again to see it in an overview." This happens before `link_source`, so a changed file is never bound, and `record` never puts it in a collection. This covers planned links, unchanged files with `--collection`, and conversions.
+- For Docling Serve, `convert_on_serve` gets the SHA-256 of the scan. `copy_checked` copies the file in one read into the item's `serve_` staging folder (mode 0600), and calculates the SHA-256 of the bytes that it writes. A difference raises the same review before the client is made. Then the copy is sent and wrapped as the original of the DCLX, never the file itself. So a change during or after the copy is not sent.
+- **Different from §18.3:** the copy is made only for Docling Serve. The app never deletes files: staged folders go to its trash (`discard_staged`). A copy of every imported file would fill the trash with files that the DCLX already holds. Docling in the app reads the file on this computer, and the check of the original inside the DCLX after the conversion (kept from before) finds a change before anything is saved. The Docling Serve copy goes to the trash with Docling's JSON, which happened already.
+- Tests: a same-size change before Start gives 0 submissions, no document, and needs review. With `check_file` mocked away, the copy's own check catches the change, again with 0 submissions. A changed planned link and a changed unchanged-with-collection file give no binding and no collection.
+
+**L2: files go only to the server of the overview (`b27392a`).**
+
+- Migration `0010_approved_server.sql` adds `service_url` to `library_add_options` and `library_reconvert_options`. Only the address is kept, never the key.
+- The scan writes the address that it routed files to (`served_by`: `Converters.serve()` when a planned item has the route `service`). The overview names that address (`route_text(route, url)`), not the one in `/services` at the time it is read. So Start approves the address that the overview showed.
+- `convert_on_serve` reads the approved address of the job before it sends anything. If `/services` has another approved address now, the item needs review: "Docling Serve's address changed after the overview: it was A, and it is B now. The file was not sent. Add it again to send it to the new address." This holds at each attempt: the first one, a retry, and after a restart.
+- **Different from §18.3:** Retry does not approve the new address. A retried item fails again in the same way, because the job's approval is for the old address. To use the new server, you add the files again and see the new overview. This is simpler, and an approval always comes from an overview.
+- A job planned before migration 10 has no address and works as before.
+- `test_failures` made the server unreachable by changing its address, which is now refused. It now mocks `DoclingServe.submit` to raise `ServeUnreachable`.
+- Test: two servers on this computer (both allowed without approval). After a change of address there are 0 submissions and the item needs review. Added again, the file goes to the new server. The same holds for a reconvert job.
+
+**L3: only the current version counts (`4815896`).**
+
+- `sources.with_digest` joins `acquisitions` on `q.number = a.current_number`. Content that only an older version has becomes a new document.
+- Test: a.md is Alpha (v1), then Bravo (v2). c.md with Alpha becomes a new document, and b.md with Alpha links to c.md's document. The test checks the binding, the reported outcome and version, the collection member, and that the current SHA-256 of the linked document is that of b.md.
+
+**L11: a second copy waits for its first copy (`b35f2ff`).**
+
+- `Kind` has a new `ready(db, job_no, ordinal)` callable (default True). `Jobs.claim` skips an item that is not ready.
+- `LibraryAdd.first_copy` finds, for a same-scan copy (route `link` and no `expected_asset`), the first item of the job with the same SHA-256. `LibraryAdd.ready` is False while that item is planned, waiting, running or waiting for a retry. A copy now runs in the `default` lane as a link, after its first copy ended, whatever the lane of the first copy.
+- In `run`, after `link_source`: if the first copy did not end as done, and the copy would become a new document (`new` or `split`), it fails with "Its first copy in this job, X, was not added." `link_source` changes nothing for these decisions.
+- **Different from §18.3:** the copy does not fail only because its first copy failed. A first copy that was skipped as unchanged has its document already, so the copy is linked to it (`test_same_changed_and_copied_files`). A copy whose own source already has a document can become a new version of it.
+- Test: with the first copy held on the fake server, the copy stays waiting. After the release there is 1 submission, 1 conversion, and 1 document with 2 sources. When the first copy fails, the copy fails with the name of the first copy.
+
+**L5: names, never paths, for a model (`a959c20`).**
+
+- `tools.job_for_model` uses `title_for_model`. A title that is a path, maybe with "and N more", becomes the last name: "~/clients/acme/papers and 2 more" becomes "papers and 2 more".
+- `without_paths` is used on the job message and the reason of each failed item. A path in quotes, such as in an `OSError`, keeps its quotes and only its last name. A path without quotes becomes its last name. An address loses its query and fragment, which can hold a key. A path inside an address is left as it is.
+- Test: distinctive folder names, a home path and `?token=sk-test-123`. None reaches the serialized `list_jobs` result, for the list or for the failed items of one job.
+
+**L6: delete what the preview showed (`6e837ec`).**
+
+- `AssetStore.delete_documents(ids, number, expected)`: `expected` is `{full id: [version numbers]}` from the confirmation. The documents and their versions must be the same; else nothing moves: "“X” changed since you were asked: it has versions 1, 2 now. Nothing was moved. Ask again." The check, the busy-job check and the moves hold the store lock (an `RLock`), so a save can't come between.
+- The chat confirmation of `/library delete` sends the versions that it showed, and so does **Move to the trash** in the Library.
+- The delete of one version in the Library goes through `delete_documents([id], version)`, so it has the busy-job check too.
+- Test: a version saved after the preview makes the confirmation fail, and both versions stay. A wrong `expected` is refused. One version is refused while a reconvert job writes to its document, and is moved after the job is cancelled.
+
+**L7 and the L8 size limit (`5082429`).**
+
+- `tools.version_title(asset, version)` gives the version's own title, else the document's title. It is used in `models.screen_note`, `describe_document` (what `read_document` and `read_webpage` give) and `Toolbox.document_title` (the step lines in the chat).
+- **More than §18.3:** the document view shows the open version's title and its own source (`sourceLink(asset, version)`), and a table saved from it gets the version's title.
+- A version has `original_bytes` from its acquisition now. `tools.too_large` refuses over 50 MB in the branch of `read_webpage` that finds the address in the library, as plan §9 says.
+- The tools docs say that `read_webpage` converts only in the app (§18.2): a model never sends a file to Docling Serve.
+- `test_store.test_web_page` compares a whole version, so it now expects `original_bytes` (`07160f3`).
+
+**L9: wording (`d9505c4`).**
+
+- `docs/services.md` and `docs/database.md` say that a file is sent once more in two cases: the server forgot the task, or the app stopped between the upload and the save of the task id.
+- §16.1 stays as it was, as §17.4 asks. This is its correction: the task id prevents a second upload after a restart, *except* when the app stops between the upload and the save of the id. Docling Serve can't find a task by its file, so the app can't close that gap. A "sending" mark that asks for review in that case is deferred.
+
+### 19.3 Checks
+
+- 154 Python tests (1 skipped), 54 npm tests and the strict MkDocs build pass.
+- Ruff (`--select F`) on the changed Python files finds 2 problems that were there before these fixes: the loop variable `field` in `models.parse_server` (from `1470c21`), and an unused import of `library_add` in `test_docling_serve.py`.
+- The fixes were not run in the app with a real Docling Serve. All tests use fake servers and temporary homes.
+
+### 19.4 Still open
+
+- L12: a "partial" mark in the Library, the viewer and what the model reads.
+- L16: a free-space check before each conversion, and a pause when space is low.
+- L13, L14, L15, L17, and the "sending" mark of L9.
