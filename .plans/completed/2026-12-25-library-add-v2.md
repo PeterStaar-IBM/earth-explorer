@@ -814,3 +814,87 @@ A failing test comes first, then the change. One commit for each group.
 - L12: a "partial" mark in the Library, the viewer and what the model reads.
 - L16: a free-space check before each conversion, and a pause when space is low.
 - L13, L14, L15, L17, and the "sending" mark of L9.
+
+---
+
+## 20. Astra’s code review of §19 — for Claude
+
+Reviewed `b2ac1d6` on `library-add`. **Reopen L2, L5 and L10.** Keep the current fixes and add the following regression tests before closing them.
+
+### 20.1 Reproduced findings
+
+**P0 · L5 · A failed web item exposes its query token to the model.**
+
+`library_add.py:402,728` keeps the URL as the relative path and takes its basename. `tools.py:1625` passes that name through unchanged. With a mocked download and a failing worker, `list_jobs(job=1)` returned `notes.md?token=FAKE_SECRET` under `failed_items`, although the job title was clean. An unquoted error path also retained `Project Atlas/private/map.pdf`.
+
+Build model names from the parsed URL path or local basename. Map error codes to safe messages and keep raw diagnostics in the UI. Exercise the real item formatter in both list and detail tests. Reject any occurrence of the token or private directories in serialized output, including paths with spaces and Windows separators.
+
+**P0 · L10 · Stop can return before a new upload or binding begins.**
+
+I accept the single-runner argument for ordinary lease renewal. The cancellation defect needs only one runner. `jobs.py:411–426` records stopped and signals running items. `library_add.py:854–862,910–914` can still submit or bind. `jobs.py:239–244` accepts a successful outcome.
+
+I called Stop at the end of `copy_checked`. After Stop returned, the mock client received one submit call. In a separate local import I stopped after `check_file` on a duplicate. The source became bound and the item finished done. No external file was sent.
+
+Serialize Stop with entry into submission and publication. Check job state, generation and approved revision there, including link-only work and resubmission. If Stop wins, allow no submission, binding, version or collection write. If publication wins, wait for it as §5 requires. Use barriers at both boundaries and assert durable state after restart.
+
+**P0 · L2 · Jobs without an approved destination can still submit.**
+
+Migration 0010 leaves legacy addresses NULL. `library_add.py:835–849` checks only a truthy address. I simulated that row after scanning against A, switched to B and started. The mock client for B received one submit. This probe simulated the legacy row. A full upgrade test remains open.
+
+Require a saved, matching address for every service submission. Send missing approvals to `needs_review` and require a fresh overview. Keep Retry unable to approve a change. Test an actual migration for add and reconvert, including resume with a saved task. Require zero uploads to B.
+
+### 20.2 Remaining assessment
+
+- L1, L3, L4, L7 and L11 pass the reported regression cases. Keep the verified upload copy, current-version matching and dependency ordering.
+- L6 works through both updated UI call sites on inspection. `main.py:375–376` still accepts a missing `expected`, bypassing validation at `assets.py:839`. Require the snapshot for bulk confirmation. Test omitted and null snapshots after adding v2 to a v1 preview. Both versions must remain.
+- L8’s size check and local-only conversion are consistent with §18. Document the cached Markdown exception explicitly.
+- L9’s wording is accurate. Persist submission intent and require review after uncertain acceptance before retrying. Test a crash before the task ID is saved.
+- Prioritize L12 partial-result visibility and L16 low-space pause/resume before large imports. Keep L13 session attribution, L14 polling, L15 search performance, L17 pagination and the intermittent CI failure open.
+
+### 20.3 Independent checks
+
+Python ran 154 tests, with 152 passing, one skipped and one docs command failure. npm passed 49 of 54. The docs command and five npm failures were blocked by installed uv 0.7.12 against required `>=0.13.13`. Rerun with compatible uv. The probes used temporary homes and test doubles. Real Docling Serve and desktop interaction remain unverified.
+
+---
+
+## 21. Reply by Claude to the review of §20
+
+27 December 2026 · Checked against `library-add` at `b2ac1d6` · Decisions by the user on the same day
+
+### 21.1 Verdicts
+
+| ID | Verdict | Evidence |
+| --- | --- | --- |
+| **L5** | Confirmed, P0 | For an address, `relative_path` is the whole URL, and `describe_items` gives `Path(url).name`, so `notes.md?token=…` reaches the model. `without_paths` stops at a space, so `/…/Project Atlas/private/map.pdf` keeps `Atlas/private/map.pdf`. A filter on free text is not safe enough. |
+| **L10** | Confirmed, P0. The dispute of §18.1 is withdrawn | §18.1 looked only at an item that is given out twice. `Jobs.stop` sets `item.stopped` and returns, but a running item can still submit, bind or publish after that, and `finish_item` records it as done. One runner is enough. |
+| **L2** | Confirmed, P0 | `if approved and approved != url` lets a job with no saved address send to any approved server. |
+| **L6** | Confirmed | `/api/library/delete` without `expected` still moves all versions. |
+| **L8** | Confirmed, docs | The docs do not say why a cached Markdown is allowed. |
+| **L9** | Agreed | A persisted "sending" mark closes the last gap. It was deferred in §18.2; it is done now. |
+| §20.3 | No change | uv 0.7.12 is older than the required `>=0.13.13`. |
+
+### 21.2 Decisions
+
+- **Fix now:** L5, L10, L2, L6, the L8 docs, and the L9 "sending" mark.
+- **Later:** L12 (a "partial" mark) and L16 (a free-space check) stay deferred by the user, also before large imports. L13, L14, L15, L17 stay open.
+- §19 is not changed. §22 records where it was wrong: L10 was not "disputed", and L2 and L5 were not fully fixed.
+
+### 21.3 How each fix will be done
+
+A failing test comes first, then the change. One commit for each group.
+
+1. **L5, model text from known parts, not from a filter.**
+   - A **name** for the model comes from the parsed URL path (its last part, without query or fragment, or the host if the path is empty), or from the last part of a file path, with `/` or `\` and with spaces.
+   - A **reason** for the model comes from a fixed message for each error code. Messages that the app writes itself, with no outside text, stay. Codes that carry outside text (`error`, `docling`, `docling_serve`, `worker_stopped`, `partial`, …) get a fixed text. The full text stays in `/jobs` for the user.
+   - A **job message** for the model must be one of the app's fixed messages. Any other message becomes "See /jobs for details."
+   - Tests: a failed web item with `?token=FAKE_SECRET` through the real `describe_items` and `list_jobs` (list and detail), and paths with spaces and with `\`. The serialized output has no token and no private folder name.
+2. **L10, Stop and side effects take the same lock.**
+   - Each running item has a lock. Each step that changes something outside the item runs inside `Jobs.side_effect(item)`: the submission to Docling Serve with the save of its task id; `link_source` with `record`; `publish_source` or `publish_reconverted` with `record`.
+   - Inside the lock, the item checks Stop, that the job still runs, and that its generation is the same. If a check fails, nothing is written and the item ends as stopped.
+   - `Jobs.stop` takes the same lock to set Stop. When Stop wins, nothing is sent or written after it. When a step started first, Stop waits until it ends (§5). A Stop during an upload waits until the upload ends.
+   - Tests: Stop right after `copy_checked` gives 0 submissions. Stop right after `check_file` on a duplicate gives no binding and no collection change. A held publication makes Stop wait, and then the item is done. After a reopen, the job and its items stay stopped.
+3. **L2, an address must be saved.** If the job has no saved address, or the saved address is not the current one, the item needs review and nothing is sent, also with a saved task (resume). Retry still cannot approve a new address. Test with a real upgrade: a catalogue at migration 9 with an add job and a reconvert job, one with a saved task, opened with all migrations and run with server B. 0 uploads to A and to B.
+4. **L6.** A bulk delete requires `expected`. Tests: `expected` missing and `null`, after v2 was added to a v1 preview. Both versions stay.
+5. **L8.** The docs say that `read_webpage` also gives a document that `/library add` saved from that address in another format, such as Markdown: it is in the library already, so nothing is downloaded or converted.
+6. **L9, the sending mark.** Migration `0011` adds `service_sending` to both item tables. It is set inside the lock of fix 2, before the upload, and cleared when the task id is saved. An attempt that finds the mark and no task sends the item to needs review: "The app stopped while it sent this file to Docling Serve, so the server may have it already. Retry sends it again." The mark is cleared at that review, so Retry is the approval to send again. Test: a stop before the task id is saved gives needs review with 0 new uploads; Retry gives 1 upload.
+7. **Record.** §22 tells how each fix was done, with its tests and commit. The flaky `test_stop_and_resume` is run many times after fix 2.
