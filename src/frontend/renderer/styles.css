@@ -1074,10 +1074,26 @@ body {
   max-width: 1000px;
 }
 
-#asset-table h3 {
-  margin: 0.6rem 0 0.2rem;
+.table-about-body {
+  border-left: 2px solid var(--border);
+  margin: 0.3rem 0 0.6rem;
+  padding: 0.1rem 0 0.1rem 0.8rem;
 }
 
+.table-about summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.table-about .asset-version {
+  margin: 0.3rem 0;
+}
+
+.document-thumb.asset-rows {
+  font-size: 0.65rem;
+}
+
+.table-about,
 .table-sql {
   margin-top: 0.5rem;
   font-size: 0.86rem;

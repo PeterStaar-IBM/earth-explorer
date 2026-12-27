@@ -51,9 +51,9 @@ Type `/model` again after changing the file.
 
 ## Tables
 
-Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved as a table. Type `/assets` to see the tables, 50 at a time and the latest first, with the sessions that use them. **Show more** shows the next 50; if a table was saved in the meantime, **Refresh** shows it at the top.
+Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved as a table. Type `/assets` to see the tables, 50 at a time and the latest first: one row each, as in the Library, with its rows, columns, size and source, and its collections. **Show more** shows the next 50; if a table was saved in the meantime, **Refresh** shows it at the top.
 
-- **Open table** shows the rows, also from the chat. Click a column to sort by it.
+- **Click a row** to open the table, also from the chat. Click a column to sort by it. **About this table**, above its rows, shows its ID and license, its versions, the sessions that use it and its collections. The ⋯ menu of a row has Show on the globe, Add to a collection…, the versions, the sessions, Copy the ID, and Move to the trash….
 - **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table of properties with name, date, address, coordinate, price, type: apartment|house|ground and url". A table with the columns `latitude` and `longitude`, or a `coordinate` column, can be shown on the globe.
 - **Make your own tables with New table,** then add columns and rows. Columns can hold text, numbers, whole numbers, yes or no, dates, dates with a time, links, coordinates such as `46.54, 10.13`, or a choice of fixed options such as `rent, buy`. Values that don't fit are refused when you save, with the row and the column.
 - **Edit** changes the cells, adds and deletes rows, and renames, adds, deletes or changes columns. **Save** makes a new version; **Cancel** throws the changes away. In the app you can edit tables of up to 5,000 rows; in the chat ("raise the price of Casa Rossa to 450,000", "delete the rentals") up to 50,000.
@@ -63,7 +63,7 @@ Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved
 - **Click a bar or column of a chart to see its rows on the globe.** Click it again to see all rows. This works for histograms and bar charts of tables with a position.
 - **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
 - **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
-- **Delete moves a version to `.local/trash/`.** The app never empties this folder. To put a version back, see [data.md](data.md#the-trash).
+- **Move to the trash** moves a version to `.local/trash/` (from About this table), or all of them (from the ⋯ menu). The app never empties this folder. To put a version back, see [data.md](data.md#the-trash).
 - **Any session can use a table:** click **Show on the globe**.
 - **If a new search fails,** the model gets the older results, and is told so.
 

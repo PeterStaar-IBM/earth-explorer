@@ -106,7 +106,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/detail-view.js` | What the views share, as the Library first did it: the bar of a detail with ←, rows with a picture, a title, one line and a ⋯ menu, the menu, the pictures of first pages, and the way back (← , Escape, ⌘[ or Alt+←, the back button of a mouse) |
 | `src/frontend/renderer/panels/model-panel.js` | The Models view |
 | `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views |
-| `src/frontend/renderer/panels/asset-panel.js` | The Assets view |
+| `src/frontend/renderer/panels/asset-panel.js` | The Assets view: one row for each table with a ⋯ menu, as in the Library, and the page of a table with About this table |
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
 | `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its progress in pages or files and its files as rows of the Library, and Start, Stop, Resume and Retry |
 | `src/frontend/renderer/panels/collection-panel.js` | The Collections view, and the collections and **Add to collection…** of each card |
