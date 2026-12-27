@@ -1585,25 +1585,116 @@ body {
   margin-left: 0.3rem;
 }
 
-.job progress {
+/* One job: its name and state, the progress, the overview (folded after Start), and its items. */
+.job-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 0.6rem;
+}
+
+.job-head h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.job-details > .source-path {
+  margin: 0.2rem 0 0.8rem;
+}
+
+.job-progress {
+  margin: 0.6rem 0 0.8rem;
+}
+
+.job-progress progress {
   width: 100%;
+  height: 0.5rem;
   accent-color: var(--accent);
 }
 
+.job-progress p {
+  margin: 0.3rem 0 0;
+}
+
+.job-progress-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.job-overview {
+  margin: 0.4rem 0;
+}
+
+.job-overview p {
+  margin: 0.25rem 0;
+}
+
+details.job-overview summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.job-items-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.job-items-head h4 {
+  margin: 0.4rem 0;
+  font-weight: 600;
+}
+
 .job-items {
-  padding-left: 1.4rem;
+  list-style: none;
+  padding: 0;
+  margin: 0.3rem 0;
 }
 
 .job-item {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1.2rem minmax(0, auto) 1fr;
   gap: 0.6rem;
   align-items: baseline;
-  padding: 0.15rem 0;
+  padding: 0.2rem 0;
 }
 
-.job-item.failed .model-detail,
-.job-item.needs_review .model-detail {
+.job-item .job-mark {
+  color: var(--muted);
+  text-align: center;
+}
+
+.job-item.done .job-mark {
+  color: #7ee2a8;
+}
+
+.job-item.running .job-mark {
+  color: var(--accent);
+}
+
+.job-item.waiting,
+.job-item.planned {
+  color: var(--muted);
+}
+
+.job-item-name {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.job-item.failed .job-mark,
+.job-item.needs_review .job-mark,
+.job-item-reason {
   color: #ffb3a7;
+}
+
+.job-item-reason {
+  grid-column: 2 / -1;
+  margin: 0;
+  font-size: 0.9em;
 }
 
 .job-formats {
@@ -1619,9 +1710,8 @@ body {
   margin: 0.3rem 0;
 }
 
-.job-card progress {
-  width: 100%;
-  accent-color: var(--accent);
+.job-card .job-progress {
+  margin: 0.4rem 0;
 }
 
 .source-path {

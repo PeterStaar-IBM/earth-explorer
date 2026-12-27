@@ -499,6 +499,36 @@ UNCERTAIN_UPLOAD = ("Docling Serve may already have this file. No task ID was sa
                     "Retry sends the file again and may duplicate a conversion.")
 
 
+FINISHED_ITEMS = ("done", "failed", "needs_review")
+
+
+def job_progress(table: str, label: str, db: sqlite3.Connection, job_no: int) -> dict[str, Any] | None:
+    """How far a job that converts is: pages finished of the pages to convert, when every file to convert has a page
+    count, else files. The time left goes by the seconds of each page so far, as the pages of files differ; and the
+    files that are being converted now, with their pages."""
+    rows = db.execute(f"""
+        SELECT i.pages, j.state, {label} AS label, i.route FROM {table} i
+        JOIN job_items j ON j.job_no = i.job_no AND j.ordinal = i.ordinal
+        WHERE i.job_no = ? AND j.state != 'skipped'""", (job_no,)).fetchall()
+    converted = [row for row in rows if row["route"] not in ("link", None)]
+    if not converted:
+        return None
+    current = [{"name": last_name(row["label"]) if table == "library_add_items" else row["label"], "pages": row["pages"]}
+               for row in rows if row["state"] == "running"]
+    if not all(row["pages"] for row in converted):
+        return {"unit": "files", "done": sum(row["state"] in FINISHED_ITEMS for row in rows), "total": len(rows),
+                "current": current}
+    done = sum(row["pages"] for row in converted if row["state"] in FINISHED_ITEMS)
+    total = sum(row["pages"] for row in converted)
+    took = db.execute(f"""
+        SELECT sum((julianday(a.ended) - julianday(a.started)) * 86400), sum(i.pages) FROM job_attempts a
+        JOIN {table} i ON i.job_no = a.job_no AND i.ordinal = a.ordinal
+        WHERE a.job_no = ? AND a.outcome = 'done' AND i.route NOT IN ('link') AND i.pages""", (job_no,)).fetchone()
+    left = sum(row["pages"] for row in converted if row["state"] not in FINISHED_ITEMS and row["state"] != "stopped")
+    seconds = round(took[0] / took[1] * left) if took[0] and took[1] and left else None
+    return {"unit": "pages", "done": done, "total": total, "seconds_left": seconds, "current": current}
+
+
 class LibraryAdd:
     """The kind library_add: its request, scan, overview and items."""
 
@@ -518,6 +548,7 @@ class LibraryAdd:
             stop=self.stop, worker=self.worker_of, dry_run=self.dry_run, describe_items=self.describe_items,
             select=self.select, ready=self.ready, restore_result=restore_publication,
             before_retry=partial(self.before_retry, "library_add"),
+            progress=partial(job_progress, "library_add_items", "i.relative_path"),
         )
 
     def before_retry(self, kind: str, db: sqlite3.Connection, job_no: int) -> None:
@@ -918,9 +949,11 @@ class LibraryAdd:
         described = {}
         for row in db.execute(f"SELECT * FROM library_add_items WHERE job_no = ? AND ordinal IN ({marks})",
                               (job_no, *ordinals)):
+            # The route is in the overview, for each format: a row says what differs from file to file.
             parts = [formats.describe(row["format"])["name"] if row["format"] else None,
+                     plural(row["pages"], "page") if row["pages"] else None,
                      size_text(row["bytes"]) if row["bytes"] is not None else None,
-                     ROUTES.get(row["route"]) if row["route"] else None]
+                     "already in the library" if row["route"] == "link" else None]
             described[row["ordinal"]] = {
                 # The path below its root (or the address) for the app; the name only for a model.
                 "label": row["relative_path"], "name": last_name(row["relative_path"]),
@@ -1303,6 +1336,8 @@ class LibraryReconvert:
             lane=self.lane, overview=self.overview, stop=adding.stop,
             worker=self.worker_of, describe_items=self.describe_items, restore_result=restore_publication,
             before_retry=partial(adding.before_retry, RECONVERT),
+            progress=partial(job_progress, "library_reconvert_items",
+                             "(SELECT title FROM assets a WHERE a.asset_id = i.asset_id)"),
         )
 
     def create(self, jobs: Jobs, payload: dict[str, Any], session_id: str | None = None) -> int:
@@ -1425,7 +1460,7 @@ class LibraryReconvert:
                 SELECT r.*, a.title FROM library_reconvert_items r JOIN assets a ON a.asset_id = r.asset_id
                 WHERE r.job_no = ? AND r.ordinal IN ({marks})""", (job_no, *ordinals)):
             parts = [formats.describe(row["format"])["name"] if row["format"] else None, f"version {row['number']}",
-                     ROUTES.get(row["route"]) if row["route"] else None]
+                     plural(row["pages"], "page") if row["pages"] else None]
             described[row["ordinal"]] = {
                 "label": row["title"], "name": row["title"], "detail": " · ".join(part for part in parts if part),
                 **({"asset": f"{row['asset_id'][:8]}_v{row['result_number']}", "asset_id": row["asset_id"],

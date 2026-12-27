@@ -439,7 +439,7 @@ class LibraryMoreTest(unittest.TestCase):
             self.assertTrue(made["docling"])
             self.assertNotIn("model", made)
         item = next(iter(self.items(job_no, self.reconverting.describe_items).values()))
-        self.assertEqual((item["asset"], item["detail"]), (f"{notes['id'][:8]}_v2", "Markdown · version 1 · in the app"))
+        self.assertEqual((item["asset"], item["detail"]), (f"{notes['id'][:8]}_v2", "Markdown · version 1"))
         # A document that was added as a DCLX has nothing to convert again.
         kept = self.root / "kept"
         kept.mkdir()

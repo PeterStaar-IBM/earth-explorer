@@ -173,10 +173,8 @@ const { createJobCard, endText, jobName, duration } = (() => {
           button("Cancel", "secondary", () => act("cancel", job)),
           button("Start", "", () => act("start", job))));
       } else if (job.state === "running") {
-        const bar = document.createElement("progress");
-        bar.max = Math.max(1, job.total);
-        bar.value = (job.counts.done ?? 0) + (job.counts.failed ?? 0) + (job.counts.needs_review ?? 0);
-        parts.push(create("p", "model-detail", jobLine(job)), bar,
+        // The bar and its line, as in the Jobs view; the title above already names the folder.
+        parts.push(progressBlock(job),
           create("div", "form-actions", button("Show", "text-button", () => onShow(number)),
             button("Stop", "text-button", () => act("stop", job))));
       }

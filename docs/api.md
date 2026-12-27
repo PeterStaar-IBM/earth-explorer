@@ -73,7 +73,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | Route | Input | Result |
 | --- | --- | --- |
 | `GET /api/jobs` | `kind`, `cursor`, `limit`, `hidden` | A page of jobs, newest first, each with its counts and an estimate of the time left. `hidden=true` also lists the cleared jobs |
-| `GET /api/jobs/{number}` | – | One job, with its overview and its `revision` |
+| `GET /api/jobs/{number}` | – | One job, with its overview and its `revision`. `progress` (also in the list): for a job that converts, `{"unit": "pages" or "files", "done", "total", "seconds_left", "current": [{"name", "pages"}]}`, or empty |
 | `GET /api/jobs/{number}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
 | `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …, "selection": …}` | `start` (needs the `revision` of the overview that was shown), `select` (a `selection` such as `{"formats": {"docx": false}}`, or `{"collection": "Tarim Basin"}` (empty for none), changes the overview and its revision), `cancel`, `stop`, `resume`, `retry`; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
 

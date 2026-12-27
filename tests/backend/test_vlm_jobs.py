@@ -348,5 +348,24 @@ class VlmJobTest(unittest.TestCase):
                          [report["id"]])
 
 
+    def test_progress_in_pages_when_every_file_to_convert_has_them(self):
+        samples.pdf(self.papers / "report.pdf")
+        samples.scanned_pdf(self.papers / "scan.pdf")
+        self.choice = MLX
+        self.installed["mlx"] = "0.8.6"
+        job_no = self.add("report.pdf", "scan.pdf", model="granite_docling_v2_2b")
+        progress = self.jobs.read(job_no)["progress"]
+        self.assertEqual({key: progress[key] for key in ("unit", "done", "total", "current")},
+                         {"unit": "pages", "done": 0, "total": 3, "current": []})
+        self.assertEqual(self.start(job_no)["state"], "done")
+        progress = self.jobs.read(job_no)["progress"]
+        self.assertEqual((progress["unit"], progress["done"], progress["total"], progress["seconds_left"]),
+                         ("pages", 3, 3, None))
+        # A file without pages to convert: files.
+        samples.make(self.papers, "md")
+        progress = self.jobs.read(self.add("notes.md", "report.pdf", model="granite_docling_v2_2b"))["progress"]
+        self.assertEqual((progress["unit"], progress["done"], progress["total"]), ("files", 0, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

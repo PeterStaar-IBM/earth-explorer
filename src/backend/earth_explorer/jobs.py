@@ -112,6 +112,9 @@ class Kind:
     restore_result: Callable[[sqlite3.Connection, sqlite3.Row], bool] | None = None
     # A change of what the overview selects, such as a format check box: returns the new revision (change_overview).
     select: Callable[["Jobs", int, Any], int] | None = None
+    # How far a job is, for its progress bar: {"unit", "done", "total", "seconds_left", "current"}, or None to count
+    # the items.
+    progress: Callable[[sqlite3.Connection, int], dict[str, Any] | None] | None = None
 
 
 def later(delta: timedelta) -> str:
@@ -541,6 +544,7 @@ class Jobs:
             "hidden": job["hidden"] is not None, "counts": counts,
             "total": sum(count for state, count in counts.items() if state != "skipped"),
             "seconds_left": round(seconds[0] * open_count / lanes) if seconds[0] and open_count else None,
+            "progress": kind.progress(db, job["job_no"]) if kind and kind.progress else None,
         }
 
     def read(self, job_no: Any) -> dict[str, Any]:
