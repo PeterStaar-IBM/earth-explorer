@@ -75,18 +75,13 @@
           <header class="page-header"><h2>Sessions</h2></header>
           <p class="page-message" role="status"></p>
           <div id="session-list">
-            <table class="sessions">
-              <thead>
-                <tr><th scope="col">UUID</th><th scope="col">Started</th><th scope="col">Summary</th></tr>
-              </thead>
-              <tbody></tbody>
-            </table>
+            <div class="card-list document-rows"></div>
             <p class="model-detail page-file"></p>
           </div>
           <div id="session-details" hidden>
             <div class="detail-bar">
               <button id="close-session" type="button" class="detail-back" aria-label="All sessions" title="All sessions">←</button>
-              <div class="detail-heading"><h3></h3></div>
+              <div class="detail-heading"><h3></h3><p class="model-detail detail-origin"></p></div>
               <button id="expand-session" type="button" class="text-button">Expand all</button>
               <button id="continue-session" type="button">Continue</button>
             </div>

@@ -1,4 +1,4 @@
-// The Sessions view: a table of the saved sessions, and a timeline of the chosen one with its JSON.
+// The Sessions view: one row for each saved session, as in the Library, and a timeline of the chosen one with its JSON.
 
 function formatSize(bytes) {
   return bytes < 1_000_000 ? `${Math.max(1, Math.round(bytes / 1000))} KB` : `${(bytes / 1_000_000).toFixed(1)} MB`;
@@ -43,33 +43,48 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
   const message = element.querySelector(".page-message");
   const file = element.querySelector(".page-file");
   const list = element.querySelector("#session-list");
-  const rows = list.querySelector("tbody");
+  const rows = list.querySelector(".card-list");
   const details = element.querySelector("#session-details");
   const title = details.querySelector("h3");
   const timeline = details.querySelector(".timeline");
   const expand = details.querySelector("#expand-session");
   let latest = 0;
   const back = details.querySelector("#close-session");
-  const pager = createListPager(rows.closest("table"), { onMore: (cursor) => more(cursor), onRefresh: () => load() });
+  const pager = createListPager(rows, { onMore: (cursor) => more(cursor), onRefresh: () => load() });
+  // The menu of a row (detail-view.js).
+  const rowMenu = createRowMenu(element);
   // The session on screen, and its row.
   let opened = null;
 
-  function cell(...content) {
-    const node = document.createElement("td");
-    node.append(...content);
-    return node;
+  const dateTime = (time) => new Date(time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
+  function continueSession({ id, file, summary }) {
+    onOpen({ id: id ?? file, file, title: summary });
   }
 
+  // One row, as in the Library: the day it started as its picture, what it was about, one line with when it started
+  // and last changed, its ID and the window that has it open, and a menu.
   function drawRow(session) {
-    const row = document.createElement("tr");
-    const open = document.createElement("button");
-    open.type = "button";
-    open.className = "session-id";
-    open.textContent = session.id ?? "No ID (older session)";
-    const time = new Date(session.started).toLocaleString([], { dateStyle: "medium", timeStyle: "medium" });
-    row.append(cell(open), cell(time, isOpen(session.id) ? ` (${isOpen(session.id)})` : ""), cell(session.summary ?? "–"));
-    // Clicks on the button also arrive here.
-    row.addEventListener("click", () => show(session, open));
+    const started = new Date(session.started);
+    const day = Number.isNaN(started.getTime()) ? "–"
+      : started.toLocaleDateString("en", { month: "short", day: "numeric" }).toUpperCase();
+    const shortId = session.id?.slice(0, 8);
+    const openIn = isOpen(session.id);
+    const changed = session.updated && session.updated !== session.started ? `last change ${dateTime(session.updated)}` : null;
+    const row = listRow({
+      picture: labelPicture(day, "session-day"),
+      title: session.summary ?? "A session without a question",
+      line: [dateTime(session.started), changed, shortId ?? "no ID (older session)", openIn ? `open (${openIn})` : null]
+        .filter(Boolean).join(" · "),
+      onOpen: () => show(session, row.querySelector(".document-title")),
+      menu: (_, anchor) => rowMenu.open(anchor, [
+        { text: "Show the timeline", action: () => show(session, anchor) },
+        { text: "Continue", action: () => continueSession(session) },
+        ...(shortId ? [{ text: `Copy the ID (${shortId})`, action: () => navigator.clipboard.writeText(session.id)
+          .then(() => { message.textContent = `Copied ${session.id}.`; })
+          .catch((error) => { message.textContent = error.message; }) }] : []),
+      ]),
+    });
     return row;
   }
 
@@ -129,7 +144,9 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
         return;
       }
       opened = { session, button };
-      title.textContent = session.id ?? session.file;
+      title.textContent = session.summary ?? session.id ?? session.file;
+      details.querySelector(".detail-origin").textContent = [dateTime(session.started), session.id ?? session.file]
+        .join(" · ");
       timeline.replaceChildren(...entries.map((entry) => drawEntry(session, entry)));
       expand.textContent = "Expand all";
       list.hidden = true;
@@ -162,10 +179,7 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
     }
     expand.textContent = open ? "Collapse all" : "Expand all";
   });
-  details.querySelector("#continue-session").addEventListener("click", () => {
-    const { id, file, summary } = opened.session;
-    onOpen({ id: id ?? file, file, title: summary });
-  });
+  details.querySelector("#continue-session").addEventListener("click", () => continueSession(opened.session));
 
   // The first page of the sessions.
   async function load() {

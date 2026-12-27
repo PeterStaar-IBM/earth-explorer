@@ -149,7 +149,7 @@ Each session has its own chat, memory and map. The name above the chat is the fi
 - **Saved sessions continue where they stopped,** also after a restart. The model remembers the last 10 questions. Results that it found before the restart are still on the map, and it can use them again.
 - All sessions use the same model. Local servers such as Ollama often write one answer at a time, so another session may have to wait for its turn. Searches do run at the same time.
 
-Each session is saved as its own file in `.local/sessions/`. Type `/sessions` to see them, latest first and 50 at a time, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches. See [sessions.md](sessions.md) for the format.
+Each session is saved as its own file in `.local/sessions/`. Type `/sessions` to see them, latest first and 50 at a time: one row each, as in the Library, with its first question, when it started and last changed, and its ID. Click one to see what happened, step by step; its ⋯ menu also has Continue and Copy the ID. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches. See [sessions.md](sessions.md) for the format.
 
 ## Convert a PDF to Docling JSON
 
