@@ -220,6 +220,11 @@ class LibraryMoreTest(unittest.TestCase):
         self.assertEqual([version["number"] for version in self.assets.read(notes["id"])["versions"]], [1, 2])
         with self.assertRaisesRegex(AppError, "Nothing was moved"):
             delete_document(request, {"ids": [notes["id"][:8]], "expected": {}})
+        # Review §20 L6: without the versions that the confirmation showed, nothing moves.
+        for request_without in ({"ids": [notes["id"][:8]]}, {"ids": [notes["id"][:8]], "expected": None}):
+            with self.assertRaisesRegex(AppError, "Nothing was moved"):
+                delete_document(request, request_without)
+            self.assertEqual([version["number"] for version in self.assets.read(notes["id"])["versions"]], [1, 2])
         self.assertEqual(delete_document(request, {"ids": [notes["id"][:8]], "expected": {notes["id"]: [1, 2]}}),
                          {"result": {"moved": 2}})
         # One version from the Library view: refused while a job writes to the document.

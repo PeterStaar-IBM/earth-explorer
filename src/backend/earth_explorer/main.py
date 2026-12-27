@@ -350,7 +350,7 @@ async def document_table(request: Request, payload: dict[str, Any]) -> dict[str,
 @app.post("/api/library/delete")
 def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     """One version from the Library view ({"id", "version"}), or /library delete ({"ids", "version", "check"}):
-    with check, only what the confirmation shows; then "expected" names the versions that it showed."""
+    with check, only what the confirmation shows; then "expected" must name the versions that it showed."""
     store = request.app.state.assets
     if "ids" not in payload:
         # The same checks as /library delete, such as a job that writes to it.
@@ -372,8 +372,11 @@ def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]
                 "busy": store.busy_with(asset["id"]),
             })
         return {"result": {"documents": shown}}
+    # Only what the confirmation showed moves (review §20 L6).
+    if not isinstance(payload.get("expected"), dict):
+        raise AppError("The confirmation didn't say which versions it showed. Nothing was moved. Ask again.")
     return {"result": {"moved": store.delete_documents(payload.get("ids"), payload.get("version"),
-                                                      payload.get("expected"))}}
+                                                      payload["expected"])}}
 
 
 @app.post("/api/library/reconvert")
