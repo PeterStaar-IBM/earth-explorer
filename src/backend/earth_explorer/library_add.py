@@ -862,6 +862,9 @@ class LibraryAdd:
                 raise ItemFailed("Stopped.", "stopped") from None
             raise ItemFailed(str(error), "worker_stopped", worker_stopped=True) from None
         except ConversionFailed as error:
+            # The weights of the model that Start approved are gone: as a changed file, it needs review.
+            if error.code == "model_changed":
+                raise ItemFailed(str(error), "model_changed", review=True) from None
             raise ItemFailed(str(error), "docling") from None
         finally:
             with self.lock:

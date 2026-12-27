@@ -84,6 +84,58 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(time_text(600), "about 5 minutes")
 
 
+def default_vlm():
+    """The choice for granite_docling_v2_500m, the default preset (npm run setup -- --vlm), when it runs without an
+    installation: with MLX, or with transformers if EARTH_EXPLORER_TEST_VLM is 1, as that takes minutes. Else None."""
+    from earth_explorer import vlm_models
+
+    try:
+        choice = vlm_models.choose(vlm_models.DEFAULT)
+    except Exception:  # Not downloaded, or Docling's VLM packages not installed.
+        return None
+    if choice.install:
+        choice = choice.fallback
+    if choice and choice.engine == "transformers" and os.environ.get("EARTH_EXPLORER_TEST_VLM") != "1":
+        return None
+    return choice
+
+
+DEFAULT_VLM = default_vlm()
+
+
+@unittest.skipUnless(DEFAULT_VLM, "granite_docling_v2_500m is not ready with MLX: run npm run setup -- --vlm, or set "
+                                  "EARTH_EXPLORER_TEST_VLM=1 to test it with transformers")
+class VlmTest(unittest.TestCase):
+    """A real conversion with a vision-language model (plan of Docling's models, step 4)."""
+
+    def test_a_pdf_and_an_image_with_one_model(self):
+        from earth_explorer import converter
+
+        folder = Path(tempfile.mkdtemp())
+        samples.pdf(folder / "report.pdf")
+        samples.scanned_pdf(folder / "scan.pdf")
+        import pypdfium2
+
+        document = pypdfium2.PdfDocument(str(folder / "scan.pdf"))
+        document[0].render(scale=1.5).to_pil().save(folder / "scan.png")
+        document.close()
+        model = DEFAULT_VLM.request()
+        with mock.patch.object(pdf_models, "missing", return_value="The standard models are not needed."):
+            pdf = converter.convert_file(folder / "report.pdf", "pdf", folder / "report.dclx", model=model)
+            image = converter.convert_file(folder / "scan.png", "image", folder / "scan.dclx", model=model)
+        for found in (pdf, image):
+            self.assertEqual((found["pipeline"], found["model"], found["engine"], found["model_revision"]),
+                             ("vlm", "granite_docling_v2_500m", DEFAULT_VLM.engine, DEFAULT_VLM.revision))
+            self.assertTrue(found["engine_version"])
+        self.assertEqual((pdf["pages"], image["pages"]), (2, 1))
+        with zipfile.ZipFile(folder / "report.dclx") as archive:
+            self.assertTrue({"pages/1.png", "pages/2.png"} <= set(archive.namelist()))
+            self.assertIn("Basin", archive.read("document.xml").decode())
+        # One converter, and one pipeline with one model, for the PDF and the image.
+        used = converter.vlm_converter(**model)
+        self.assertEqual(len(used.initialized_pipelines), 1)
+
+
 @unittest.skipUnless(MODELS, NO_MODELS)
 class PdfTest(unittest.TestCase):
     worker: Worker

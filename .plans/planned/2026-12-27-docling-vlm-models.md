@@ -271,7 +271,7 @@ Each conversion records **what made it**, in `conversions` (migration `0012_mode
 
 ## 4. Steps
 
-Done so far: steps 0 to 3 (27 December 2026).
+Done so far: steps 0 to 4 (27 December 2026).
 
 0. **Done:** the lock (commits `0506d79` and `62d1353`).
    - `transformers` 5.27.1, without the cap of `gliner2`;
@@ -298,7 +298,23 @@ Done so far: steps 0 to 3 (27 December 2026).
    Then an offline PDF and an image after `--vlm` alone, without `--pdf`; then again after a plain `npm run setup`.
 4. **The worker** (§3.3): the request's choice, explicit engine options, one converter for PDFs and images, the converter cache and the ending of the worker by key, and memory and time for each request.
    - Measure the seconds per page of `granite_docling_v2_500m` and `granite_docling_v2_2b` on `CnC-Reservoirs/expansn101`, with MLX and with transformers.
-   - Tests: a fake worker for the limits and the key; a real conversion with `smoldocling` (the smallest; skipped when it is not downloaded); a PDF and then an image with the same preset load the model once; a changed revision fails with `needs_review`.
+   - Tests: a fake worker for the limits and the key; a real conversion with `granite_docling_v2_500m`, the default (skipped when it is not downloaded, or when only transformers can run it, as that takes minutes; `EARTH_EXPLORER_TEST_VLM=1` runs it then); a PDF and then an image with the same preset load the model once; a changed revision fails with `needs_review`.
+
+   **Done.** The Granite Docling v2 models are the default and what the tests use; `smoldocling` is not tested.
+   - The worker ends itself when the next PDF or image needs other models (the standard pipeline, or a VLM at other weights), and keeps them for the same models and for formats that load none.
+   - Weights that are gone fail with the code `model_changed`, which the job marks as needing review. The standard pipeline is never used in their place.
+   - The limits of one file follow the size of the weights: memory, three times the weights and 4 GB, at most 75 % of the computer's; time, three times the load and the pages at the measured rate, at least 10 minutes. Step 5 passes them for each file.
+   - Measured on patos, pages 2 to 11, on an Apple M-series computer with 64 GB (warm: the second 5 pages, after loading):
+
+     | Preset | Engine | Load | Warm s/page | Peak memory | Limit |
+     |---|---|---|---|---|---|
+     | `granite_docling_v2_500m` | MLX | ~7 s | 2.7 | 2.0 GB | 7.2 GB |
+     | `granite_docling_v2_500m` | transformers | ~14 s | 28.7 | 3.1 GB | 7.2 GB |
+     | `granite_docling_v2_2b` | MLX | ~9 s | 6.4 | 5.5 GB | 19 GB |
+     | `granite_docling_v2_2b` | transformers | ~76 s | 115.6 | 7.7 GB | 19 GB |
+
+     MLX is 10 to 18 times faster: the overview must say when a job will run with transformers, and how long it may take.
+   - The warning of macOS about `libavdevice` in both `cv2` and `av` caused no crash in about 40 minutes of conversions.
 5. **Jobs** (§3.5, §3.2): `--model` in `read_request`, the choice in the scan and the options, `route_for`, the overview lines and the estimate, the installation as the job's first step with its fallback, and `run`, for add and reconvert. Tests:
    - routing with and without a choice;
    - `--via app` refused;

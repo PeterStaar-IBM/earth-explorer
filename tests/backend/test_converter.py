@@ -12,8 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 import samples
-from earth_explorer import formats, pdf_models, workers
-from earth_explorer.converter import ConversionError, convert_file, original_in
+from earth_explorer import formats, pdf_models, vlm_models, workers
+from earth_explorer.converter import ConversionError, convert_file, made_by, original_in
 from earth_explorer.formats import GROUPS, TEXT, detect, formats_named
 from earth_explorer.settings import AppError
 from earth_explorer.workers import ConversionFailed, Worker, WorkerStopped
@@ -142,6 +142,24 @@ class ConvertTest(Folder):
         with self.assertRaisesRegex(ConversionError, "can't read audio files yet"):
             convert_file(self.folder / "broken.docx", "audio", self.folder / "z.dclx")
 
+    def test_a_model_whose_weights_are_gone_needs_review(self):
+        # The job saved the exact weights: when they are not in the cache, Docling is not asked, and the standard
+        # pipeline is not used in their place (plan of Docling's models, §3.3). Its models are not needed either.
+        model = {"preset": "granite_docling_v2_2b", "engine": "mlx", "repo": "ibm-granite/granite-docling-v2-2b",
+                 "revision": "1" * 40}
+        with mock.patch.object(vlm_models, "hub_cache", return_value=self.folder), \
+                mock.patch.object(pdf_models, "missing", return_value="PDFs and images need Docling's models."), \
+                self.assertRaises(ConversionError) as failed:
+            convert_file(self.folder / "broken.docx", "pdf", self.folder / "z.dclx", model=model)
+        self.assertEqual(failed.exception.code, "model_changed")
+        self.assertIn("ibm-granite/granite-docling-v2-2b at 111111111111 is not in the cache", str(failed.exception))
+        with mock.patch.object(vlm_models, "installed_version", return_value="0.8.6"):
+            self.assertEqual(made_by("pdf", model), {
+                "pipeline": "vlm", "model": "granite_docling_v2_2b", "model_repo": "ibm-granite/granite-docling-v2-2b",
+                "model_revision": "1" * 40, "engine": "mlx", "engine_version": "0.8.6", "reported": "app"})
+        # A model is only for PDFs and images.
+        self.assertEqual(made_by("docx", model), {"pipeline": "simple", "reported": "app"})
+
 
 class WorkerTest(Folder):
     def fake(self, body, memory_limit=workers.MEMORY_LIMIT):
@@ -225,6 +243,44 @@ class WorkerTest(Folder):
             self.assertEqual(worker.convert(Path("b.pdf"), "pdf", Path("x"), 30)["title"], "b.pdf")
         # Two lines on stdout: the two answers.
         self.assertEqual(read.call_count, 2)
+
+    def test_one_set_of_models_at_a_time(self):
+        # Plan of Docling's models, §3.3: the worker is ended when the next PDF or image needs other models, in both
+        # directions, and kept for the same models and for formats that load none.
+        worker = self.fake('''
+            print(json.dumps({"id": request["id"], "ok": True, "pid": os.getpid(), "model": request.get("model")}),
+                  flush=True)
+            ''')
+        v2 = {"preset": "granite_docling_v2_2b", "engine": "mlx", "repo": "ibm-granite/granite-docling-v2-2b",
+              "revision": "1" * 40}
+        other = {**v2, "revision": "2" * 40}
+
+        def run(name, model=None):
+            found = worker.convert(Path(f"x.{name}"), name, Path("x"), 10, model=model)
+            return found["pid"], found["model"]
+
+        standard, _ = run("pdf")
+        self.assertEqual(run("image")[0], standard)
+        first, sent = run("pdf", v2)
+        self.assertNotEqual(first, standard)
+        self.assertEqual(sent, v2)
+        self.assertEqual(run("image", v2)[0], first)
+        self.assertEqual(run("docx")[0], first)
+        second = run("pdf", other)[0]
+        self.assertNotEqual(second, first)
+        self.assertNotEqual(run("pdf")[0], second)
+
+    def test_a_limit_of_memory_for_one_file_and_the_code_of_a_failure(self):
+        worker = self.fake('''
+            if request["source"] == "big":
+                time.sleep(30)
+            print(json.dumps({"id": request["id"], "ok": False, "error": "Gone.", "code": "model_changed"}), flush=True)
+            ''')
+        with self.assertRaises(ConversionFailed) as failed:
+            worker.convert(Path("small"), "pdf", Path("x"), 10)
+        self.assertEqual((str(failed.exception), failed.exception.code), ("Gone.", "model_changed"))
+        with self.assertRaisesRegex(WorkerStopped, "used more than 0 GB of memory"):
+            worker.convert(Path("big"), "pdf", Path("x"), 20, memory_limit=1024)
 
     def test_the_time_limit_ends_the_worker_and_what_it_started(self):
         worker = self.fake('''

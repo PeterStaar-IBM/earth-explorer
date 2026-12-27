@@ -117,5 +117,29 @@ class VlmModelsTest(unittest.TestCase):
         self.assertIsNone(vlm_models.snapshot(V2, OTHER))
 
 
+    def test_the_limits_of_one_file_follow_the_weights(self):
+        # Plan of Docling's models, §3.3: memory and time for one file, from the size of the weights in the cache.
+        self.download(V2)
+        (self.cache / f"models--{V2.replace('/', '--')}" / "snapshots" / COMMIT / "model.safetensors").write_bytes(
+            b"w" * (2 * 1024 ** 2))
+        gb = 2 / 1024
+        mlx = {"preset": "granite_docling_v2_2b", "engine": "mlx", "repo": V2, "revision": COMMIT}
+        least = 1024 ** 3
+        with mock.patch.object(vlm_models, "physical_memory", return_value=64 * 1024 ** 3):
+            self.assertEqual(vlm_models.memory_limit(mlx, least), 3 * 2 * 1024 ** 2 + vlm_models.MEMORY_MARGIN)
+            # Never less than the standard pipeline's, and never more than a share of the computer's memory.
+            self.assertEqual(vlm_models.memory_limit(mlx, 50 * 1024 ** 3), 50 * 1024 ** 3)
+        with mock.patch.object(vlm_models, "physical_memory", return_value=4 * 1024 ** 3):
+            self.assertEqual(vlm_models.memory_limit(mlx, least), 3 * 1024 ** 3)
+        self.assertEqual(vlm_models.seconds_for(mlx, None), vlm_models.UNKNOWN_PAGES_SECONDS)
+        self.assertEqual(vlm_models.seconds_for(mlx, 1), vlm_models.LEAST_SECONDS)
+        self.assertAlmostEqual(vlm_models.seconds_for(mlx, 1000), 3 * (20 + 15 * gb + 1000 * (1.7 + 0.95 * gb)))
+        transformers = {**mlx, "engine": "transformers"}
+        self.assertGreater(vlm_models.seconds_for(transformers, 1000), 2 * vlm_models.seconds_for(mlx, 1000))
+        # Weights that are gone: the limits of a model of no size, as the conversion fails on them anyway.
+        gone = {**mlx, "revision": OTHER}
+        self.assertEqual(vlm_models.memory_limit(gone, least), max(least, vlm_models.MEMORY_MARGIN))
+
+
 if __name__ == "__main__":
     unittest.main()

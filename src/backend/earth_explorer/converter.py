@@ -4,9 +4,12 @@ Docling runs here, and not in the backend: a conversion can take minutes, use mu
 a bad file. The backend (workers.py) starts this process, sends one request as a JSON line on stdin, and reads one
 answer as a JSON line on stdout. The process stops when its stdin closes, so it stops with the backend.
 
-A request: {"id": <number>, "source": <path>, "format": <name in formats.py>, "target": <path of the DCLX to write>}
+A request: {"id": <number>, "source": <path>, "format": <name in formats.py>, "target": <path of the DCLX to write>,
+            "model": {"preset", "engine", "repo", "revision"}, only for a PDF or an image with a VLM}
 An answer: {"id": <the request's>, "ok": true, "title", "pages", "texts", "tables", "status", "warnings",
-            "original_sha256", "original_bytes", "docling", "docling_core"}, or {"id", "ok": false, "error": <a sentence>}
+            "original_sha256", "original_bytes", "docling", "docling_core", and how it was made: "pipeline", "model",
+            "model_repo", "model_revision", "engine", "engine_version", "reported"},
+            or {"id", "ok": false, "error": <a sentence>, "code": <only for some errors, such as model_changed>}
 Only answers go to stdout; anything else written there goes to stderr, the worker's log.
 """
 
@@ -33,7 +36,16 @@ MAX_WARNINGS = 20
 
 
 class ConversionError(Exception):
-    """A conversion that failed, with a sentence for the user."""
+    """A conversion that failed, with a sentence for the user. code: what the job does with it, such as
+    model_changed, which needs review."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+MODEL_CHANGED = ("The weights of the model changed, or are gone, since the overview: {repo} at {revision} is not in "
+                 "the cache. Add it again to see the model in an overview.")
 
 
 def package_version(name: str) -> str | None:
@@ -141,9 +153,50 @@ def counts(document: Any) -> dict[str, Any]:
     return {"pages": len(document.pages) or None, "texts": len(document.texts), "tables": len(document.tables)}
 
 
-def made_by(name: str) -> dict[str, Any]:
+@cache
+def vlm_converter(preset: str, engine: str, repo: str, revision: str) -> Any:
+    """One converter for PDFs and images with a VLM preset, so that a PDF and then an image load the model once. The
+    engine is the app's choice, never Docling's automatic one, and the weights are the exact commit that the job saved
+    (plan of Docling's models, §3.3)."""
+    from docling.backend.image_backend import ImageDocumentBackend
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import VlmConvertOptions, VlmPipelineOptions
+    from docling.datamodel.stage_model_specs import EngineModelConfig
+    from docling.datamodel.vlm_engine_options import MlxVlmEngineOptions, TransformersVlmEngineOptions
+    from docling.document_converter import DocumentConverter, ImageFormatOption, PdfFormatOption
+    from docling.pipeline.vlm_pipeline import VlmPipeline
+
+    from earth_explorer.vlm_models import engine_type
+
+    options = VlmConvertOptions.from_preset(preset)
+    # A copy: the change of the weights stays in this converter.
+    spec = options.model_spec = options.model_spec.model_copy(deep=True)
+    kind = engine_type(engine)
+    current = spec.engine_overrides.get(kind)
+    spec.engine_overrides[kind] = (current.model_copy(update={"repo_id": repo, "revision": revision}) if current
+                                   else EngineModelConfig(repo_id=repo, revision=revision))
+    options.engine_options = MlxVlmEngineOptions() if engine == "mlx" else TransformersVlmEngineOptions()
+    pipeline = VlmPipelineOptions(vlm_options=options, generate_page_images=True, images_scale=PAGE_IMAGE_SCALE)
+    return DocumentConverter(
+        allowed_formats=[InputFormat.PDF, InputFormat.IMAGE],
+        format_options={
+            InputFormat.PDF: PdfFormatOption(pipeline_cls=VlmPipeline, pipeline_options=pipeline),
+            # As Docling's command line: an image is read as one page.
+            InputFormat.IMAGE: ImageFormatOption(pipeline_cls=VlmPipeline, pipeline_options=pipeline,
+                                                 backend=ImageDocumentBackend),
+        },
+    )
+
+
+def made_by(name: str, model: dict[str, str] | None = None) -> dict[str, Any]:
     """How the app converts a format, as a version records it (plan of Docling's models, §3.6)."""
     group = GROUP_OF.get(name)
+    if group == PAGES and model:
+        from earth_explorer.vlm_models import installed_version
+
+        return {"pipeline": "vlm", "model": model["preset"], "model_repo": model["repo"],
+                "model_revision": model["revision"], "engine": model["engine"],
+                "engine_version": installed_version(model["engine"]), "reported": "app"}
     if group == "doclang":
         return {"pipeline": "import", "reported": "app"}
     if group == PAGES:
@@ -154,10 +207,12 @@ def made_by(name: str) -> dict[str, Any]:
     return {"pipeline": "simple", "reported": "app"}
 
 
-def convert_file(source: Path, name: str, target: Path, web_page: bool = False) -> dict[str, Any]:
+def convert_file(source: Path, name: str, target: Path, web_page: bool = False,
+                 model: dict[str, str] | None = None) -> dict[str, Any]:
     """Converts one file to a DCLX at target, with the original inside. Returns what the version records.
 
     web_page: HTML from an address, of which Docling reads only the content, without menus, as read_webpage does.
+    model: for a PDF or an image, the VLM that the job chose (vlm_models.Choice.request()), else the standard pipeline.
     """
     if name == "dclx":
         # Already DocLang: kept as it is, after a check that it opens.
@@ -169,7 +224,14 @@ def convert_file(source: Path, name: str, target: Path, web_page: bool = False) 
                 "original_sha256": sha256, "original_bytes": size, **versions(), **made_by(name)}
     if GROUP_OF.get(name) not in (TEXT, "doclang", PAGES):
         raise ConversionError(f"Docling in the app can't read {name} files yet.")
-    if GROUP_OF.get(name) == PAGES:
+    model = model if GROUP_OF.get(name) == PAGES else None
+    if model:
+        from earth_explorer.vlm_models import snapshot
+
+        if not snapshot(model["repo"], model["revision"]):
+            raise ConversionError(MODEL_CHANGED.format(repo=model["repo"], revision=model["revision"][:12]),
+                                  "model_changed")
+    elif GROUP_OF.get(name) == PAGES:
         from earth_explorer.pdf_models import missing
 
         if missing():
@@ -188,7 +250,8 @@ def convert_file(source: Path, name: str, target: Path, web_page: bool = False) 
             stream = DocumentStream(name=source.name, stream=BytesIO(main_content(page)))
             result = converter_for(name).convert(stream, raises_on_error=False)
         else:
-            result = converter_for(name).convert(source, raises_on_error=False)
+            converter = vlm_converter(**model) if model else converter_for(name)
+            result = converter.convert(source, raises_on_error=False)
     except Exception as error:  # Docling has many errors of its own.
         raise ConversionError(f"Docling could not read this file. {str(error)[:300]}") from error
     if result.status not in (ConversionStatus.SUCCESS, ConversionStatus.PARTIAL_SUCCESS):
@@ -207,7 +270,7 @@ def convert_file(source: Path, name: str, target: Path, web_page: bool = False) 
         **counts(document), "title": title,
         "status": "success" if result.status == ConversionStatus.SUCCESS else "partial",
         "warnings": [item.error_message[:300] for item in result.errors][:MAX_WARNINGS],
-        "original_sha256": sha256, "original_bytes": size, **versions(), **made_by(name),
+        "original_sha256": sha256, "original_bytes": size, **versions(), **made_by(name, model),
     }
 
 
@@ -242,9 +305,9 @@ def versions() -> dict[str, str | None]:
 def answer(request: dict[str, Any]) -> dict[str, Any]:
     try:
         found = convert_file(Path(request["source"]), request["format"], Path(request["target"]),
-                             bool(request.get("web_page")))
+                             bool(request.get("web_page")), request.get("model"))
     except ConversionError as error:
-        return {"ok": False, "error": str(error)}
+        return {"ok": False, "error": str(error), **({"code": error.code} if error.code else {})}
     except Exception as error:  # Anything else is a failed file, not a stopped worker.
         return {"ok": False, "error": f"Docling could not read this file. {type(error).__name__}: {str(error)[:300]}"}
     return {"ok": True, **found}

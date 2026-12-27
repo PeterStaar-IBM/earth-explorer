@@ -16,6 +16,7 @@ import difflib
 import importlib.metadata
 import importlib.util
 import json
+import os
 import platform
 import re
 import sys
@@ -36,6 +37,22 @@ BACKEND = ("docling_parse", "pypdfium2")
 # The distribution of each engine, for its version.
 DISTRIBUTIONS = {"mlx": "mlx-vlm", "transformers": "transformers"}
 COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+# The limits of one file with a VLM (plan §3.3). Memory: the weights, three times, and room for the pages, at most a
+# share of the computer's memory. Time: the pages at the rate of the engine, with a margin, and at least the limit of
+# the standard pipeline; a fixed limit when the pages are not known.
+MEMORY_PER_WEIGHT = 3
+MEMORY_MARGIN = 4 * 1024 ** 3
+MEMORY_SHARE = 0.75
+TIME_MARGIN = 3
+LEAST_SECONDS = 600
+UNKNOWN_PAGES_SECONDS = 3600
+# Seconds for each page: a base and a share for each GB of weights, as measured in step 4 on an Apple M-series
+# computer with granite_docling_v2_500m (1.07 GB) and granite_docling_v2_2b (5.0 GB): with MLX 2.7 and 6.4 s a page,
+# with transformers 28.7 and 115.6 s. Loading took up to 15 s for each GB.
+SECONDS_PER_PAGE = {"mlx": (1.7, 0.95), "transformers": (5.0, 22.0)}
+SECONDS_TO_LOAD = (20.0, 15.0)
 
 
 class Unavailable(Exception):
@@ -143,6 +160,38 @@ def snapshot(repo: str, revision: str) -> tuple[str, Path] | None:
     elif not any(path.is_file() for path in files.glob("*.safetensors")):
         return None
     return commit, files
+
+
+def weights_bytes(repo: str, revision: str) -> int:
+    """The size of a model's weights in the cache, or 0 when they are not there."""
+    found = snapshot(repo, revision)
+    if not found:
+        return 0
+    return sum(path.stat().st_size for path in found[1].iterdir() if path.suffix == ".safetensors" and path.is_file())
+
+
+def physical_memory() -> int:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (ValueError, OSError, AttributeError):
+        return 16 * 1024 ** 3
+
+
+def memory_limit(model: dict[str, str], least: int) -> int:
+    """The memory that the worker may use for one file with this model: least is the limit of the standard
+    pipeline."""
+    wanted = MEMORY_PER_WEIGHT * weights_bytes(model["repo"], model["revision"]) + MEMORY_MARGIN
+    return max(least, min(wanted, int(MEMORY_SHARE * physical_memory())))
+
+
+def seconds_for(model: dict[str, str], pages: int | None) -> float:
+    """The time that one file may take with this model."""
+    if not pages:
+        return UNKNOWN_PAGES_SECONDS
+    gb = weights_bytes(model["repo"], model["revision"]) / 1024 ** 3
+    base, per_gb = SECONDS_PER_PAGE[model["engine"]]
+    load = SECONDS_TO_LOAD[0] + SECONDS_TO_LOAD[1] * gb
+    return max(LEAST_SECONDS, TIME_MARGIN * (load + pages * (base + per_gb * gb)))
 
 
 def installed_version(engine: str) -> str | None:

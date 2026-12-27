@@ -17,6 +17,8 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from earth_explorer.formats import GROUP_OF, PAGES
+
 # The folder that has the package earth_explorer, so that python -m earth_explorer.converter finds it.
 BACKEND = Path(__file__).resolve().parent.parent
 COMMAND = (sys.executable, "-m", "earth_explorer.converter")
@@ -34,7 +36,12 @@ CHECK_EVERY = 0.5
 
 
 class ConversionFailed(Exception):
-    """A file that could not be converted, with a sentence for the user. The worker goes on with the next file."""
+    """A file that could not be converted, with a sentence for the user. The worker goes on with the next file. code:
+    what the job does with it, such as model_changed, which needs review."""
+
+    def __init__(self, message: str, code: str | None = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class WorkerStopped(ConversionFailed):
@@ -69,6 +76,8 @@ class Worker:
         # The number of the last request, and what was read of stdout after the last answer.
         self.requests = 0
         self.unread = b""
+        # The models that the worker has loaded: the standard pipeline, or a VLM at its exact weights (models_of).
+        self.loaded: tuple[str, ...] | None = None
         # One file at a time.
         self.lock = Lock()
 
@@ -83,27 +92,34 @@ class Worker:
             )
         return self.process
 
-    def convert(self, source: Path, format_name: str, target: Path, seconds: float,
-                web_page: bool = False) -> dict[str, Any]:
-        """Converts one file; web_page for HTML from an address. Raises ConversionFailed with a sentence when it
-        can't."""
+    def convert(self, source: Path, format_name: str, target: Path, seconds: float, web_page: bool = False,
+                model: dict[str, str] | None = None, memory_limit: int | None = None) -> dict[str, Any]:
+        """Converts one file; web_page for HTML from an address; model, the VLM for a PDF or an image. memory_limit
+        replaces the worker's for this file. Raises ConversionFailed with a sentence when it can't."""
         with self.lock:
+            # One set of models at a time: a worker that loaded others is ended first (plan of Docling's models, §3.3).
+            needed = models_of(format_name, model)
+            if needed and self.loaded and needed != self.loaded:
+                self.end()
             process = self.start()
+            if needed:
+                self.loaded = needed
             self.requests += 1
             request = {"id": self.requests, "source": str(source), "format": format_name, "target": str(target),
-                       "web_page": web_page}
+                       "web_page": web_page, **({"model": model} if model else {})}
             try:
                 process.stdin.write(json.dumps(request) + "\n")
                 process.stdin.flush()
             except OSError:
                 self.end()
                 raise WorkerStopped("Docling stopped before it could read this file.") from None
-            answer = self.wait_for_answer(process, self.requests, seconds)
+            answer = self.wait_for_answer(process, self.requests, seconds, memory_limit or self.memory_limit)
         if not answer.pop("ok", False):
-            raise ConversionFailed(answer.get("error") or "Docling could not read this file.")
+            raise ConversionFailed(answer.get("error") or "Docling could not read this file.", answer.get("code"))
         return answer
 
-    def wait_for_answer(self, process: subprocess.Popen[str], number: int, seconds: float) -> dict[str, Any]:
+    def wait_for_answer(self, process: subprocess.Popen[str], number: int, seconds: float,
+                        memory_limit: int) -> dict[str, Any]:
         """The answer to request number. A line on stdout that is not that answer, such as a log line or the answer
         to an earlier request, goes to the log and is never taken for it."""
         started = time.monotonic()
@@ -129,16 +145,17 @@ class Worker:
                 if time.monotonic() - started > seconds:
                     self.end()
                     raise WorkerStopped(f"Docling took more than {limit_text(seconds)} on this file, and was stopped.")
-                if memory_of(process.pid) > self.memory_limit:
+                if memory_of(process.pid) > memory_limit:
                     self.end()
                     raise WorkerStopped(
-                        f"Docling used more than {self.memory_limit // 1024 ** 3} GB of memory on this file, "
+                        f"Docling used more than {memory_limit // 1024 ** 3} GB of memory on this file, "
                         "and was stopped.")
 
     def end(self) -> None:
         """Ends the worker and the programs that it started."""
         process, self.process = self.process, None
         self.unread = b""
+        self.loaded = None
         if process is None:
             return
         if process.poll() is None:
@@ -163,6 +180,16 @@ class Worker:
             except (OSError, subprocess.TimeoutExpired):
                 pass
         self.end()
+
+
+def models_of(format_name: str, model: dict[str, str] | None) -> tuple[str, ...] | None:
+    """The models that a file makes the worker load: for a PDF or an image, the standard pipeline or a VLM at its exact
+    weights. None for the other formats, which load none."""
+    if GROUP_OF.get(format_name) != PAGES:
+        return None
+    if model:
+        return ("vlm", model["engine"], model["repo"], model["revision"])
+    return ("standard",)
 
 
 def answer_of(line: bytes, number: int) -> dict[str, Any] | None:
