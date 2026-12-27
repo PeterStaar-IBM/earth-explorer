@@ -251,5 +251,60 @@ class VlmJobTest(unittest.TestCase):
                          [("standard", None, None), ("vlm", "granite_docling_v2_2b", "mlx")])
 
 
+    def reconvert(self, document, **options):
+        job_no = self.reconverting.create(self.jobs, {"ids": [document], "model": "granite_docling_v2_2b", **options})
+        # With every item skipped, there is nothing to start.
+        self.assertIn(self.jobs.wait(job_no), ("waiting_for_start", "done"))
+        with self.assets.catalogue.reading() as db:
+            overview = self.reconverting.overview(db, job_no)
+        state = self.jobs.items_page(job_no, describe=self.reconverting.describe_items)["items"][0]
+        return job_no, overview, (state["state"], state["code"])
+
+    def change_conversion(self, number, **values):
+        with closing(sqlite3.connect(paths.catalogue_file())) as db, db:
+            db.execute(f"UPDATE conversions SET {', '.join(f'{name} = ?' for name in values)} WHERE number = ?",
+                       (*values.values(), number))
+
+    def test_reconvert_skips_what_this_model_made_from_the_same_original(self):
+        # Plan of Docling's models, §3.7.
+        samples.pdf(self.papers / "report.pdf")
+        self.choice = MLX
+        self.installed["mlx"] = "0.8.6"
+        self.assertEqual(self.start(self.add("report.pdf", model="granite_docling_v2_2b"))["state"], "done")
+        [document] = self.assets.list_page("unstructured")["assets"]
+        short = document["id"][:8]
+        # The same preset, weights and engine: skipped, and the overview says so.
+        _, overview, state = self.reconvert(short)
+        self.assertEqual(state, ("skipped", "converted"))
+        self.assertIn("Skipped: 1 already converted with this model.", overview["lines"])
+        # --again converts anyway.
+        job_no, _, state = self.reconvert(short, again=True)
+        self.assertEqual(state, ("planned", None))
+        self.assertEqual(self.start(job_no)["state"], "done")
+        self.assertEqual(self.reconvert(short)[2], ("skipped", "converted"))
+        # Another engine is another conversion.
+        self.choice = TRANSFORMERS
+        self.assertEqual(self.reconvert(short)[2], ("planned", None))
+        self.choice = MLX
+        # Not when the earlier conversions were partial, or had an unknown revision.
+        for number in (1, 2):
+            self.change_conversion(number, status="partial")
+        self.assertEqual(self.reconvert(short)[2], ("planned", None))
+        self.change_conversion(2, status="success", model_revision=None)
+        self.assertEqual(self.reconvert(short)[2], ("planned", None))
+        self.change_conversion(2, model_revision="1" * 40)
+        self.assertEqual(self.reconvert(short)[2], ("skipped", "converted"))
+        # Without --model, reconvert always converts again.
+        job_no = self.reconverting.create(self.jobs, {"ids": [short], "via": "app"})
+        self.jobs.wait(job_no)
+        self.assertEqual(self.jobs.items_page(job_no)["items"][0]["state"], "skipped")  # No standard models here.
+        with mock.patch.object(pdf_models, "missing", return_value=None):
+            job_no = self.reconverting.create(self.jobs, {"ids": [short]})
+            self.jobs.wait(job_no)
+        self.assertEqual(self.jobs.items_page(job_no)["items"][0]["state"], "planned")
+        with self.assertRaisesRegex(AppError, "again is true or false"):
+            self.reconverting.create(self.jobs, {"ids": [short], "again": "yes"})
+
+
 if __name__ == "__main__":
     unittest.main()

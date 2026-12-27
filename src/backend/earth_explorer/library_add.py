@@ -58,6 +58,7 @@ SKIPPED = {
     "partial": "being written", "not_regular": "not a regular file", "unreadable": "can't be read",
     "too_many": "over the limit of 50,000 files", "data_home": "the data of Earth Explorer",
     "download_failed": "could not be downloaded", "unclear_format": "format not clear",
+    "converted": "already converted with this model",
 }
 # Downloads at the same time, and the folders in staging/ where they wait for Start.
 MAX_DOWNLOADS = 4
@@ -1222,6 +1223,22 @@ RECONVERT = "library_reconvert"
 EXTRACTED = "reconvert_"
 
 
+def converted_with(jobs: Jobs, asset_id: str, sha256: str, choice: vlm_models.Choice) -> int | None:
+    """The latest version of a document that this model made from the same original, fully (plan of Docling's models,
+    §3.7): the same preset, weights and engine, as another engine can give other output. An unknown revision never
+    matches. None when there is none, and the version must be converted."""
+    with jobs.catalogue.reading() as db:
+        found = db.execute("""
+            SELECT c.number FROM conversions c
+            JOIN acquisitions a ON a.asset_id = c.asset_id AND a.number = c.number
+            JOIN versions v ON v.asset_id = c.asset_id AND v.number = c.number
+            WHERE c.asset_id = ? AND v.state = 'live' AND a.original_sha256 = ? AND c.status = 'success'
+              AND c.pipeline = 'vlm' AND c.model = ? AND c.model_repo = ? AND c.model_revision = ? AND c.engine = ?
+            ORDER BY c.number DESC LIMIT 1""",
+            (asset_id, sha256, choice.preset, choice.repo, choice.revision, choice.engine)).fetchone()
+    return found[0] if found else None
+
+
 class LibraryReconvert:
     """The kind library_reconvert: converts the original inside a document's DCLX again, into a new version. It
     shares the worker of library_add, so that one Docling runs."""
@@ -1241,13 +1258,17 @@ class LibraryReconvert:
         if via not in (None, "app", "service"):
             raise AppError("--via is app or service.")
         model = read_model(payload)
+        again = payload.get("again", False)
+        if type(again) is not bool:
+            raise AppError("again is true or false.")
         found = self.assets.named_documents(payload.get("ids"), payload.get("version"))
         chosen = [(asset, numbers[-1]) for asset, numbers in found]
         self.adding.tidy(jobs)
         title = chosen[0][0]["title"] if len(chosen) == 1 else f"{chosen[0][0]['title']} and {plural(len(chosen) - 1, 'more', 'more')}"
 
         def setup(db: sqlite3.Connection, job_no: int) -> None:
-            db.execute("INSERT INTO library_reconvert_options (job_no, via, model) VALUES (?, ?, ?)", (job_no, via, model))
+            db.execute("INSERT INTO library_reconvert_options (job_no, via, model, again) VALUES (?, ?, ?, ?)",
+                       (job_no, via, model, int(again)))
             for ordinal, (asset, number) in enumerate(chosen, 1):
                 add_item(db, job_no, ordinal)
                 db.execute("INSERT INTO library_reconvert_items (job_no, ordinal, asset_id, number) VALUES (?, ?, ?, ?)",
@@ -1258,8 +1279,8 @@ class LibraryReconvert:
     def plan(self, jobs: Jobs, job_no: int) -> None:
         """Takes each original out of its DCLX, and finds its format and converter."""
         with jobs.catalogue.reading() as db:
-            via, model = db.execute("SELECT via, model FROM library_reconvert_options WHERE job_no = ?",
-                                    (job_no,)).fetchone()
+            via, model, again = db.execute("SELECT via, model, again FROM library_reconvert_options WHERE job_no = ?",
+                                           (job_no,)).fetchone()
             rows = db.execute("SELECT * FROM library_reconvert_items WHERE job_no = ? ORDER BY ordinal",
                               (job_no,)).fetchall()
         from earth_explorer.converter import ConversionError, extract_original, file_digest
@@ -1297,6 +1318,11 @@ class LibraryReconvert:
                 continue
             route, reason = route_for(detected.format, via, converters)
             state, code = ("planned", None) if route else ("skipped", "no_converter")
+            earlier = (converted_with(jobs, row["asset_id"], sha256, converters.choice)
+                       if route == "app_models" and converters.choice and not again else None)
+            if earlier:
+                state, code, reason = ("skipped", "converted", f"Version {earlier} was converted with this model "
+                                       "from the same original. Add --again to convert it anyway.")
             results.append((row["ordinal"], state, code, reason, detected.format, route, str(original),
                             page_count(original, detected.format) if route else None))
 
@@ -1334,7 +1360,7 @@ class LibraryReconvert:
             lines.append("Skipped: " + ", ".join(f"{count} {SKIPPED.get(code, code)}" for code, count in skipped.items()) + ".")
         done = sum(1 for row in rows if row["result_number"])
         return {"lines": lines, "collection": None, "outcomes": {"version": done} if done else {}, "formats": [],
-                "model": model_overview(options)}
+                "model": model_overview(options), "again": bool(options["again"])}
 
     def describe_items(self, db: sqlite3.Connection, job_no: int, ordinals: list[int]) -> dict[int, dict[str, Any]]:
         if not ordinals:

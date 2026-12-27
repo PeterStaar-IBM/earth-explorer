@@ -271,7 +271,7 @@ Each conversion records **what made it**, in `conversions` (migration `0012_mode
 
 ## 4. Steps
 
-Done so far: steps 0 to 5 (27 December 2026).
+Done so far: steps 0 to 6 (27 December 2026).
 
 0. **Done:** the lock (commits `0506d79` and `62d1353`).
    - `transformers` 5.27.1, without the cap of `gliner2`;
@@ -330,6 +330,8 @@ Done so far: steps 0 to 5 (27 December 2026).
    - The installation runs once for a job, before its first conversion with the model, holding the worker's lock with the worker ended. It is checked in a new process. When it fails: the fallback with a message on the job, or the items need review (`no_model`), and Retry installs again.
    - A real job on this Mac, in an environment with the group `vlm`: patos (45 pages) with `granite_docling_v2_500m` and MLX in 86 s (the overview said about 3 minutes). Its version records `vlm`, the preset, the commit `54ee2770`, `mlx` 0.8.6 and `app`.
 6. **Reconvert** (§3.7): the skipping rules and `--again`. Tests: same model, another engine, unknown revisions, a partial result, `--again`.
+
+   **Done** in the backend and the API (`again`). The skipped versions are counted as `already converted with this model`, with the version that the model made in the reason. A version in the trash never counts. `--again` in the command line comes with step 8.
 7. **Docling Serve** (§3.4): the form fields, the check of `/openapi.json`, the records marked `request`, and the time limit for waiting. Check the questions of §3.4 against a running Serve. Tests, with a fake server:
    - a server that ignores the fields;
    - one that refuses the preset;
