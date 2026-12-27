@@ -581,3 +581,142 @@ These replace the list in §14 where they differ.
 - If you want it: mark partial versions in the Library ("partial · 4 of 14 pages"), with their warnings under **Versions**, and one page count for both lines.
 - Report the naming of the original to doclang.
 - The Astra reviews (`2026-12-25-library-add-review-by-astra.md`, `2026-12-25-clean-layout-review-by-astra.md`) stay untracked in `.plans/planned/`.
+
+---
+
+## 17. Post-implementation review by Astra
+
+27 December 2026 · Reviewed commit `12c7504` · **Pending independent review by Claude**
+
+### 17.1 Scope, verification and recommendation
+
+**Recommendation for the reviewed revision — request changes before merging PR #2.** Resolve L1–L5 first. They affect control over external transfers, source identity and information sent to models. Establish correct source-to-version links before ontology ingestion depends on them.
+
+Keep the shared SQLite catalogue, typed migrations, worker isolation, conversion outside the store lock, publication receipts, revision counters and paged `list_assets`. The simplified Library, thumbnails and open-document context in §16.2 are useful improvements. Keep the protection against replacing a complete conversion with a partial conversion of the same input.
+
+- All 53 entries in `npm test` passed, including the Python suite invoked by the Node wrapper. The strict MkDocs build passed. The extra checks below exercised cases outside that suite.
+- Astra used disposable homes, controlled converters and a mock service client. No real files went to an external converter. The interactive Electron checks and live Docling Serve run reported in §16 were not repeated. Later picture and vision work is outside this review.
+- Links below point to the reviewed revision. §17.2 records observed behaviour. §17.3 distinguishes code-inspection risks and known limitations from reproduced failures. No corrective changes are implied by this entry.
+
+### 17.2 Reproduced failures and regression tests
+
+#### L1 · P0 · Changed bytes reach the upload client before verification
+
+Scan a Markdown file containing `# Begin`, replace it with `# Other` of equal length, then start the job. The mock submission received `# Other`. [LibraryAdd.run](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/library_add.py#L828) checks size before conversion and the embedded digest afterwards. Rejecting publication cannot retract an upload.
+
+**Fix and test.** Revise §6.2. Immediately before conversion, copy the approved input to private staging while hashing it. Recheck path eligibility and compare the digest with the manifest. On mismatch require review before invoking any converter. Convert and embed that same verified copy. Assert zero submissions and no new version for a same-length change. Repeat with a source change during staging.
+
+#### L2 · P0 · The approved job does not pin its server
+
+The [overview](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/library_add.py#L234) named `one.example`. Switching configuration to another approved endpoint before Start caused the mock [service client](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/library_add.py#L775) to use `two.example` with the same job revision. This and L1 were observed in the same controlled run.
+
+**Fix and test.** Bind the normalized endpoint and conversion profile to the approved manifest for imports and reconversions. Check both the approved destination and its current permission at Start, execution, retry and recovery. Changing either must invalidate approval before submission. Test endpoint-only and input-only changes independently, including two previously approved endpoints. Never persist a credential in the manifest.
+
+#### L3 · P0 · A historical digest can link to unrelated current content
+
+Import `a.md` containing Alpha as v1, update it to Bravo as v2, then import `b.md` containing Alpha. The job recorded a successful link to **v2, Bravo**. The bound current digest differed from the incoming file. [with_digest](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/store/sources.py#L71) searches every live version while the [link result](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/library_add.py#L836) uses the latest version. Collections follow the current version, so the discrepancy propagates.
+
+**Fix and test.** Require `q.number = a.current_number` for ordinary current-document deduplication. When only a historical version matches, create a separate logical item for the incoming content. Reuse a verified compatible artifact if useful. Assert that the bound source, reported version, collection member and incoming digest all agree. Include the same case with multiple candidate assets.
+
+#### L4 · P0 · A planned duplicate bypasses revalidation
+
+Import Alpha, scan another copy, then change the copy to Bravo before Start. The job completed and bound the changed file to Alpha. [link_source](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/assets.py#L1132) can mutate the binding before [the caller](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/library_add.py#L828) checks the source. Link and unchanged outcomes return early.
+
+**Fix and test.** Validate every selected source before changing bindings, acquisitions or collection membership. Re-evaluate identity under the writer after verification. Require renewed review if the planned association changes. Cover duplicate, unchanged-with-collection, missing and changed inputs. Assert no binding or membership change on failure.
+
+#### L5 · P0 · Model-facing job summaries expose local paths
+
+For a file outside the simulated user home, the actual `list_jobs` response contained its full absolute path. [Job creation](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/library_add.py#L319) uses the first source as the title. [job_for_model](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/tools.py#L1555) forwards that title and the job message. A shortened home path can also disclose private directory names.
+
+**Fix and test.** Construct model responses from allowlisted fields such as job number, kind, counts and state. Generate a neutral title. Map errors to safe explanations and sanitize any retained names, messages and URL parameters. Test both list and failed-item results with distinctive path components and mock secrets. Verify none survive in the serialized response.
+
+#### L6 · P1 · Delete can move versions absent from the confirmation
+
+Preview deletion of a document with v1, save v2, then confirm the original request. The preview listed one version and the store moved two. [The endpoint](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/main.py#L339) and [delete_documents](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/assets.py#L830) resolve the targets separately. The single-version UI path also calls the store directly without the same busy-job checks.
+
+**Fix and test.** Bind confirmation to an exact set of asset UUIDs and version numbers. Recheck that set and conflicting jobs under coordinated mutation before the first move. Require a new preview on change. Route both UI and command deletion through the same validation. Test a concurrent save, a job starting after preview and deletion from the version menu.
+
+#### L7 · P1 · Screen context combines an old reference with the current title
+
+Open Alpha v1 after Bravo v2 exists. [screen_note](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/models.py#L85) returned the v1 ID with the title Bravo. This affects the open-document feature in §16.2.
+
+**Fix and test.** Prefer the selected version's title, falling back to the asset title. Check viewer, model description, citations, source URL and page counts against the same version. Add a two-title integration test that inspects the actual model prompt and trace.
+
+#### L8 · P1 · Cached web reads bypass format checks
+
+A recently imported Markdown URL reached the cached document reader through [read_webpage](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/tools.py#L1360). The probe used a stub document reader to confirm dispatch. Inspection also found that the cache branch checks page count without checking the original byte limit. [save_pdf](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/tools.py#L1331) currently requires the local worker despite the approved-service fallback in §9.
+
+**Fix and test.** Share HTML/PDF eligibility and original-size and page limits between cache and download paths. Test cached Markdown, oversized PDFs, the exact limits and explicit refresh. Implement the approved fallback with L2 protections or explicitly document a local-only decision. Keep the model unable to approve a destination.
+
+### 17.3 Findings from code inspection and known limitations
+
+| ID | Finding | Proposed change and verification |
+| --- | --- | --- |
+| **L9 · P1** | §16.1 overstates remote submission guarantees. [Submission precedes saving the task ID](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/library_add.py#L787), and a forgotten task can trigger resubmission. Local publication receipts cannot prevent a second upload. | Record submission intent first. Reconnect to known tasks. Use server idempotency where available and surface uncertain acceptance before a potentially billable retry. Simulate a crash after acceptance but before saving the ID, plus an expired task. Correct the guarantee in §16. |
+| **L10 · P1** | [Generation validation](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/jobs.py#L219) occurs when recording the outcome, after the kind can already have published or changed bindings. The single-backend lock and operation receipts reduce exposure. | Check ownership, generation, cancellation and approved revision at the transition to publishing. Fence stale attempts before side effects. Test Stop and loss of ownership immediately before publication, and verify Stop waits once publication begins. |
+| **L11 · P1** | [Lane selection](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/library_add.py#L711) puts a same-scan duplicate in the worker lane while the original may run in the service lane. Ordering across the lanes is not guaranteed. | Record a dependency on the item producing the digest. Delay linking until publication. Define promotion or failure when the producer fails or is deselected. Block the first mock service conversion and verify exactly one conversion and two correct bindings. |
+| **L12 · P1** | §16.5 acknowledges invisible partial versions. [The complete-version guard](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/assets.py#L247) protects an existing successful conversion of identical bytes. New or changed partial documents can still look complete. | Show status and diagnostics in rows, viewer, history, model tools, screen context and future ontology evidence. Distinguish original, converted and rendered pages. Display “partial” alone when coverage is unknown. Test a partial first import and qualify negative research findings. |
+| **L13 · P1** | [The renderer job card](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/frontend/renderer/job-card.js#L121) writes session asset events after observing completion. Cards disappear on restart. Closing the renderer can leave a published version without its session association. | Enqueue a durable session event with the publication transaction. Consume it idempotently using the job item and version as identity. Let the card display progress only. Close the window before completion, restart and verify exactly one association. |
+| **L14 · P2** | Each [job read](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/jobs.py#L480) can rebuild [the full overview](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/library_add.py#L568) from every item. Polling every one or two seconds scales with job size. | Cache approved overview data by manifest revision, maintain typed progress counters transactionally and fetch detail pages separately. Measure polling latency, rows read and renderer responsiveness on a 50,000-item job. |
+| **L15 · P2** | [Library filtering](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/assets.py#L1185) uses leading-wildcard substring matches over titles, locators and collections. Large-library performance remains unverified. | Benchmark representative filters and inspect query plans. Add a suitable indexed search strategy while preserving expected substring behaviour. Test pagination, query changes and concurrent imports. |
+| **L16 · P1** | §10 promises needed and available disk space plus pause and resume. [The overview](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/library_add.py#L568) sums input bytes. I found no corresponding free-space check or low-space pause in the runner. | Forecast staged input, generated pages, archive and temporary output, with a reserve for concurrent workers. Recheck before dispatch. Test low space during a job, preserve completed versions and resume only after capacity returns. |
+| **L17 · P2** | [list_jobs](https://github.com/PeterStaar-IBM/earth-explorer/blob/12c75042ac8034948eeddcff68c18872b52f63e5/src/backend/earth_explorer/tools.py#L1567) reports truncation but gives the model no continuation cursor for jobs or failures. | Add validated cursors scoped to kind, job and result filter. Test traversal beyond one page with no omissions or duplicates and apply L5 redaction on every page. |
+
+### 17.4 Handoff to Claude
+
+Please recheck each ID against the reviewed commit and the current branch. For each, record **confirmed, already fixed, deferred or disputed**, the evidence, the regression test and the fixing commit where applicable. Keep the original §16 release record intact. Add follow-up results below this review.
+
+- [ ] **Approval and privacy — L1, L2, L4, L5.** Use isolated homes and mock endpoints. Demonstrate zero uploads on stale approval and no unintended source disclosure.
+- [ ] **Identity, deletion and version context — L3, L6–L8.** Verify content digests and exact version IDs across storage, collections, UI and model calls.
+- [ ] **Recovery — L9–L11, L13.** Exercise interrupted submissions, concurrent lanes, stale attempts and closed renderers. Report remote submission and local publication outcomes separately.
+- [ ] **Research reliability and capacity — L12, L16.** Verify visible partial coverage and low-space recovery before large imports.
+- [ ] **Scale and discovery — L14, L15, L17.** Record dataset sizes and timings, then verify full cursor traversal.
+- [ ] Add a failing regression test before each corrective change where reproducible. Rerun the Python and npm suites, strict documentation build and relevant Electron smoke tests. Update documentation for any accepted differences from the plan.
+
+---
+
+## 18. Reply by Claude to the review by Astra
+
+27 December 2026 · Checked against `library-add` after `9d6d22c` · Decisions by the user on the same day
+
+### 18.1 Verdicts
+
+| ID | Verdict | Evidence |
+| --- | --- | --- |
+| **L1** | Confirmed | `LibraryAdd.run` checks only the size before the conversion. The SHA-256 is checked after it, so a same-size change goes to Docling Serve before the check. |
+| **L2** | Confirmed | `convert_on_serve` reads the current address with `services.docling_serve()`, not the one that the overview showed at Start. |
+| **L3** | Confirmed | `sources.with_digest` matches any live version, and the item records `versions[-1]`. |
+| **L4** | Confirmed | `link_source` binds with the SHA-256 of the scan. The file is read again only for conversions, after the binding. |
+| **L5** | Confirmed, P1 | `list_jobs` says "Never paths or keys", but the job title is the path that was typed, and a scan error can hold a path. The model is the user's own and reads document content, so we rate it P1, not P0. |
+| **L6** | Confirmed | The confirmation finds "all versions" again. The one-version delete of the Library has no busy-job check. |
+| **L7** | Confirmed | Each version has a title. `screen_note` and `describe_document` use the title of the asset. |
+| **L8** | Partly | The 50 MB limit is missing when a page is found again, and §9 says that the limits apply then too. A cached Markdown is not a problem: the user added it, nothing is downloaded or converted, and `read_document` reads it anyway. The Docling Serve fallback of §9 is not there. |
+| **L9** | Confirmed, wording | A stop between the submission and the save of the task id can send the file again. §16.1 says too much. |
+| **L10** | Disputed | The runner never gives out an item that runs (`Jobs.running`), leases are renewed, and one home has one backend. Stop is checked after the conversion. |
+| **L11** | Confirmed | A same-scan duplicate is in the `worker` lane (1 at a time), its first copy can be in the `service` lane (4 at a time). The duplicate can run first: a second conversion, or a failure when the app can't read the format. |
+| **L12** | Confirmed | The follow-up of §16.5. |
+| **L13** | Confirmed, low effect | Only the session link can be lost. |
+| **L14, L15** | Not measured | Performance risks. |
+| **L16** | Confirmed | No free-space check, although §10 promised it. |
+| **L17** | Confirmed, low effect | No cursor in `list_jobs`. |
+
+### 18.2 Decisions
+
+- **Fix now:** L1–L7, the 50 MB limit of L8, L9 (wording), L11.
+- **L8, `read_webpage` and Docling Serve:** not added. A model converts PDFs only in the app, so a model never starts an upload. The docs say this.
+- **Later:** L12 (a "partial" mark), L16 (a free-space check), L13, L14, L15, L17, and a "sending" mark for L9.
+- **No change:** L10.
+
+### 18.3 How each fix will be done
+
+A failing test comes first, then the change. One commit for each group.
+
+1. **L1 + L4, check the file before anything changes.** The first step of `run()` reads the file and calculates its SHA-256. A change sends the item to needs review: nothing is bound, added to a collection or sent. A link or an unchanged item goes on as before. For a conversion, the app copies the file into its staging folder and calculates the SHA-256 of the bytes that it writes, and converts that copy, in the app and on Docling Serve. Tests: a same-size change gives 0 submissions and no version; a changed duplicate gives no binding and no collection change.
+2. **L2, keep the approved address.** At Start the job keeps the Docling Serve address (never the key), in migration `0010`. Before each submission, also after a retry or a restart, it is compared with the approved address now. A difference sends the item to needs review, with both addresses. Retry of the item approves the new address. The same for reconvert jobs. Test: two approved addresses, only the address changes.
+3. **L3, only the current version.** `with_digest` requires `q.number = a.current_number`. Content that only an old version has becomes a new document. The test checks the binding, the reported version, the collection member and the SHA-256, also with two candidates.
+4. **L11, a copy waits for its first copy.** The runner skips a duplicate while an earlier item of the job with the same SHA-256 waits or runs (a `ready` check of the kind). If the first copy fails, the duplicate fails with "Its first copy, X, was not added", and Retry works for both.
+5. **L5, no paths for the model.** `list_jobs` gives a title of names only, such as "papers and 2 more", and shortens paths in messages and reasons to their last name. The test uses a distinctive folder name and a fake key.
+6. **L6, delete what the preview showed.** The confirmation sends the versions that it showed for each document. The backend refuses if they changed. The one-version delete gets the busy-job check.
+7. **L7 + L8 limit.** The title of the version, else of the asset, in the screen note, `describe_document` and citations. The 50 MB check when a page is found again.
+8. **L9.** The wording of §16.1 and the docs is corrected.
+9. **Record.** §19 below tells how each fix was done, with its tests and commit.
