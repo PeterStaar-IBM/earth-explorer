@@ -25,11 +25,11 @@ const COMMANDS = [
       { name: "list", description: "Show the saved documents" },
       {
         name: "add",
-        argument: "<files, folders or addresses> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run] [--collection <name>]",
+        argument: "<files, folders or addresses> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run] [--collection <name>] [--model <preset>]",
         description: "Add files, folders and addresses: an overview first, then Start",
       },
       { name: "delete", argument: "<ids> [--version N]", description: "Move documents, or one version, to the trash" },
-      { name: "reconvert", argument: "<ids> [--version N] [--via app|service]", description: "Convert the originals again, into new versions" },
+      { name: "reconvert", argument: "<ids> [--version N] [--via app|service] [--model <preset>] [--again]", description: "Convert the originals again, into new versions" },
       { name: "jobs", description: "Show the jobs that add documents" },
     ],
   },
@@ -218,7 +218,9 @@ function splitWords(text) {
 }
 
 const LIBRARY_FLAGS = { "--flat": "flat", "--again": "again", "--dry-run": "dry_run" };
-const LIBRARY_VALUES = ["--only", "--skip", "--via", "--collection"];
+const LIBRARY_VALUES = ["--only", "--skip", "--via", "--collection", "--model"];
+// For example: --model granite-docling-v2-2b. The backend knows Docling's presets.
+const MODEL_EXAMPLE = "--model granite_docling_v2_500m";
 
 // The request of /library add: the files, folders and options. -- ends the options, for a name that starts with -.
 function libraryRequest(text) {
@@ -236,11 +238,12 @@ function libraryRequest(text) {
         continue;
       }
       if (!LIBRARY_VALUES.includes(name)) {
-        throw new Error(`Unknown option ${name}. Use --only, --skip, --flat, --via, --again, --collection or --dry-run.`);
+        throw new Error(`Unknown option ${name}. Use --only, --skip, --flat, --via, --again, --collection, --model or --dry-run.`);
       }
       const value = inline ?? words[(index += 1)];
       if (value === undefined || value === "") {
-        throw new Error(`${name} needs a value, such as ${name === "--via" ? "--via app" : name === "--collection" ? '--collection "Tarim Basin"' : `${name} pdf,docx`}.`);
+        const example = { "--via": "--via app", "--collection": '--collection "Tarim Basin"', "--model": MODEL_EXAMPLE }[name];
+        throw new Error(`${name} needs a value, such as ${example ?? `${name} pdf,docx`}.`);
       }
       const key = name.slice(2);
       request[key] = key === "only" || key === "skip"
@@ -256,13 +259,21 @@ function libraryRequest(text) {
 }
 
 // The request of /library delete and /library reconvert: ids such as 08ea0d35 or 08ea0d35_v2, --version N, and
-// for reconvert --via app|service.
+// for reconvert --via app|service, --model <preset> and --again.
 function documentRequest(text, withVia = false) {
   const request = { ids: [] };
   const words = splitWords(text);
   for (let index = 0; index < words.length; index += 1) {
     const [name, inline] = words[index].split(/=(.*)/s);
-    if (name === "--version" || (withVia && name === "--via")) {
+    if (withVia && name === "--again" && inline === undefined) {
+      request.again = true;
+    } else if (withVia && name === "--model") {
+      const value = inline ?? words[(index += 1)];
+      if (!value || value.startsWith("--")) {
+        throw new Error(`--model needs a value, such as ${MODEL_EXAMPLE}.`);
+      }
+      request.model = value;
+    } else if (name === "--version" || (withVia && name === "--via")) {
       const value = inline ?? words[(index += 1)];
       if (name === "--version") {
         if (!/^\d{1,6}$/.test(value ?? "")) {
@@ -276,7 +287,7 @@ function documentRequest(text, withVia = false) {
         request.via = value;
       }
     } else if (name.startsWith("--")) {
-      throw new Error(`Unknown option ${name}. Use --version${withVia ? " or --via" : ""}.`);
+      throw new Error(`Unknown option ${name}. Use --version${withVia ? ", --via, --model or --again" : ""}.`);
     } else {
       request.ids.push(words[index]);
     }
