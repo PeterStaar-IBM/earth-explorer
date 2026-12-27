@@ -64,6 +64,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/library/thumbnail` | `{"reference": …}` | `{"image"}`: a WebP picture of the first page image, at most 96 × 128 pixels, as a `data:` address; `null` for a document without page images. It is kept in `thumbnails/<id>_v<n>.webp` (an empty file for none), as a version never changes |
 | `POST /api/library/picture` | `{"reference": …, "number": …}` | `{"page", "caption", "width", "height", "image"}`: a picture of the document as `read_document` gives it to a model, at most 1,600 pixels, as a `data:` address. The chat shows it when the model looked at it |
 | `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
+| `POST /api/library/metadata` | `{"document": …, "set": {<field>: <value>}, "remove": [<field>]}` | Sets or removes the title and metadata of a document (`document_metadata.py`), as the user. Never its content. Answers with the document, as `GET /api/assets/by-reference/{reference}` |
 | `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page. Refused while a job writes to the document |
 | `POST /api/library/delete` | `{"ids": [<id>, …], "version": …, "check": …, "expected": …}` | `/library delete`: ids are full ids, their first 8 characters, or references. With `"check": true`, only `{"documents": [...]}`: each with its `title`, the `versions` that would move, `all`, `bytes`, `sessions`, `collections` and `busy` (a job that writes to it). Without, moves them and answers `{"moved": <versions>}`. `expected`, `{<full id>: [<version numbers>]}`, is what the confirmation showed, and is required without `check`: if the documents or their versions are not the same now, nothing moves ("… changed since you were asked … Ask again."). Refused for tables, descriptions of collections, and while a job writes to a document |
 | `POST /api/library/reconvert` | `{"ids": [...], "version": …, "via": …, "model": …, "again": …, "session": …}` | Makes a `library_reconvert` job, which takes the originals out of the DCLX files and waits for Start. Answers with `{"job": <number>}`. `model` as for `/api/library/add`. With a model, a version that the same preset, weights and engine already made fully from the same original is skipped, unless `again` is true |
@@ -143,6 +144,7 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `library:byReference` | `documentByReference(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured` |
 | `library:add` | `addDocument(url)` | `POST /api/library/add` |
 | `library:delete` | `deleteDocument(id, version)` | `POST /api/library/delete` |
+| `library:metadata` | `editMetadata(document, set, remove)` | `POST /api/library/metadata` |
 | `library:addFiles` | `addFiles(request)` | `POST /api/library/add` with `sources` |
 | `library:deleteDocuments` | `deleteDocuments(body)` | `POST /api/library/delete` with `ids` |
 | `library:reconvert` | `reconvert(body)` | `POST /api/library/reconvert` |

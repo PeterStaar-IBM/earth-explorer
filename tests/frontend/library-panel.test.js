@@ -3,7 +3,7 @@ const { test } = require("node:test");
 
 // The size of a file comes from another script of the page.
 globalThis.formatSize = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-const { documentLine, formatLabel, madeWith, madeLine } = require("../../src/frontend/renderer/panels/library-panel.js");
+const { documentLine, formatLabel, madeWith, madeLine, metadataChanges } = require("../../src/frontend/renderer/panels/library-panel.js");
 
 test("a document without page images shows its format instead", () => {
   assert.equal(formatLabel({ versions: [{ format: "pdf" }, { format: "html" }] }), "HTML");
@@ -41,4 +41,16 @@ test("the line above a list that a model or a pipeline filters", () => {
     "Only the documents whose current version was made with the model granite_docling_v2_2b");
   assert.equal(madeLine({ model: "smoldocling", pipeline: "vlm" }),
     "Only the documents whose current version was made with the model smoldocling and the vlm pipeline");
+});
+
+test("the metadata form sends only what changed, and an empty field removes it", () => {
+  const current = { title: "Birba Field", authors: ["A. Smith"], year: 2006, countries: ["Oman"] };
+  assert.deepEqual(metadataChanges(current, {
+    title: "Birba Field", authors: "A. Smith; B. Jones ;", year: "2006", countries: "", basins: " South Oman Salt Basin ",
+    summary: "",
+  }), { set: { authors: ["A. Smith", "B. Jones"], basins: ["South Oman Salt Basin"] }, remove: ["countries"] });
+  // An empty title gives back the one in the file; a year that is no number goes to the backend, which says why.
+  assert.deepEqual(metadataChanges(current, { title: " ", year: "around 2006" }),
+    { set: { year: "around 2006" }, remove: ["title"] });
+  assert.deepEqual(metadataChanges({}, { title: "" }), { set: {}, remove: [] });
 });

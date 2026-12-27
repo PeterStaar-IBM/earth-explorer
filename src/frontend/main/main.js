@@ -166,6 +166,7 @@ function registerHandlers(backend) {
   handle("library:vlmModels", () => backend.vlmModels());
   handle("library:add", ([url]) => backend.addDocument(url));
   handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
+  handle("library:metadata", ([document, set, remove]) => backend.editMetadata(document, set, remove));
   // Files and folders: the backend resolves and checks each path itself.
   handle("library:addFiles", ([body]) => {
     if (!body || typeof body !== "object" || Array.isArray(body)) {

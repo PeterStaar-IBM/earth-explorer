@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine } = (() => {
+const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -126,6 +126,40 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     return FORMAT_LABELS[format] ?? (format.slice(0, 4).toUpperCase() || "DOC");
   };
 
+  // The metadata of a document (document_metadata.py, in the same order): its field, its name, and its kind: a
+  // text, a long text, a year, or a list, written with semicolons.
+  const METADATA_FIELDS = [
+    ["title", "Title", "text"], ["subtitle", "Subtitle", "text"], ["authors", "Authors", "list"], ["year", "Year", "year"],
+    ["publisher", "Publisher", "text"], ["doi", "DOI", "text"], ["language", "Language", "text"],
+    ["summary", "Summary", "long"], ["keywords", "Keywords", "list"], ["regions", "Regions", "list"],
+    ["countries", "Countries", "list"], ["basins", "Basins", "list"], ["fields", "Oil or gas fields", "list"],
+    ["formations", "Formations", "list"], ["ages", "Ages", "list"],
+  ];
+
+  // What a form says, against what the document has: the fields to set and those to remove. An empty title gives
+  // back the one in the file.
+  function metadataChanges(current, written) {
+    const set = {};
+    const remove = [];
+    for (const [field, , kind] of METADATA_FIELDS) {
+      if (!(field in written)) {
+        continue;
+      }
+      const text = written[field].trim();
+      const value = !text ? null : kind === "list" ? text.split(";").map((item) => item.trim()).filter(Boolean)
+        : kind === "year" ? Number(text) : text;
+      const had = current[field] ?? null;
+      if (value === null) {
+        if (had !== null) {
+          remove.push(field);
+        }
+      } else if (JSON.stringify(value) !== JSON.stringify(had)) {
+        set[field] = kind === "year" && !Number.isInteger(value) ? text : value;
+      }
+    }
+    return { set, remove };
+  }
+
   function createLibraryPanel({ element, call, onOpenCollection, onOpenTable, onOpenSession, onAddFiles }) {
     const list = element.querySelector("#document-list");
     const cards = element.querySelector(".card-list");
@@ -133,6 +167,10 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     const back = details.querySelector("#close-document");
     const frame = details.querySelector(".document-viewer");
     let stopViewer = () => {};
+    // The document that is open, and its version, for Edit.
+    let openAsset = null;
+    let openVersion = null;
+    const editButton = details.querySelector("#edit-document");
     // The open document, and what the viewer shows of it: its pages, its text or both.
     let opened = null;
     let show = "pages";
@@ -313,11 +351,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     // A title that the user or a model gave wins over the one that the converter read from the file.
     const titleOf = (asset, version) => (asset.title_set ? asset.title : version.title ?? asset.title);
 
-    const METADATA_NAMES = {
-      subtitle: "Subtitle", authors: "Authors", year: "Year", publisher: "Publisher", doi: "DOI", language: "Language",
-      summary: "Summary", keywords: "Keywords", regions: "Regions", countries: "Countries", basins: "Basins",
-      fields: "Fields", formations: "Formations", ages: "Ages",
-    };
+    const METADATA_NAMES = Object.fromEntries(METADATA_FIELDS.map(([field, name]) => [field, name]));
 
     function aboutDocument(asset, version) {
       const made = madeWith(version.conversion);
@@ -362,6 +396,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         );
         // Details, folded: the ID, where it came from, how it was made, its versions, sessions and collections.
         detailsBox({ box: details.querySelector(".document-about"), rows: aboutDocument(asset, version) });
+        openAsset = asset;
+        openVersion = version;
+        details.querySelector(".metadata-form")?.remove();
         const tableBox = details.querySelector(".document-tables");
         tableBox.hidden = !tables.length;
         tableBox.querySelector("summary").textContent = `${count(tables.length, "table")}: save one as a table to query it, chart it or edit it`;
@@ -392,6 +429,114 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       }
     }
     back.addEventListener("click", backToList);
+
+    // The title and metadata of the open document, as a form below the bar. Never its content.
+    function metadataForm(asset, version) {
+      const current = { ...asset.metadata, ...(asset.title_set ? { title: asset.title } : {}) };
+      const form = create("form", "server-form metadata-form");
+      form.autocomplete = "off";
+      const inputs = {};
+      const labels = METADATA_FIELDS.map(([field, name, kind]) => {
+        const value = current[field];
+        const input = Object.assign(create(kind === "long" ? "textarea" : "input", ""), {
+          name: field, value: Array.isArray(value) ? value.join("; ") : value ?? "",
+        });
+        if (kind === "long") {
+          input.rows = 3;
+          input.maxLength = 2000;
+        } else {
+          input.type = "text";
+          input.maxLength = kind === "list" ? 5000 : 300;
+        }
+        if (kind === "year") {
+          input.inputMode = "numeric";
+          input.placeholder = "2006";
+        }
+        if (kind === "list") {
+          input.placeholder = "With semicolons";
+        }
+        if (field === "title") {
+          input.placeholder = version.title ? `Empty: “${version.title}”, from the file` : "Empty: the title in the file";
+        }
+        inputs[field] = input;
+        return create("label", kind === "long" || field === "title" ? "wide" : "", `${name} `, input);
+      });
+      const save = Object.assign(create("button", "", "Save"), { type: "submit" });
+      const status = create("p", "model-detail", "Only the title and these details change, never the content. "
+        + "Every change is kept.");
+      form.append(
+        create("h3", "", "Title and details"),
+        create("div", "metadata-fields", ...labels),
+        status,
+        create("div", "form-actions", button("Cancel", "secondary", () => form.remove()), save),
+      );
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const written = Object.fromEntries(Object.entries(inputs).map(([field, input]) => [field, input.value]));
+        const { set, remove } = metadataChanges(current, written);
+        if (!Object.keys(set).length && !remove.length) {
+          form.remove();
+          return;
+        }
+        save.disabled = true;
+        try {
+          const changed = await call("editMetadata", asset.id, set, remove);
+          stale = true;
+          form.remove();
+          const shown = changed.asset.versions.find((each) => each.number === version.number) ?? changed.version;
+          details.querySelector("h3").textContent = titleOf(changed.asset, shown);
+          detailsBox({ box: details.querySelector(".document-about"), rows: aboutDocument(changed.asset, shown) });
+          details.querySelector(".document-about").open = true;
+          openAsset = changed.asset;
+          message.textContent = "Saved.";
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          save.disabled = false;
+        }
+      });
+      return form;
+    }
+
+    function editMetadata() {
+      if (!openAsset) {
+        return;
+      }
+      details.querySelector(".metadata-form")?.remove();
+      const form = metadataForm(openAsset, openVersion);
+      details.querySelector(".detail-bar").after(form);
+      form.querySelector("input").focus();
+    }
+    editButton.addEventListener("click", editMetadata);
+
+    // A new title, below a row of the list.
+    function renameForm(asset, row) {
+      const form = create("form", "rename-form");
+      form.autocomplete = "off";
+      const current = asset.versions.at(-1);
+      const input = Object.assign(create("input", ""), { type: "text", maxLength: 300, value: asset.title_set ? asset.title : "" });
+      input.placeholder = current.title ? `Empty: “${current.title}”, from the file` : "Empty: the title in the file";
+      input.setAttribute("aria-label", "Title");
+      const save = Object.assign(create("button", "", "Rename"), { type: "submit" });
+      form.append(input, save);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const { set, remove } = metadataChanges(asset.title_set ? { title: asset.title } : {}, { title: input.value });
+        if (!Object.keys(set).length && !remove.length) {
+          row.extra.hidden = true;
+          return;
+        }
+        save.disabled = true;
+        try {
+          await call("editMetadata", asset.id, set, remove);
+          await listDocuments();
+        } catch (error) {
+          save.disabled = false;
+          message.textContent = error.message;
+        }
+      });
+      return form;
+    }
 
     function drawVersion(asset, version) {
       const row = create("div", "asset-version");
@@ -493,7 +638,12 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     function openMenu(asset, row, anchor) {
       const current = asset.versions.at(-1);
       const item = (text, action, className = "") => ({ text, action, danger: className === "danger" });
-      const items = [item("Open", () => openDocument(asset, current))];
+      const items = [item("Open", () => openDocument(asset, current)),
+        item("Rename…", () => {
+          showExtra(row, renameForm(asset, row));
+          row.extra.querySelector("input").focus();
+        }),
+        item("Edit details…", () => openDocument(asset, current).then(editMetadata))];
       if (/^https?:\/\//.test(asset.origin?.url ?? "")) {
         items.push(item("Open the web page", () => window.open(asset.origin.url, "_blank", "noopener")));
       }
@@ -610,9 +760,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     return parts.length ? `Only the documents whose current version was made with ${parts.join(" and ")}` : "";
   }
 
-  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine };
+  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine };
+  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS };
 }

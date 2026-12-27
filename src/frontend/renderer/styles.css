@@ -414,6 +414,26 @@ body {
   display: none !important;
 }
 
+.metadata-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 1rem;
+}
+
+.metadata-fields .wide {
+  grid-column: 1 / -1;
+}
+
+.rename-form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.rename-form input {
+  flex: 1;
+  min-width: 0;
+}
+
 .server-form h3 {
   margin: 0;
   font-size: 1rem;

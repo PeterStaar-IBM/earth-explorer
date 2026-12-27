@@ -234,6 +234,7 @@ function startBackend(root, home = dataHome(root)) {
     picture: (reference, number) => request("/api/library/picture", { reference, number }),
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
     deleteDocument: (id, version) => request("/api/library/delete", { id, version }),
+    editMetadata: (document, set, remove) => request("/api/library/metadata", { document, set, remove }),
     useModel: (name) => request("/api/models/use", { name }),
     // Background work (jobs.py): a page of jobs, one job, a page of its items, and a change.
     jobs: (kind, cursor, hidden) => request(`/api/jobs?${new URLSearchParams({

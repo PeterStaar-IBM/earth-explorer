@@ -13,7 +13,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import job_names, models, paths, services, tools
+from earth_explorer import document_metadata, job_names, models, paths, services, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
 from earth_explorer.documents import archive_for_viewer, page_thumbnail
@@ -357,6 +357,16 @@ async def document_table(request: Request, payload: dict[str, Any]) -> dict[str,
         raise AppError("Give the number of a table and a name of at most 200 characters.")
     saved, saved_version, _ = await tools.save_document_table(request.app.state.toolbox, asset, version, number, title.strip())
     return {"result": {"reference": tools.reference(saved, saved_version)}}
+
+
+@app.post("/api/library/metadata")
+def edit_metadata(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """The title and metadata of a document, from the Library view: {"document", "set", "remove"}. Never its content.
+    Answers with the document, as by-reference does."""
+    changed = document_metadata.change(request.app.state.assets.catalogue, payload.get("document"), payload.get("set"),
+                                       payload.get("remove"), set_by="user")
+    asset = request.app.state.assets.read(changed["id"])
+    return asset_by_reference(request, f"{asset['id'][:8]}_v{asset['versions'][-1]['number']}", "unstructured")
 
 
 @app.post("/api/library/delete")

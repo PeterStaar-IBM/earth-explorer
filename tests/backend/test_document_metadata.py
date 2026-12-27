@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -102,6 +103,17 @@ class DocumentMetadataTest(unittest.TestCase):
             self.edit(*[{"document": asset["id"], "set": {"year": 2000}}] * 51)
         with self.assertRaises(AppError):
             document_metadata.checked("year", True)
+
+    def test_the_library_form_has_the_same_fields(self):
+        script = (Path(__file__).parents[2] / "src/frontend/renderer/panels/library-panel.js").read_text()
+        block = script[script.index("const METADATA_FIELDS = ["):script.index("];", script.index("const METADATA_FIELDS = ["))]
+        self.assertEqual(re.findall(r'\["(\w+)", "', block), list(document_metadata.FIELDS))
+
+    def test_the_user_edits_too(self):
+        asset, _ = self.document("dalia")
+        changed = document_metadata.change(self.assets.catalogue, asset["id"], {"title": "Dalia Field"}, [], set_by="user")
+        self.assertEqual(changed["changes"], [{"field": "title", "old": None, "new": "Dalia Field"}])
+        self.assertEqual(document_metadata.history(self.assets.catalogue, asset["id"])[0]["set_by"], "user")
 
 
 if __name__ == "__main__":
