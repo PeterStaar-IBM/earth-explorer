@@ -26,7 +26,7 @@ from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import Converters, LibraryAdd, LibraryReconvert, route_for
 from earth_explorer.serve_client import DoclingServe, ServeUnreachable
 from earth_explorer.settings import AppError
-from earth_explorer.store import sources
+from earth_explorer.store import database, sources
 from earth_explorer.workers import Worker
 
 KEY = "serve-key-1"
@@ -361,7 +361,7 @@ class ServeTest(unittest.TestCase):
     def test_a_job_from_before_migration_10_sends_nothing(self):
         # Review §20 L2: a job planned before migration 10 has no approved address, so it sends nothing, also with a
         # saved task, and Retry does not change that. The jobs are made now; then the catalogue goes back to migration
-        # 9 (the columns of 0010 and 0011 and their records go away), and the app applies them for real when it opens.
+        # 9 (the columns of 0010 to 0012 and their records go away), and the app applies them for real when it opens.
         other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeServe)
         threading.Thread(target=other.serve_forever, daemon=True).start()
         self.addCleanup(other.server_close)
@@ -387,6 +387,8 @@ class ServeTest(unittest.TestCase):
                 db.execute(f"ALTER TABLE {table} DROP COLUMN service_url")
             for table in ("library_add_items", "library_reconvert_items"):
                 db.execute(f"ALTER TABLE {table} DROP COLUMN service_sending")
+            for column in ("pipeline", "model", "model_repo", "model_revision", "engine", "engine_version", "reported"):
+                db.execute(f"ALTER TABLE conversions DROP COLUMN {column}")
             db.execute("DELETE FROM schema_migrations WHERE number >= 10")
             # The add item has a saved task on the server that /services names now.
             db.execute("UPDATE library_add_items SET service_task = 'task-9', service_url = ? WHERE job_no = ?",
@@ -395,7 +397,8 @@ class ServeTest(unittest.TestCase):
         self.assets = AssetStore()
         self.addCleanup(self.assets.close)
         with self.assets.catalogue.reading() as db:
-            self.assertEqual(db.execute("SELECT max(number) FROM schema_migrations").fetchone()[0], 11)
+            self.assertEqual(db.execute("SELECT max(number) FROM schema_migrations").fetchone()[0],
+                             len(database.migrations()))
         adding, reconverting, jobs = self.jobs_with()
         for job_no in (added, again):
             jobs.start(job_no, revisions[job_no])

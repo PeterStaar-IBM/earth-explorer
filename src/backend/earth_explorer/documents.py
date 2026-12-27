@@ -207,7 +207,8 @@ def convert_page(url: str, page: bytes, target: Path) -> dict[str, Any]:
         raise DocumentError(f"Docling could not convert this page. {str(error)[:200]}") from error
     document = result.document
     document.save_as_doclang_archive(target, source=page)
-    return {"title": page_title(page) or document.name, "texts": len(document.texts), "tables": len(document.tables)}
+    return {"title": page_title(page) or document.name, "texts": len(document.texts), "tables": len(document.tables),
+            "pipeline": "simple", "reported": "app"}
 
 
 # Parts of a page that are not its content: menus, sidebars, and Wikipedia's edit links and lists of languages.

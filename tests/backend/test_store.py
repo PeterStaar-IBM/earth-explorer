@@ -178,7 +178,8 @@ class StoreTest(unittest.TestCase):
             def write(target):
                 target.write_bytes(b"dclx")
                 return {"title": "A page", "texts": 3, "tables": 1, "url": final, "format": "html",
-                        "original_sha256": "ab" * 32, "original_bytes": 120}
+                        "original_sha256": "ab" * 32, "original_bytes": 120, "docling": "2.159.2",
+                        "docling_core": "2.110.0", "pipeline": "simple", "reported": "app"}
             return write
 
         asset, version = self.store.add_document(origin, "", convert("https://example.org/b"))
@@ -186,7 +187,9 @@ class StoreTest(unittest.TestCase):
             "id": asset["id"], "kind": "unstructured", "title": "A page", "created": version["created"],
             "origin": {**origin, "final_url": "https://example.org/b"}, "license": "", "last_version": 1,
             "versions": [{"number": 1, "created": version["created"], "bytes": 4, "title": "A page", "texts": 3,
-                          "tables": 1, "format": "html", "url": "https://example.org/b", "original_bytes": 120}],
+                          "tables": 1, "format": "html", "url": "https://example.org/b", "original_bytes": 120,
+                          "conversion": {"converter": "docling", "docling": "2.159.2", "docling_core": "2.110.0",
+                                         "status": "success", "pipeline": "simple", "reported": "app"}}],
             "collections": [],
         })
         self.check_round_trip(asset)
@@ -670,6 +673,51 @@ class StoreTest(unittest.TestCase):
             catalogue.write(lambda db: db.execute(
                 "INSERT INTO versions (asset_id, number, created, folder, bytes, state) "
                 "VALUES ('nothing', 1, 'x', 'x', 0, 'live')"))
+        self.store = AssetStore()
+
+    def test_old_conversions_get_their_pipeline_where_it_is_certain(self):
+        """Migration 12 records how versions were made. For the conversions from before, it fills the pipeline only
+        from the route and the format; Docling Serve's default pipeline is unknown, and so are all models."""
+        self.store.close()
+        self.home = Path(tempfile.mkdtemp(dir=HOMES))
+        environment = mock.patch.dict(os.environ, {"EARTH_EXPLORER_HOME": str(self.home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        stamp = "2026-12-26T10:00:00.000Z"
+        first = [migration for migration in database.migrations() if migration[0] <= 11]
+        with mock.patch.object(database, "migrations", return_value=first):
+            catalogue = database.Catalogue(self.home / "db" / "catalogue.sqlite")
+        made = {"pdf-app": ("app_models", "pdf"), "img-app": ("app_models", "image"), "pdf-web": ("docling", "pdf"),
+                "html-web": ("docling", "html"), "docx-app": ("app", "docx"), "json-app": ("app", "json_docling"),
+                "dclx-kept": ("import", "dclx"), "pdf-serve": ("service", "pdf"), "docx-serve": ("service", "docx")}
+
+        def old_rows(db):
+            for asset_id, (converter, format_name) in made.items():
+                db.execute("INSERT INTO assets (asset_id, kind, title, created, updated, license, origin_type, origin_key, "
+                           "last_number, current_number, state) VALUES (?, 'document', 'T', ?, ?, '', 'file', ?, 1, 1, "
+                           "'live')", (asset_id, stamp, stamp, f"file:{asset_id}"))
+                db.execute("INSERT INTO versions (asset_id, number, created, folder, bytes, state) "
+                           "VALUES (?, 1, ?, ?, 1, 'live')", (asset_id, stamp, f"assets/{asset_id}/v1"))
+                db.execute("INSERT INTO document_versions (asset_id, number, format, texts, tables) VALUES (?, 1, ?, 1, 0)",
+                           (asset_id, format_name))
+                db.execute("INSERT INTO conversions (asset_id, number, converter, status) VALUES (?, 1, ?, 'success')",
+                           (asset_id, converter))
+
+        catalogue.write(old_rows)
+        catalogue.close()
+        catalogue = database.Catalogue(self.home / "db" / "catalogue.sqlite")
+        self.addCleanup(catalogue.close)
+        with catalogue.reading() as db:
+            found = {row[0]: tuple(row)[1:] for row in db.execute(
+                "SELECT asset_id, pipeline, reported, model, model_repo, model_revision, engine FROM conversions")}
+        unknown = (None,) * 4
+        self.assertEqual(found, {
+            "pdf-app": ("standard", "app", *unknown), "img-app": ("standard", "app", *unknown),
+            "pdf-web": ("standard", "app", *unknown), "html-web": ("simple", "app", *unknown),
+            "docx-app": ("simple", "app", *unknown), "json-app": ("import", "app", *unknown),
+            "dclx-kept": ("import", "app", *unknown), "pdf-serve": (None, None, *unknown),
+            "docx-serve": (None, None, *unknown),
+        })
         self.store = AssetStore()
 
     def test_a_rebuild_that_breaks_a_reference_is_rolled_back(self):

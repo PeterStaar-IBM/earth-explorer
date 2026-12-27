@@ -282,6 +282,8 @@ def write_document_facts(db: sqlite3.Connection, key: dict[str, Any], origin: di
         "docling_core": details.get("docling_core") or package_version("docling-core"), "endpoint": details.get("endpoint"),
         "status": details.get("status", "success"),
         **({"job_no": details["job_no"], "ordinal": details["ordinal"]} if details.get("job_no") else {}),
+        # How it was made (plan of Docling's models, §3.6): only what the converter reported, else unknown.
+        **{name: details.get(name) for name in MADE_BY},
     })
     for ordinal, message in enumerate(details.get("warnings") or [], 1):
         insert(db, "conversion_warnings", {**key, "ordinal": ordinal, "message": str(message)[:500]})
@@ -301,7 +303,10 @@ FACT_TABLES = (
     ("table_versions", ""), ("table_columns", "ordinal"), ("column_options", "column_ordinal, ordinal"),
     ("searches", ""), ("search_tags", "ordinal"), ("search_kinds", "ordinal"), ("areas", "ordinal"),
     ("recipes", ""), ("recipe_inputs", "ordinal"), ("document_versions", ""), ("acquisitions", ""),
+    ("conversions", ""),
 )
+# The columns of conversions that say how a version was made, as the converter reported them.
+MADE_BY = ("pipeline", "model", "model_repo", "model_revision", "engine", "engine_version", "reported")
 
 
 def wikidata_kind(row: sqlite3.Row) -> dict[str, str]:
@@ -377,6 +382,12 @@ def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
         version["original_bytes"] = acquisition["bytes"]
     if document["pages"] is not None:
         version["pages"] = document["pages"]
+    # How it was made. The Docling Serve address stays in the catalogue.
+    if conversion := next(iter(facts["conversions"][key]), None):
+        version["conversion"] = {
+            name: conversion[name] for name in ("converter", "docling", "docling_core", "status", *MADE_BY)
+            if conversion[name] is not None
+        }
     return version
 
 

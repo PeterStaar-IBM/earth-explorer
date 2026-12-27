@@ -135,6 +135,12 @@ class PdfTest(unittest.TestCase):
         self.assertEqual(set(found), {"Tarim Basin", "Scanned report on the Tarim Basin"})
         report = found["Tarim Basin"]["versions"][-1]
         self.assertEqual((report["format"], report["pages"]), ("pdf", 2))
+        # The standard pipeline, with the layout model and the commit of its weights.
+        made = report["conversion"]
+        self.assertEqual((made["converter"], made["pipeline"], made["model_repo"], made["reported"]),
+                         ("app_models", "standard", "docling-project/docling-layout-heron", "app"))
+        self.assertEqual(made["model_revision"], pdf_models.revision_of(pdf_models.LAYOUT))
+        self.assertRegex(made["model_revision"], r"^[0-9a-f]{40}$")
         with zipfile.ZipFile(self.assets.document_path(found["Tarim Basin"], report)) as archive:
             self.assertTrue({"pages/1.png", "pages/2.png"} <= set(archive.namelist()))
             self.assertIn("Junggar Basin", archive.read("document.xml").decode())

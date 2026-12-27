@@ -7,6 +7,7 @@ reads the models from that folder only.
 
 import importlib.util
 import os
+import re
 import sys
 from functools import cache
 from pathlib import Path
@@ -26,6 +27,21 @@ def models_dir() -> Path:
     """Docling's cache of models, as download_models uses it: ~/.cache/docling/models, or DOCLING_CACHE_DIR."""
     configured = os.getenv("DOCLING_CACHE_DIR")
     return (Path(configured).expanduser() if configured else Path.home() / ".cache" / "docling") / "models"
+
+
+# The layout model, which a conversion records as the model of the standard pipeline.
+LAYOUT = "docling-project--docling-layout-heron"
+
+
+def revision_of(name: str) -> str | None:
+    """The commit of a model's weights in models_dir(), from the note that the download wrote next to them, or None
+    when it is not known."""
+    note = models_dir() / name / ".cache" / "huggingface" / "download" / "model.safetensors.metadata"
+    try:
+        commit = note.read_text(encoding="utf-8").partition("\n")[0].strip()
+    except OSError:
+        return None
+    return commit if re.fullmatch(r"[0-9a-f]{40}", commit) else None
 
 
 @cache

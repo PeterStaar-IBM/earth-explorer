@@ -141,6 +141,19 @@ def counts(document: Any) -> dict[str, Any]:
     return {"pages": len(document.pages) or None, "texts": len(document.texts), "tables": len(document.tables)}
 
 
+def made_by(name: str) -> dict[str, Any]:
+    """How the app converts a format, as a version records it (plan of Docling's models, §3.6)."""
+    group = GROUP_OF.get(name)
+    if group == "doclang":
+        return {"pipeline": "import", "reported": "app"}
+    if group == PAGES:
+        from earth_explorer.pdf_models import LAYOUT, revision_of
+
+        return {"pipeline": "standard", "model_repo": LAYOUT.replace("--", "/", 1), "model_revision": revision_of(LAYOUT),
+                "reported": "app"}
+    return {"pipeline": "simple", "reported": "app"}
+
+
 def convert_file(source: Path, name: str, target: Path, web_page: bool = False) -> dict[str, Any]:
     """Converts one file to a DCLX at target, with the original inside. Returns what the version records.
 
@@ -153,7 +166,7 @@ def convert_file(source: Path, name: str, target: Path, web_page: bool = False) 
         shutil.copyfile(source, target)
         sha256, size = file_digest(source)
         return {**counts(document), "title": title_of(document, source), "status": "success", "warnings": [],
-                "original_sha256": sha256, "original_bytes": size, **versions()}
+                "original_sha256": sha256, "original_bytes": size, **versions(), **made_by(name)}
     if GROUP_OF.get(name) not in (TEXT, "doclang", PAGES):
         raise ConversionError(f"Docling in the app can't read {name} files yet.")
     if GROUP_OF.get(name) == PAGES:
@@ -194,7 +207,7 @@ def convert_file(source: Path, name: str, target: Path, web_page: bool = False) 
         **counts(document), "title": title,
         "status": "success" if result.status == ConversionStatus.SUCCESS else "partial",
         "warnings": [item.error_message[:300] for item in result.errors][:MAX_WARNINGS],
-        "original_sha256": sha256, "original_bytes": size, **versions(),
+        "original_sha256": sha256, "original_bytes": size, **versions(), **made_by(name),
     }
 
 

@@ -3,7 +3,7 @@ const { test } = require("node:test");
 
 // The size of a file comes from another script of the page.
 globalThis.formatSize = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-const { documentLine, formatLabel } = require("../../src/frontend/renderer/panels/library-panel.js");
+const { documentLine, formatLabel, madeWith } = require("../../src/frontend/renderer/panels/library-panel.js");
 
 test("a document without page images shows its format instead", () => {
   assert.equal(formatLabel({ versions: [{ format: "pdf" }, { format: "html" }] }), "HTML");
@@ -18,4 +18,19 @@ test("the line under a title has the file, the pages and tables that it has, and
   assert.equal(documentLine({ origin: { path: "/data/Geo96 Abstracts.pdf" }, versions }), "Geo96 Abstracts.pdf · 12 pages · 1 table · 4.6 MB");
   assert.equal(documentLine({ origin: { url: "https://example.org/a" }, versions: [{ number: 1, tables: 0, bytes: 2e5 }] }),
     "example.org/a · 0.2 MB");
+});
+
+test("a version says how it was made", () => {
+  assert.deepEqual(madeWith({ pipeline: "standard", converter: "app_models", docling: "2.159.2",
+    model_repo: "docling-project/docling-layout-heron", model_revision: "8f39ad3c0b4c58e9c2d2c84a38465abf757272d8" }), {
+    text: "Standard pipeline (layout, tables and OCR) · Docling 2.159.2",
+    title: "docling-project/docling-layout-heron at 8f39ad3c0b4c",
+  });
+  assert.equal(madeWith({ pipeline: "vlm", model: "granite_docling_v2_2b", engine: "mlx", engine_version: "0.8.6",
+    docling: "2.159.2" }).text, "granite_docling_v2_2b (VLM, MLX 0.8.6) · Docling 2.159.2");
+  assert.equal(madeWith({ pipeline: "vlm", model: "granite_docling_v2_2b", reported: "request", docling: "2.159.0" }).text,
+    "granite_docling_v2_2b (VLM), as requested · Docling 2.159.0");
+  assert.equal(madeWith({ converter: "service", docling: "2.150.0" }).text, "Docling Serve, pipeline unknown · Docling 2.150.0");
+  assert.equal(madeWith({ pipeline: "import", converter: "import", docling: "2.159.2" }).text, "Kept as DocLang");
+  assert.deepEqual(madeWith(undefined), { text: "", title: "" });
 });

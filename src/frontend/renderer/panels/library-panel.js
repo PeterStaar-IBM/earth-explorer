@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel } = (() => {
+const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -94,6 +94,26 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       : (asset.origin?.url ?? "").replace(/^https?:\/\//, "");
     return [source, current.pages ? count(current.pages, "page") : null, current.tables ? count(current.tables, "table") : null,
       formatSize(current.bytes)].filter(Boolean).join(" · ");
+  }
+
+  // How a version was made (plan of Docling's models, §3.6): the pipeline, the model and engine, and Docling's version.
+  // The model's repository and revision go in the tooltip.
+  function madeWith(conversion) {
+    if (!conversion) {
+      return { text: "", title: "" };
+    }
+    const engine = conversion.engine === "mlx" ? "MLX" : conversion.engine === "transformers" ? "transformers" : null;
+    const how = {
+      vlm: `${conversion.model ?? "a vision-language model"} (VLM${engine ? `, ${engine}` : ""}${engine && conversion.engine_version ? ` ${conversion.engine_version}` : ""})`,
+      standard: "Standard pipeline (layout, tables and OCR)",
+      simple: "Docling",
+      import: "Kept as DocLang",
+    }[conversion.pipeline] ?? (conversion.converter === "service" ? "Docling Serve, pipeline unknown" : "Pipeline unknown");
+    const requested = conversion.reported === "request" ? ", as requested" : "";
+    const text = `${how}${requested}${conversion.docling && conversion.pipeline !== "import" ? ` · Docling ${conversion.docling}` : ""}`;
+    const title = conversion.model_repo
+      ? `${conversion.model_repo}${conversion.model_revision ? ` at ${conversion.model_revision.slice(0, 12)}` : ", revision unknown"}` : "";
+    return { text, title };
   }
 
   // What a row shows when its document has no page images, such as a web page: its format, such as HTML.
@@ -355,10 +375,14 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
         keep.focus();
       });
       actions.append(open, remove);
+      const made = madeWith(version.conversion);
+      const how = create("span", "model-detail", made.text);
+      how.title = made.title;
       row.append(
         create("span", "", `Version ${version.number}`),
         create("span", "model-detail", [dateTime(version.created), version.pages ? count(version.pages, "page") : null,
           count(version.tables ?? 0, "table"), formatSize(version.bytes)].filter(Boolean).join(" · ")),
+        how,
         actions,
       );
       return row;
@@ -605,9 +629,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     return { load, open, refresh, get shown() { return opened?.reference ?? null; } };
   }
 
-  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel };
+  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { tableName, viewerAddress, documentLine, formatLabel };
+  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith };
 }

@@ -266,11 +266,17 @@ How the original became a DocLang document.
 | Column | Meaning |
 | --- | --- |
 | `asset_id`, `number` | Primary key |
-| `converter` | `app` (Docling in the worker process), `import` (a DCLX that was kept), or `docling` (a web page, converted in the backend) |
+| `converter` | The route: `app` (Docling in the worker process), `app_models` (the same, with Docling's models for PDFs and images), `service` (Docling Serve), `import` (a DCLX that was kept), or `docling` (read by a model: a web page converted in the backend, or a PDF in the worker) |
 | `docling`, `docling_core` | Their versions |
 | `endpoint` | The Docling Serve address, or empty when Docling ran in the app |
 | `status` | `success` or `partial`. A partial conversion of the original of a complete current version is not saved |
 | `job_no`, `ordinal` | The job item that made it, or empty |
+| `pipeline` | How Docling read it: `standard` (layout, tables and OCR), `vlm` (a vision-language model), `simple` (text formats), `import` (DocLang or Docling JSON that was kept or read), or empty when unknown, such as for the conversions on Docling Serve before 27 December 2026 |
+| `model` | The VLM preset, such as `granite_docling_v2_2b`, or empty |
+| `model_repo` | The Hugging Face repository of the model that was loaded; for the standard pipeline, the layout model |
+| `model_revision` | The commit of the model's weights, or empty when unknown |
+| `engine`, `engine_version` | `mlx` or `transformers` and its version, for a VLM in the app; else empty |
+| `reported` | Who said so: `app` (the worker or the backend saw it), `request` (only what was asked of Docling Serve), `server` (Docling Serve's answer), or empty |
 
 ### `conversion_warnings`
 
