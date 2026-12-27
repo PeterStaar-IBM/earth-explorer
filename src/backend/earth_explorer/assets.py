@@ -827,20 +827,32 @@ class AssetStore:
                 LIMIT 1""", (asset_id, asset_id)).fetchone()
             return f"#{row[0]}" if row else None
 
-    def delete_documents(self, ids: Any, number: Any = None) -> int:
+    def delete_documents(self, ids: Any, number: Any = None, expected: Any = None) -> int:
         """/library delete: moves the versions to the trash, all of a document or one. Refused while a job writes
-        to one of them. Returns how many versions moved."""
-        found = self.named_documents(ids, number)
-        for asset, _ in found:
-            job = self.busy_with(asset["id"])
-            if job:
-                raise AppError(f"Job {job} writes to “{asset['title']}”. Wait for it, or stop it, and delete then.")
-        moved = 0
-        for asset, numbers in found:
-            for version_number in numbers:
-                self.move_to_trash(asset["id"], version_number)
-                moved += 1
-        return moved
+        to one of them. expected: {asset id: [version numbers]} that the confirmation showed; anything else is
+        refused before the first move (review L6). The lock keeps a save from coming between. Returns how many
+        versions moved."""
+        with self.lock:
+            found = self.named_documents(ids, number)
+            if expected is not None:
+                if not isinstance(expected, dict) or set(expected) != {asset["id"] for asset, _ in found}:
+                    raise AppError("The documents changed since you were asked. Nothing was moved. Ask again.")
+                for asset, numbers in found:
+                    shown = expected[asset["id"]]
+                    if not isinstance(shown, list) or not all(type(item) is int for item in shown) \
+                            or sorted(shown) != sorted(numbers):
+                        raise AppError(f"“{asset['title']}” changed since you were asked: it has versions "
+                                       f"{', '.join(str(item) for item in numbers)} now. Nothing was moved. Ask again.")
+            for asset, _ in found:
+                job = self.busy_with(asset["id"])
+                if job:
+                    raise AppError(f"Job {job} writes to “{asset['title']}”. Wait for it, or stop it, and delete then.")
+            moved = 0
+            for asset, numbers in found:
+                for version_number in numbers:
+                    self.move_to_trash(asset["id"], version_number)
+                    moved += 1
+            return moved
 
     def in_trash(self) -> list[dict[str, Any]]:
         """What was moved to the trash and not restored, latest first."""

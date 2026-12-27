@@ -442,7 +442,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       const move = button("Move to the trash", "danger", async () => {
         move.disabled = true;
         try {
-          await call("deleteDocuments", { ids: [asset.id] });
+          // Only the versions that it showed: a version saved since then stays.
+          await call("deleteDocuments", { ids: [asset.id], expected: { [asset.id]: asset.versions.map(({ number }) => number) } });
           await listDocuments();
         } catch (error) {
           move.disabled = false;

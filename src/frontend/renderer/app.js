@@ -714,7 +714,9 @@ async function boot() {
     remove.addEventListener("click", async () => {
       remove.disabled = true;
       try {
-        const { moved } = await call("deleteDocuments", request);
+        // Only the versions that it showed: a version saved since then stays.
+        const expected = Object.fromEntries(documents.map((item) => [item.id, item.versions]));
+        const { moved } = await call("deleteDocuments", { ...request, expected });
         actions.replaceChildren(`Moved ${moved === 1 ? "1 version" : `${moved} versions`} to the trash.`);
         refreshLibrary();
       } catch (error) {

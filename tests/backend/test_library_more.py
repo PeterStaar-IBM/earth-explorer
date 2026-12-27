@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import samples
@@ -14,6 +15,7 @@ from earth_explorer.collection_store import CollectionStore
 from earth_explorer.editing import checked_columns
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import LibraryAdd, LibraryReconvert
+from earth_explorer.main import delete_document
 from earth_explorer.settings import AppError
 from earth_explorer.workers import Worker
 
@@ -199,6 +201,32 @@ class LibraryMoreTest(unittest.TestCase):
             self.assets.delete_documents([notes["id"][:8]])
         self.jobs.cancel(job_no)
         self.assertEqual(self.assets.delete_documents([notes["id"][:8]]), 1)
+
+    def test_delete_moves_only_what_the_confirmation_showed(self):
+        # Review L6: a version saved after the preview stays, and the one-version delete waits for a job too.
+        notes = self.library_file("md")
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(assets=self.assets)))
+        shown = {notes["id"]: [1]}
+        (self.papers / "notes.md").write_text("# Notes\n\nChanged.\n")
+        self.run_job(self.add("~/papers/notes.md"))
+        with self.assertRaisesRegex(AppError, "“Notes” changed since you were asked: it has versions 1, 2 now. "
+                                              "Nothing was moved. Ask again."):
+            delete_document(request, {"ids": [notes["id"][:8]], "expected": shown})
+        self.assertEqual([version["number"] for version in self.assets.read(notes["id"])["versions"]], [1, 2])
+        with self.assertRaisesRegex(AppError, "Nothing was moved"):
+            delete_document(request, {"ids": [notes["id"][:8]], "expected": {}})
+        self.assertEqual(delete_document(request, {"ids": [notes["id"][:8]], "expected": {notes["id"]: [1, 2]}}),
+                         {"result": {"moved": 2}})
+        # One version from the Library view: refused while a job writes to the document.
+        other = self.library_file("docx")
+        job_no = self.reconverting.create(self.jobs, {"ids": [other["id"][:8]]})
+        self.jobs.wait(job_no)
+        with self.assertRaisesRegex(AppError, f"Job #{job_no} writes to"):
+            delete_document(request, {"id": other["id"], "version": 1})
+        self.jobs.cancel(job_no)
+        with mock.patch("earth_explorer.main.asset_page", return_value={"result": "page"}):
+            self.assertEqual(delete_document(request, {"id": other["id"], "version": 1}), {"result": "page"})
+        self.assertIsNone(self.assets.read(other["id"]))
 
     def test_reconvert(self):
         notes = self.library_file("md")

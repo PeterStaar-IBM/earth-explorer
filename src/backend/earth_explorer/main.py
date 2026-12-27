@@ -350,10 +350,14 @@ async def document_table(request: Request, payload: dict[str, Any]) -> dict[str,
 @app.post("/api/library/delete")
 def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     """One version from the Library view ({"id", "version"}), or /library delete ({"ids", "version", "check"}):
-    with check, only what the confirmation shows."""
+    with check, only what the confirmation shows; then "expected" names the versions that it showed."""
     store = request.app.state.assets
     if "ids" not in payload:
-        store.move_to_trash(payload.get("id"), payload.get("version"))
+        # The same checks as /library delete, such as a job that writes to it.
+        version, identifier = payload.get("version"), payload.get("id")
+        if type(version) is not int or not isinstance(identifier, str):
+            raise AppError("This dataset no longer exists.")
+        store.delete_documents([identifier], version)
         return asset_page(request, "unstructured")
     if payload.get("check") is True:
         found = store.named_documents(payload.get("ids"), payload.get("version"))
@@ -368,7 +372,8 @@ def delete_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]
                 "busy": store.busy_with(asset["id"]),
             })
         return {"result": {"documents": shown}}
-    return {"result": {"moved": store.delete_documents(payload.get("ids"), payload.get("version"))}}
+    return {"result": {"moved": store.delete_documents(payload.get("ids"), payload.get("version"),
+                                                      payload.get("expected"))}}
 
 
 @app.post("/api/library/reconvert")
