@@ -973,3 +973,33 @@ Corrections to §19.1: L10 was a real defect, not "disputed". L2 and L5 were onl
 - L16: a free-space check before each conversion, and a pause when space is low.
 - L13, L14, L15, L17.
 - The flaky `test_stop_and_resume` on the macOS runner of CI.
+
+---
+
+## 23. Follow-up by Astra — upload and restart recovery
+
+Implemented against `9cb4d7b`. This section supersedes the timeout and marker-clearing behaviour described in §22.2. The changes reuse migration 0011. No schema changes or edits to existing migrations were needed.
+
+### 23.1 What changed
+
+**L9a — An unanswered upload may already have been accepted.** In `serve_client.py` and `LibraryAdd.convert_on_serve`, connection setup failures and explicit rate limits allow automatic retry. A definite refusal such as an invalid key clears the sending marker and reports the failure. A lost reply, a gateway timeout, malformed JSON or a missing or blank task ID leaves `service_sending = 1` and requests review. The same code handles add and reconvert. The user and model see a warning that retrying may duplicate work.
+
+**L9b — The marker survives a second crash.** Reading an outstanding marker no longer clears it. `Jobs.retry` calls the library's `approve_resend` inside the same SQLite transaction that moves reviewed items to `waiting`. It clears only markers with no task ID whose review code is `service_sending`. A rollback preserves both the warning and the marker. Restart and Resume cannot grant that permission. The approved server check still applies.
+
+**L10a — Stop remains resumable.** `Jobs.recover` restores interrupted work to `stopped` under a stopped job and repairs items stranded there in `waiting` or `retry_wait` by earlier recovery code. Unfinished work under running jobs returns to `waiting`. For committed conversions, `restore_publication` restores the saved result from the operation receipt. If a collection write is outstanding, the next run uses the saved version to finish membership without reading or converting the source again.
+
+**L5a — Encoded URL paths.** `jobs.last_name` decodes the URL path before taking the final component across both separator styles. Decoded query or fragment delimiters, control characters and nested escapes yield the generic name `Document`. Ordinary encoded spaces still display correctly.
+
+### 23.2 Regression coverage
+
+- `test_docling_serve.py` exercises lost replies after fake-server acceptance, interrupted recovery, rollback during Retry, malformed responses and both add and reconvert. The accepted file reaches the server once before approval. Explicit Retry permits one further submission.
+- `test_jobs.py` reproduces interrupted Stop and a previously stranded waiting item. Resume completes both.
+- `test_library_more.py` covers publication receipts, a pending collection write with the original gone, reconversion recovery and encoded filenames.
+- `docs/services.md` and `docs/database.md` describe when resubmission requires review and which states survive restart.
+- The migration test closes its SQLite connection. The four desktop integration tests wait for the backend process to exit before moving or deleting the temporary home. Previously a passing test could log a job-runner database exception during teardown.
+
+### 23.3 Verification and limits
+
+With the repository’s `.tools/uv` 0.13.13, Python ran 164 tests with 163 passing and one conditional PDF test skipped. All 54 npm tests passed. The strict MkDocs build, Ruff `--select F` on the touched Python files and `git diff --check` passed.
+
+The service tests used a local fake server and injected failures. No live Docling Serve deployment was exercised. An explicit Retry can still duplicate a conversion if the original submission reached the server. The existing policy for a saved task that the server reports as forgotten is unchanged. The deferred items and the intermittent CI failure in §22.4 remain open.
