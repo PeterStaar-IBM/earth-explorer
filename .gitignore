@@ -1,5 +1,7 @@
 # Created by https://www.toptal.com/developers/gitignore/api/emacs,python,node
 # Edit at https://www.toptal.com/developers/gitignore?templates=emacs,python,node
+.references/
+
 
 ### Emacs ###
 # -*- mode: gitignore; -*-
