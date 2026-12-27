@@ -27,7 +27,7 @@ from earth_explorer.assets import AssetStore, PartialNotSaved
 from earth_explorer.collection_store import CollectionStore, checked_name
 from earth_explorer.documents import DocumentError, download
 from earth_explorer.serve_client import DoclingServe, ServeError, ServeUnreachable, TaskGone
-from earth_explorer.jobs import Item, ItemFailed, Jobs, Kind, add_item, change_job
+from earth_explorer.jobs import OPEN_ITEMS, Item, ItemFailed, Jobs, Kind, add_item, change_job
 from earth_explorer.settings import AppError
 from earth_explorer.store import sources
 from earth_explorer.store.database import now
@@ -336,7 +336,7 @@ class LibraryAdd:
         self.kind = Kind(
             KIND, "Add to the library", ("file", "files"), self.plan, self.run, lane=self.lane, overview=self.overview,
             stop=self.stop, worker=self.worker_of, dry_run=self.dry_run, describe_items=self.describe_items,
-            select=self.select,
+            select=self.select, ready=self.ready,
         )
 
     def close(self) -> None:
@@ -739,12 +739,28 @@ class LibraryAdd:
         return db.execute("SELECT * FROM library_add_items WHERE job_no = ? AND ordinal = ?", (job_no, ordinal)).fetchone()
 
     def lane(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
-        """A link to a document that is there runs beside the conversions. A second copy in the same job waits in
-        the worker's lane, which takes items in order, for the first copy to become its document."""
+        """A link runs beside the conversions. A second copy in the same job waits for its first copy (ready)."""
         row = self.item_row(db, job_no, ordinal)
         if row["route"] == "service":
             return "service"
-        return "default" if row["route"] == "link" and row["expected_asset"] else "worker"
+        return "default" if row["route"] == "link" else "worker"
+
+    @staticmethod
+    def first_copy(db: sqlite3.Connection, row: sqlite3.Row) -> sqlite3.Row | None:
+        """For a second copy of a file in the same job: the first copy, which becomes its document. A link to a
+        document that was there before has none."""
+        if row["route"] != "link" or row["expected_asset"]:
+            return None
+        return db.execute("""
+            SELECT f.relative_path, j.state FROM library_add_items f
+            JOIN job_items j ON j.job_no = f.job_no AND j.ordinal = f.ordinal
+            WHERE f.job_no = ? AND f.sha256 = ? AND f.ordinal < ? ORDER BY f.ordinal LIMIT 1""",
+            (row["job_no"], row["sha256"], row["ordinal"])).fetchone()
+
+    def ready(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> bool:
+        """A second copy waits until its first copy ended, also when the two are in different lanes (review L11)."""
+        first = self.first_copy(db, self.item_row(db, job_no, ordinal))
+        return not first or first["state"] not in ("planned", *OPEN_ITEMS)
 
     def worker_of(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
         route = self.item_row(db, job_no, ordinal)["route"]
@@ -894,6 +910,12 @@ class LibraryAdd:
         self.check_file(kind, path, row)
         # The same content may be in the library now, such as from an earlier copy in this job: then only link.
         decision = self.assets.link_source(kind, locator, row["sha256"], again)
+        with jobs.catalogue.reading() as db:
+            first = self.first_copy(db, row)
+        # A second copy whose first copy failed is not converted in its place: "new" and "split" change nothing.
+        if first and first["state"] != "done" and decision.expected in ("new", "split"):
+            raise ItemFailed(f"Its first copy in this job, {Path(first['relative_path']).name}, was not added.",
+                             "first_copy_failed")
         if decision.expected in ("link", "unchanged"):
             found = self.assets.read(decision.asset_id)
             self.record(item, decision.expected, found, found["versions"][-1] if found else None)

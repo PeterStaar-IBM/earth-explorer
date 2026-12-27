@@ -72,6 +72,8 @@ class Kind:
     run: Callable[["Jobs", Item], None]
     # The lane of an item, read in the transaction that gives it out.
     lane: Callable[[sqlite3.Connection, int, int], str] = lambda db, job_no, ordinal: "default"
+    # False while an item waits for another item of its job, such as a copy of a file for its first copy.
+    ready: Callable[[sqlite3.Connection, int, int], bool] = lambda db, job_no, ordinal: True
     # What the overview shows besides the counts, for the API and the model.
     overview: Callable[[sqlite3.Connection, int], dict[str, Any]] = lambda db, job_no: {}
     # Ends an item that runs, such as by ending the worker. Called from another thread.
@@ -195,7 +197,7 @@ class Jobs:
             if (job_no, ordinal) in self.running:
                 continue
             kind = self.kinds.get(kind_name)
-            if not kind:
+            if not kind or not kind.ready(db, job_no, ordinal):
                 continue
             lane = kind.lane(db, job_no, ordinal)
             if free.get(lane, 0) <= 0:

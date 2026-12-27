@@ -22,6 +22,7 @@ from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import Converters, LibraryAdd, LibraryReconvert, route_for
 from earth_explorer.serve_client import DoclingServe, ServeUnreachable
 from earth_explorer.settings import AppError
+from earth_explorer.store import sources
 from earth_explorer.workers import Worker
 
 KEY = "serve-key-1"
@@ -324,6 +325,45 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(FakeServe.received, ["notes.md"])
         with self.assets.catalogue.reading() as db:
             self.assertEqual(db.execute("SELECT endpoint FROM conversions").fetchone()[0], other_url)
+
+    def test_a_second_copy_waits_for_its_first_copy(self):
+        # Review L11: the first copy is on the server; the second copy waits for it, and is then only linked.
+        report = samples.make(self.papers, "docx")
+        (self.papers / "report copy.docx").write_bytes(report.read_bytes())
+        self.turn_on()
+        FakeServe.mode["pending"] = True
+        adding, _, jobs = self.jobs_with()
+
+        def start():
+            job_no = adding.create(jobs, {"sources": [str(self.papers)], "via": "service"}, "session-1")
+            jobs.wait(job_no)
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            return job_no
+
+        def states(job_no):
+            return {item["name"]: item["state"] for item in
+                    jobs.items_page(job_no, limit=10, describe=adding.describe_items)["items"]}
+
+        job_no = start()
+        time.sleep(1.5)
+        self.assertEqual(states(job_no), {"report copy.docx": "running", "report.docx": "waiting"})
+        FakeServe.release.set()
+        self.assertEqual(jobs.wait(job_no, seconds=60), "done")
+        self.assertEqual(FakeServe.received, ["report copy.docx"])
+        [document] = self.assets.list_page("unstructured")["assets"]
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(len(sources.sources_of(db, document["id"])), 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM conversions").fetchone()[0], 1)
+        # The first copy fails: the second fails too, and says why.
+        FakeServe.mode.update(pending=False, fail=True)
+        for path in (self.papers / "report.docx", self.papers / "report copy.docx"):
+            with path.open("ab") as file:
+                file.write(b"\0")
+        job_no = start()
+        self.assertEqual(jobs.wait(job_no, seconds=60), "failed")
+        reasons = {item["name"]: item["reason"] for item in
+                   jobs.items_page(job_no, limit=10, describe=adding.describe_items)["items"]}
+        self.assertEqual(reasons["report.docx"], "Its first copy in this job, report copy.docx, was not added.")
 
     def test_a_partial_conversion_does_not_replace_a_complete_version(self):
         samples.make(self.papers, "docx")
