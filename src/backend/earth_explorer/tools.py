@@ -1562,15 +1562,40 @@ async def propose_collection_description(box: Toolbox, arguments: dict[str, Any]
 MAX_LISTED_JOBS = 20
 
 
+# A path in quotes, as in an OSError, and a path without them. A path in an address is part of the address.
+QUOTED_PATH = re.compile(r"""(['"“])((?:~|/)[^'"“”\n]*/)([^'"“”\n/]+)(['"”])""")
+BARE_PATH = re.compile(r"""(?<![\w:/.~])(?:~|/)[^\s'"“”,;()]*/([^\s'"“”,;()/]+)""")
+QUERY = re.compile(r"""(https?://[^\s?#'"“”]+)[?#][^\s'"“”]*""")
+MORE = re.compile(r"(.*?)( and \d+ more)?")
+
+
+def without_paths(text: str | None) -> str | None:
+    """A message for a model: each path is only its last name, and an address has no query (review L5)."""
+    if not text:
+        return text
+    text = QUOTED_PATH.sub(lambda found: f"{found[1]}{found[3]}{found[4]}", text)
+    return QUERY.sub(r"\1", BARE_PATH.sub(r"\1", text))
+
+
+def title_for_model(title: str) -> str:
+    """A job's title is a path or an address, and maybe "and 2 more": a path becomes its last name."""
+    first, more = MORE.fullmatch(title).groups()
+    if first.startswith(("/", "~")):
+        first = Path(first).name or first
+    return without_paths(first) + (more or "")
+
+
 def job_for_model(job: dict[str, Any]) -> dict[str, Any]:
+    """What a model sees of a job: counts and states, and names without the folders they are in."""
     counts = job["counts"]
     return {
-        "job": job["number"], "kind": job["kind"], "title": job["title"], "state": job["state"].replace("_", " "),
+        "job": job["number"], "kind": job["kind"], "title": title_for_model(job["title"]),
+        "state": job["state"].replace("_", " "),
         "items": job["total"], "done": counts.get("done", 0), "failed": counts.get("failed", 0),
         "to_review": counts.get("needs_review", 0), "skipped": counts.get("skipped", 0),
         "waiting": counts.get("waiting", 0) + counts.get("retry_wait", 0) + counts.get("planned", 0),
         "running": counts.get("running", 0), "minutes_left": round(job["seconds_left"] / 60) if job["seconds_left"] else None,
-        "message": job["message"], "started": age_text(job["started"]) if job["started"] else None,
+        "message": without_paths(job["message"]), "started": age_text(job["started"]) if job["started"] else None,
     }
 
 
@@ -1585,7 +1610,8 @@ async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) ->
         job = await asyncio.to_thread(box.jobs.read, number)
         describe = getattr(box.jobs.kinds.get(job["kind"]), "describe_items", None)
         failed = await asyncio.to_thread(box.jobs.items_page, number, "failed", None, MAX_LISTED_JOBS, describe)
-        items = [{"name": item.get("name") or f"item {item['ordinal']}", "reason": item["reason"]} for item in failed["items"]]
+        items = [{"name": item.get("name") or f"item {item['ordinal']}", "reason": without_paths(item["reason"])}
+                 for item in failed["items"]]
         content = {**job_for_model(job), "failed_items": items}
         if failed["has_more"]:
             content["note"] = f"These are the first {len(items)} failed items."

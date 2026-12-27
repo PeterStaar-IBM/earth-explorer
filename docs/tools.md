@@ -59,6 +59,6 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 
 `list_collections` shows the model the collections with their descriptions, topics and number of members, 40 at a time. A model can't change a collection. `propose_collection_description` only drafts a description: the chat shows it with **Save** and **Cancel**, and only **Save** writes a new version of the description document. Ask, for example, "read the documents of Tarim Basin and propose a description".
 
-`list_jobs` shows the model the latest 20 jobs with their counts, or the first 20 failed items of one job with their reasons. It can't start, stop or change a job: only you can, with **Start** or `/jobs`.
+`list_jobs` shows the model the latest 20 jobs with their counts, or the first 20 failed items of one job with their reasons. It can't start, stop or change a job: only you can, with **Start** or `/jobs`. It gives names, never paths: the title "~/clients/papers and 2 more" becomes "papers and 2 more", a path in a message or a reason becomes its last name, and an address loses its query, which can hold a key.
 
 A test checks that every tool of `src/backend/earth_explorer/tools.py` is in this document (`tests/backend/test_docs.py`). To add a tool, see [development.md](development.md#add-a-tool).
