@@ -258,6 +258,30 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(FakeServe.received, ["report.docx", "notes.md", "source.docx"])
         self.assertEqual(self.assets.read(asset["id"])["versions"][-1]["number"], 2)
 
+    def test_a_changed_file_is_not_sent(self):
+        # Review L1: the bytes that go to the server are a checked copy, so a change after the scan is never sent.
+        notes = samples.make(self.papers, "md")
+        self.turn_on()
+        adding, _, jobs = self.jobs_with()
+
+        def run(letter):
+            job_no = adding.create(jobs, {"sources": [str(notes)], "via": "service"}, "session-1")
+            jobs.wait(job_no)
+            notes.write_text("# Other\n" + letter * (notes.stat().st_size - 8))
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            jobs.wait(job_no, seconds=60)
+            return jobs.items_page(job_no, limit=10)["items"]
+
+        [item] = run("x")
+        # Also when the file changes after the first check, while it is copied: the copy is checked.
+        with mock.patch.object(LibraryAdd, "check_file"):
+            [late] = run("y")
+        for found in (item, late):
+            self.assertEqual((found["state"], found["reason"]),
+                             ("needs_review", "The file changed since the scan. Add it again to see it in an overview."))
+        self.assertEqual(FakeServe.received, [])
+        self.assertEqual(self.assets.list_page("unstructured")["assets"], [])
+
     def test_a_partial_conversion_does_not_replace_a_complete_version(self):
         samples.make(self.papers, "docx")
         samples.make(self.papers, "md")

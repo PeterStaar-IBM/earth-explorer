@@ -230,6 +230,29 @@ class LibraryAddTest(unittest.TestCase):
                          "The file changed since the scan. Add it again to see it in an overview.")
         self.assertEqual(self.documents(), [])
 
+    def test_a_copy_that_changes_after_the_scan_is_not_linked(self):
+        # Review L4: a planned link or an unchanged file is read again before its source or collection changes.
+        notes = samples.make(self.papers, "md")
+        self.run_job(self.add(str(notes)))
+        [document] = self.documents()
+        copies = self.user / "copies"
+        copies.mkdir()
+        copy = copies / "notes copy.md"
+        shutil.copy(notes, copy)
+        linked = self.add("~/copies", collection="Basins")
+        unchanged = self.add(str(notes), collection="Rivers")
+        for path in (copy, notes):
+            path.write_text("# Other\n" + "x" * (path.stat().st_size - 8))
+        for job_no, name in ((linked, "notes copy.md"), (unchanged, "notes.md")):
+            job = self.run_job(job_no)
+            self.assertEqual((job["state"], job["counts"]), ("failed", {"needs_review": 1}))
+            self.assertEqual(self.items(job_no)[name]["reason"],
+                             "The file changed since the scan. Add it again to see it in an overview.")
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(sources.sources_of(db, document["id"]), [("file", str(notes))])
+            self.assertIsNone(sources.bound_to(db, "file", str(copy)))
+        self.assertEqual(self.adding.collections.list_page()["collections"], [])
+
     def test_a_damaged_file_fails_and_the_rest_goes_on(self):
         samples.make(self.papers, "md")
         (self.papers / "broken.docx").write_bytes(b"PK\x03\x04 not a document")

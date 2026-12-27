@@ -157,6 +157,22 @@ def digest(path: Path) -> str:
     return sha.hexdigest()
 
 
+CHANGED = "The file changed since the scan. Add it again to see it in an overview."
+
+
+def copy_checked(source: Path, target: Path, sha256: str) -> None:
+    """Copies a file in one read, and checks the SHA-256 of the bytes that it copied. The copy is what is sent, so a
+    change of the file during or after the copy is never sent (review L1)."""
+    sha = hashlib.sha256()
+    with source.open("rb") as file, target.open("xb") as copy:
+        os.chmod(target, 0o600)
+        while chunk := file.read(1 << 20):
+            sha.update(chunk)
+            copy.write(chunk)
+    if sha.hexdigest() != sha256:
+        raise ItemFailed(CHANGED, "changed", review=True)
+
+
 class Converters:
     """Which converters a scan can use (plan §4.2), read once for each scan: Docling in the app, its models, and
     Docling Serve, which is checked only when a file needs it, and then once."""
@@ -738,13 +754,14 @@ class LibraryAdd:
             self.collections.add(collection, [asset["id"]], path=path, job=item.job_no, create=True)
 
     def convert_item(self, jobs: Jobs, item: Item, table: str, row: sqlite3.Row, source: Path,
-                     web_page: bool) -> tuple[Path, dict[str, Any]]:
+                     web_page: bool, sha256: str | None = None) -> tuple[Path, dict[str, Any]]:
         """Converts one item by its route: in the worker, or on Docling Serve. Returns the staged folder with the
-        DCLX, and what the version records. A failure moves the folder to the trash, and raises ItemFailed."""
+        DCLX, and what the version records. A failure moves the folder to the trash, and raises ItemFailed.
+        sha256: what the file must be; Docling Serve then gets a checked copy."""
         folder = self.assets.stage_document()
         try:
             if row["route"] == "service":
-                details = self.convert_on_serve(jobs, item, table, row, source, folder)
+                details = self.convert_on_serve(jobs, item, table, row, source, folder, sha256)
             else:
                 details = self.convert_in_worker(item, row["format"], source, folder, web_page)
         except BaseException:
@@ -773,9 +790,10 @@ class LibraryAdd:
                 self.converting = None
 
     def convert_on_serve(self, jobs: Jobs, item: Item, table: str, row: sqlite3.Row, source: Path,
-                         folder: Path) -> dict[str, Any]:
+                         folder: Path, sha256: str | None = None) -> dict[str, Any]:
         """Sends the file to Docling Serve, saves the task id at once, waits for the result, and writes the DCLX
-        with the original inside. After a restart, the saved task is asked for again: the file is sent once."""
+        with the original inside. After a restart, the saved task is asked for again. With sha256, a checked copy is
+        sent and kept as the original, never the file itself (review L1)."""
         from earth_explorer.converter import ConversionError, wrap_document
 
         config = services.docling_serve()
@@ -790,9 +808,14 @@ class LibraryAdd:
                 (task, url if task else None, item.job_no, item.ordinal)))
 
         task = row["service_task"] if row["service_url"] == url else None
-        # Docling's JSON waits in a folder of its own, which goes to the trash: only the DCLX is published.
+        # Docling's JSON, and the checked copy, wait in a folder of their own, which goes to the trash: only the DCLX
+        # is published.
         result_folder = self.assets.stage_document()
         try:
+            if sha256:
+                copy = result_folder / source.name
+                copy_checked(source, copy, sha256)
+                source = copy
             with DoclingServe(url, key) as client:
                 for attempt in range(2):
                     if not task:
@@ -825,6 +848,18 @@ class LibraryAdd:
             self.assets.discard_staged(result_folder, "serve_")
         return {**details, **result, "docling": version, "endpoint": url}
 
+    @staticmethod
+    def check_file(kind: str, path: Path, row: sqlite3.Row) -> None:
+        """The file is there, a file, and has the size and SHA-256 that the scan saw."""
+        try:
+            info = path.stat()
+        except OSError:
+            if kind == "web":
+                raise ItemFailed("Its download is not there any more. Add the address again.", "gone") from None
+            raise ItemFailed("The file is not there any more.", "gone") from None
+        if not stat.S_ISREG(info.st_mode) or info.st_size != row["bytes"] or digest(path) != row["sha256"]:
+            raise ItemFailed(CHANGED, "changed", review=True)
+
     def run(self, jobs: Jobs, item: Item) -> None:
         with jobs.catalogue.reading() as db:
             row = self.item_row(db, item.job_no, item.ordinal)
@@ -832,6 +867,8 @@ class LibraryAdd:
         locator = row["locator"]
         # An address was downloaded by the scan.
         kind, path = ("web", Path(row["download"])) if row["download"] else ("file", Path(locator))
+        # Before anything changes, the file must be what the scan saw and you started (review L4).
+        self.check_file(kind, path, row)
         # The same content may be in the library now, such as from an earlier copy in this job: then only link.
         decision = self.assets.link_source(kind, locator, row["sha256"], again)
         if decision.expected in ("link", "unchanged"):
@@ -841,21 +878,13 @@ class LibraryAdd:
         if decision.expected == "trash":
             raise ItemFailed("Its document went to the trash after the scan. Restore it, or add it with --again.",
                              "in_trash", review=True)
-        try:
-            info = path.stat()
-        except OSError:
-            if kind == "web":
-                raise ItemFailed("Its download is not there any more. Add the address again.", "gone") from None
-            raise ItemFailed("The file is not there any more.", "gone") from None
-        if not stat.S_ISREG(info.st_mode) or info.st_size != row["bytes"]:
-            raise ItemFailed("The file changed since the scan. Add it again to see it in an overview.", "changed",
-                             review=True)
-        folder, details = self.convert_item(jobs, item, "library_add_items", row, path, web_page=kind == "web")
-        # The original inside the DCLX is what was converted: it must be what the scan saw, and you started.
+        folder, details = self.convert_item(jobs, item, "library_add_items", row, path, web_page=kind == "web",
+                                            sha256=row["sha256"])
+        # The original inside the DCLX is what was converted: it must be what the scan saw, and you started. Docling in
+        # the app reads the file itself, so a change after check_file is found here, before it is saved.
         if details.get("original_sha256") != row["sha256"]:
             self.assets.discard_staged(folder, "changed_")
-            raise ItemFailed("The file changed since the scan. Add it again to see it in an overview.", "changed",
-                             review=True)
+            raise ItemFailed(CHANGED, "changed", review=True)
         details.update(format=row["format"], converter="import" if row["route"] == "keep" else row["route"],
                        job_no=item.job_no, ordinal=item.ordinal)
         if kind == "web":
