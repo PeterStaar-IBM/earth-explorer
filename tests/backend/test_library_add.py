@@ -253,6 +253,33 @@ class LibraryAddTest(unittest.TestCase):
             self.assertIsNone(sources.bound_to(db, "file", str(copy)))
         self.assertEqual(self.adding.collections.list_page()["collections"], [])
 
+    def test_only_the_current_version_is_the_same_content(self):
+        # Review L3: content that only an old version has is a new document, not a link to what the document is now.
+        first, second, third = (self.papers / name for name in ("a.md", "b.md", "c.md"))
+        alpha = "# Alpha\n\nThe first text.\n"
+        first.write_text(alpha)
+        self.run_job(self.add(str(first)))
+        first.write_text("# Bravo\n\nThe second text.\n")
+        self.run_job(self.add(str(first)))
+        [changed] = self.documents()
+        self.assertEqual(len(changed["versions"]), 2)
+        # Two candidates: a.md had Alpha before, c.md has it now. b.md links to c.md.
+        third.write_text(alpha)
+        self.run_job(self.add(str(third)))
+        second.write_text(alpha)
+        job_no = self.add(str(second), collection="Letters")
+        self.run_job(job_no)
+        documents = {document["origin"]["path"]: document for document in self.documents()}
+        self.assertEqual(len(documents), 2)
+        now = documents[str(third)]
+        item = self.items(job_no)["b.md"]
+        self.assertEqual((item["outcome"], item["asset_id"], item["version"]), ("link", now["id"], 1))
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(sources.bound_to(db, "file", str(second)), now["id"])
+            self.assertEqual(sources.current_digest(db, now["id"]), library_add.digest(second))
+        [member] = self.adding.collections.members_page("letters")["members"]
+        self.assertEqual(member["asset"]["id"], now["id"])
+
     def test_a_damaged_file_fails_and_the_rest_goes_on(self):
         samples.make(self.papers, "md")
         (self.papers / "broken.docx").write_bytes(b"PK\x03\x04 not a document")

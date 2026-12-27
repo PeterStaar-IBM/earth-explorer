@@ -69,12 +69,12 @@ def current_digest(db: sqlite3.Connection, asset_id: str) -> str | None:
 
 
 def with_digest(db: sqlite3.Connection, sha256: str) -> sqlite3.Row | None:
-    """A document in the library with a live version of this content: the one that changed last."""
+    """A document whose current version has this content: the one that changed last. A document that had it only in
+    an older version is something else now, so the content becomes a new document (review L3)."""
     return db.execute("""
         SELECT a.asset_id, a.title FROM acquisitions q
-        JOIN versions v ON v.asset_id = q.asset_id AND v.number = q.number AND v.state = 'live'
-        JOIN assets a ON a.asset_id = q.asset_id AND a.kind = 'document' AND a.state = 'live'
-          AND a.origin_type IN ('file', 'web')
+        JOIN assets a ON a.asset_id = q.asset_id AND q.number = a.current_number AND a.kind = 'document'
+          AND a.state = 'live' AND a.origin_type IN ('file', 'web')
         WHERE q.original_sha256 = ? ORDER BY a.updated DESC LIMIT 1""", (sha256,)).fetchone()
 
 
