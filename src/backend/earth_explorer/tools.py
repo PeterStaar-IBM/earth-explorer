@@ -212,7 +212,9 @@ class Toolbox:
         elif name == "read_webpage":
             details = str(values.get("url") or "")
         elif name == "read_document":
-            what = f"table {values['table']}" if values.get("table") is not None else (f"“{values['find']}”" if values.get("find") else f"part {values.get('part') or 1}")
+            what = (f"table {values['table']}" if values.get("table") is not None
+                    else f"picture {values['picture']}" if values.get("picture") is not None
+                    else f"“{values['find']}”" if values.get("find") else f"part {values.get('part') or 1}")
             details = f"{what} of {self.document_title(str(values.get('document') or ''))}"
         elif name == "edit_table":
             details = self.dataset_title(str(values.get("asset") or ""))
@@ -231,16 +233,18 @@ class Toolbox:
             details = self.places.get(value, {}).get("display_name", value)
         return tool.title if tool else name, details[:300]
 
-    async def run(self, name: str, arguments: str, notify: Notify) -> tuple[str, str, bool]:
-        """Returns the answer for the model, a summary for the user, and whether it worked."""
+    async def run(self, name: str, arguments: str, notify: Notify) -> tuple[str, str, bool, str | None]:
+        """Returns the answer for the model, a summary for the user, whether it worked, and an image (a data URL)
+        for a model that can see images, such as a picture of a document. The image is not in the answer."""
         try:
             tool = self.available().get(name)
             if not tool:
                 raise ToolError(f"The tool {name} is not available.")
             content, summary = await tool.run(self, self.parse(arguments), notify)
         except AppError as error:
-            return json.dumps({"error": str(error)}), str(error), False
-        return json.dumps(content, ensure_ascii=False), summary, True
+            return json.dumps({"error": str(error)}), str(error), False, None
+        image = content.pop("image", None)
+        return json.dumps(content, ensure_ascii=False), summary, True, image
 
     def remember_place(self, place: dict[str, Any]) -> str:
         for identifier, known in self.places.items():
@@ -1436,6 +1440,12 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
     path = box.assets.document_path(asset, version)
     report_dataset("used", asset, version)
     try:
+        if arguments.get("picture") is not None:
+            number = arguments["picture"]
+            if type(number) is not int:
+                raise ToolError("picture must be the number of a picture, such as 2, from a [Picture 2] line of the text.")
+            found_picture = await asyncio.to_thread(box.library.picture, path, number)
+            return {"document_id": reference(asset, version), "picture": number, **found_picture}, f"Picture {number}"
         if arguments.get("table") is not None:
             number = arguments["table"]
             if type(number) is not int:
@@ -1820,15 +1830,18 @@ TOOLS = {tool.name: tool for tool in (
         ("url",), (("web_pages",),), read_webpage,
     ),
     Tool(
-        "read_document", "Read document", "Reads more of a saved document, finds words in it, or turns its tables into tables.",
-        "Read a document from the library: a part of its text, the passages with a word, or one of its tables. With "
-        "table and save_as, the table becomes a saved table with an asset_id, for query_tables, make_chart and the globe.",
+        "read_document", "Read document", "Reads more of a saved document, finds words in it, looks at its pictures, or turns its tables into tables.",
+        "Read a document from the library: a part of its text, the passages with a word, one of its tables, or one of "
+        "its pictures. A picture is a line such as [Picture 2, page 3: caption] in the text; with picture, a model that "
+        "can see images gets the image. With table and save_as, the table becomes a saved table with an asset_id, for "
+        "query_tables, make_chart and the globe.",
         {
             "document": {"type": "string", "description": "The document_id"},
             "part": {"type": "integer", "description": "Which part of the text, from 1"},
             "find": {"type": "string", "description": "A word or name to find in the text"},
             "table": {"type": "integer", "description": "The number of a table, from the list of tables"},
             "save_as": {"type": "string", "description": "With table: a name, to save the table"},
+            "picture": {"type": "integer", "description": "The number of a picture, from its [Picture N] line, to look at it"},
         },
         ("document",), (), read_document,
     ),

@@ -5,6 +5,7 @@ the outline and the tables are all read from it.
 """
 
 import asyncio
+import base64
 import hashlib
 import html
 import ipaddress
@@ -35,6 +36,10 @@ PART_CHARACTERS = 6_000
 MAX_FOUND_PASSAGES = 6
 # Documents that were read recently, to answer the next question without loading them again.
 MAX_LOADED = 4
+# A picture for a model that can see images: its longest side at most this many pixels, and a JPEG instead of a
+# PNG above this many bytes.
+MAX_PICTURE_SIDE = 1_600
+MAX_PICTURE_PNG_BYTES = 1_500_000
 # Footnote marks such as [3] or [note 4], and the edit links of Wikipedia.
 FOOTNOTE = re.compile(r"\s*\[\s*(?:(?:note|nb|lower-alpha|upper-alpha)\s+)?[\w.]{1,4}\s*\]|\s*\[\s*edit\s*\]", re.IGNORECASE)
 
@@ -296,6 +301,20 @@ class Library:
                 headings.append("  " * max(0, item.level - 1) + text)
         return headings[:MAX_OUTLINE]
 
+    def picture(self, path: Path, number: int) -> dict[str, Any]:
+        """Picture number (from 1, as in the [Picture N] lines of the text) as a data URL, with its page and caption."""
+        document = self.document(path)
+        count = len(document.pictures)
+        if not 1 <= number <= count:
+            raise DocumentError(f"There is no picture {number}. This document has {count} pictures.")
+        picture = document.pictures[number - 1]
+        if not has_image(picture):
+            raise DocumentError(f"Picture {number} has no image in this document.")
+        return {
+            "page": page_of(picture), "caption": clean(picture.caption_text(document) or ""),
+            **picture_data(picture.get_image(document)),
+        }
+
     def tables(self, path: Path) -> list[dict[str, Any]]:
         """Each table with its number, size, caption and first row, so that the right one can be chosen."""
         document = self.document(path)
@@ -379,6 +398,38 @@ def source_headings(path: Path) -> list[str]:
     return sorted((name for name in names if name), key=len, reverse=True)
 
 
+def has_image(picture: Any) -> bool:
+    """Only an image inside the DCLX: a picture that points to an address is never fetched."""
+    return picture.image is not None and str(picture.image.uri).startswith("data:")
+
+
+def page_of(picture: Any) -> int | None:
+    return picture.prov[0].page_no if picture.prov else None
+
+
+def picture_data(image: Any) -> dict[str, Any]:
+    """An image as a PNG data URL, smaller if needed, or a JPEG if the PNG is large, such as a photo."""
+    if image is None:
+        raise DocumentError("The image of this picture could not be read.")
+    image = image.copy()
+    image.thumbnail((MAX_PICTURE_SIDE, MAX_PICTURE_SIDE))
+    output = BytesIO()
+    image.save(output, "PNG", optimize=True)
+    kind = "png"
+    if output.tell() > MAX_PICTURE_PNG_BYTES:
+        output = BytesIO()
+        image.convert("RGB").save(output, "JPEG", quality=85)
+        kind = "jpeg"
+    data = base64.b64encode(output.getvalue()).decode()
+    return {"width": image.width, "height": image.height, "image": f"data:image/{kind};base64,{data}"}
+
+
+def picture_line(document: Any, number: int, picture: Any) -> str:
+    """Where a picture is in the text, with its number for read_document, its page and its caption."""
+    page, caption = page_of(picture), clean(picture.caption_text(document) or "")
+    return f"[Picture {number}{f', page {page}' if page else ''}{f': {caption}' if caption else ''}]"
+
+
 def plain_text(document: Any, known: list[str] = ()) -> str:
     """The text of a document for a model to read: headings as #, lists as -, and tables as rows with |.
 
@@ -391,6 +442,9 @@ def plain_text(document: Any, known: list[str] = ()) -> str:
     has_title = any(isinstance(item, TitleItem) for item in document.texts)
     started = not has_title
     done: set[str] = set()
+    # Pictures with an image are a line with their number, page and caption. Their captions are not repeated.
+    numbers = {picture.self_ref: number for number, picture in enumerate(document.pictures, 1) if has_image(picture)}
+    done.update(caption.cref for picture in document.pictures if picture.self_ref in numbers for caption in picture.captions)
     lines: list[str] = []
     # DocLang 0.12 keeps no paragraphs: their words and links come back as loose texts, one after another.
     # They are joined until the next heading, list, table or picture.
@@ -414,6 +468,8 @@ def plain_text(document: Any, known: list[str] = ()) -> str:
         if not is_loose:
             flush()
         if isinstance(item, PictureItem):
+            if item.self_ref in numbers:
+                lines += ["", picture_line(document, numbers[item.self_ref], item), ""]
             continue
         if is_loose:
             if text := clean(item.text):

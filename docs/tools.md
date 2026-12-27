@@ -20,7 +20,7 @@ Type `/tools` to see what a model can do:
 | `query_wikidata` | Runs a SPARQL query on Wikidata and saves the rows as a table, or looks up ids of items and properties |
 | `search_web` | Searches the web |
 | `read_webpage` | Reads a web page or a PDF, converts it with Docling, and saves it in the library. A PDF needs Docling's models, and at most 100 pages and 50 MB |
-| `read_document` | Reads more of a document, finds words in it, or saves one of its tables as a table |
+| `read_document` | Reads more of a document, finds words in it, saves one of its tables as a table, or looks at one of its pictures. A model that can see images (Vision in `/model`) gets the image; other models get the caption |
 | `list_assets` | Finds tables and documents, also from other sessions, or those of a collection |
 | `list_jobs` | Shows the background jobs, and why items failed. It only reads |
 | `list_collections` | Shows the collections, with their descriptions and topics. It only reads |

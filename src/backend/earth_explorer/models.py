@@ -68,6 +68,8 @@ SYSTEM_PROMPT = (
     "look up ids with find, then write a SPARQL query. If the user gives a SPARQL query, run it.\n"
     "- To answer from the web, search with search_web, then read the best pages with read_webpage. Tables on a "
     "page can become tables with read_document and save_as. Say which pages you used.\n"
+    "- A figure of a document, such as a map, is a line [Picture N, page P: caption] in its text. To look at it, "
+    "use read_document with picture N. Describe only what the image shows.\n"
     "- For a histogram or another chart of a table, use make_chart. The user sees the chart, so describe only "
     "what its numbers show, including how many rows have no value.\n"
     "- Never give coordinates or lists from memory. Only describe what the tools returned.\n"
@@ -652,6 +654,19 @@ def request_body(
     return body
 
 
+def without_images(body: dict[str, Any]) -> dict[str, Any]:
+    """The request for the session log: an image is only its size, as the document keeps the picture."""
+    def short(message: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(message.get("content"), list):
+            return message
+        return {**message, "content": [
+            {**part, "image_url": {"url": f"{part['image_url']['url'][:30]}… ({len(part['image_url']['url']):,} characters)"}}
+            if part.get("type") == "image_url" else part for part in message["content"]
+        ]}
+
+    return {**body, "messages": [short(message) for message in body["messages"]]}
+
+
 async def stream_turn(
     client: httpx.AsyncClient, server: Server, model: str, level: str | None,
     messages: list[dict[str, Any]], tools: list[dict[str, Any]], may_call: bool, turn: Turn, step: int,
@@ -662,7 +677,8 @@ async def stream_turn(
         body["tool_choice"] = "none"
     url = f"{server.url}/chat/completions"
     yield {"trace": trace_entry(
-        "model_request", step=step, model=model, url=url, thinkingLevel=level, messages=len(messages), body=body
+        "model_request", step=step, model=model, url=url, thinkingLevel=level, messages=len(messages),
+        body=without_images(body),
     )}
     started = monotonic()
     about: dict[str, Any] = {}
@@ -707,8 +723,14 @@ async def stream_turn(
     )}
 
 
-async def run_tool(toolbox: Toolbox, call: dict[str, Any], result: dict[str, str]) -> AsyncIterator[dict[str, Any]]:
-    """Runs one tool call, passes on its events while it runs, and stores the answer for the model."""
+async def run_tool(
+    toolbox: Toolbox, call: dict[str, Any], result: dict[str, str], images: list[dict[str, str]], sees_images: bool,
+) -> AsyncIterator[dict[str, Any]]:
+    """Runs one tool call, passes on its events while it runs, and stores the answer for the model.
+
+    An image that the tool gives, such as a picture of a document, goes to images for a model that can see images.
+    Other models get a note instead.
+    """
     identifier, function = call["id"], call["function"]
     events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
     title, details = toolbox.describe(function["name"], function["arguments"])
@@ -717,7 +739,7 @@ async def run_tool(toolbox: Toolbox, call: dict[str, Any], result: dict[str, str
         "arguments": function["arguments"],
     }}
 
-    async def work() -> tuple[str, str, bool]:
+    async def work() -> tuple[str, str, bool, str | None]:
         try:
             with listening(lambda entry: events.put_nowait({"trace": entry})):
                 return await toolbox.run(function["name"], function["arguments"], events.put_nowait)
@@ -728,9 +750,17 @@ async def run_tool(toolbox: Toolbox, call: dict[str, Any], result: dict[str, str
     try:
         while (event := await events.get()) is not None:
             yield event
-        content, summary, succeeded = await task
+        content, summary, succeeded, image = await task
     finally:
         task.cancel()
+    if image:
+        answer = json.loads(content)
+        if sees_images:
+            answer["note"] = "The image follows in the next message."
+            images.append({"url": image, "label": details or summary})
+        else:
+            answer["note"] = "This model can't see images, so only the caption and the size are given."
+        content = json.dumps(answer, ensure_ascii=False)
     result.update(role="tool", tool_call_id=identifier, content=content)
     yield {"tool_result": {"id": identifier, "summary": summary, "ok": succeeded, "content": content}}
 
@@ -794,6 +824,10 @@ async def chat(
             {"role": message["role"], "content": message["content"]} for message in conversation
             if message["role"] != "tool" and (message["content"] or not message.get("tool_calls"))
         ]
+    abilities = known_abilities.get((server.url, model))
+    sees_images = bool(abilities) and "vision" in abilities["modes"]
+    # The messages with images, and the text that replaces each in the conversation that the app keeps.
+    shown: dict[int, str] = {}
     note = screen_note(toolbox, screen)
     prompt = f"{system_prompt()}\n{note}" if note else system_prompt()
     history: list[dict[str, Any]] = [{"role": "system", "content": prompt}, *conversation]
@@ -821,18 +855,32 @@ async def chat(
         history.append(turn.message)
         if not turn.calls:
             break
+        images: list[dict[str, str]] = []
         for call in turn.message["tool_calls"]:
             result: dict[str, str] = {}
-            async for event in run_tool(toolbox, call, result):
+            async for event in run_tool(toolbox, call, result, images, sees_images):
                 yield event
             history.append(result)
+        if images:
+            # Images can't be in a tool result, so they follow the results as one message. Only this answer
+            # sends them: the conversation that the app keeps has a line of text in their place.
+            message = {"role": "user", "content": [
+                part for image in images
+                for part in ({"type": "text", "text": f"The image of {image['label']}:"},
+                             {"type": "image_url", "image_url": {"url": image["url"]}})
+            ]}
+            history.append(message)
+            shown[id(message)] = "The app showed " + "; ".join(image["label"] for image in images) + \
+                ". Use the tool again to see it again."
 
     if not history[-1]["content"]:
         if len(history) == start + 1:
             raise ModelError("The model sent an empty reply.")
         history[-1]["content"] = "Done."
         yield {"text": "Done."}
-    yield {"messages": history[start:]}
+    yield {"messages": [
+        {"role": "user", "content": shown[id(message)]} if id(message) in shown else message for message in history[start:]
+    ]}
 
 
 async def json_lines(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:
