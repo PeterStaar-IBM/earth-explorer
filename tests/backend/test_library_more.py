@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import LibraryAdd, LibraryReconvert
 from earth_explorer.main import delete_document
 from earth_explorer.settings import AppError
+from earth_explorer.store import sources
 from earth_explorer.workers import ConversionFailed, Worker
 
 # What the test site serves: a path, its content type, and the sample or the bytes.
@@ -276,6 +278,75 @@ class LibraryMoreTest(unittest.TestCase):
             self.assertNotIn(text, serialized)
         # The user still sees the whole reason in /jobs.
         self.assertIn("Project Atlas", self.items(job["number"])[address]["reason"])
+
+    def settle(self, jobs=None):
+        jobs = jobs or self.jobs
+        for _ in range(200):
+            if not jobs.running:
+                return
+            time.sleep(0.05)
+        self.fail("An item still runs.")
+
+    def test_stop_wins_over_a_binding_and_waits_for_a_publication(self):
+        # Review §20 L10: Stop and each step that changes the library take the same lock.
+        notes = self.library_file("md")
+        self.collections.create("Tarim")
+        (self.user / "copy").mkdir()
+        (self.user / "copy" / "notes.md").write_bytes((self.papers / "notes.md").read_bytes())
+        reached, go = threading.Event(), threading.Event()
+        check = LibraryAdd.check_file
+
+        def held_check(*args):
+            check(*args)
+            reached.set()
+            go.wait(10)
+
+        # Stop after the check of a copy: it is not bound, and the collection does not change.
+        linked = self.add("~/copy/notes.md", collection="Tarim")
+        with mock.patch.object(LibraryAdd, "check_file", staticmethod(held_check)):
+            self.jobs.start(linked, self.jobs.read(linked)["revision"])
+            self.assertTrue(reached.wait(10))
+            self.jobs.stop(linked)
+            go.set()
+            self.settle()
+        self.assertEqual([item["state"] for item in self.items(linked).values()], ["stopped"])
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(len(sources.sources_of(db, notes["id"])), 1)
+        self.assertEqual(self.collections.read("Tarim")["documents"], 0)
+        # Stop while a version is saved: Stop waits for it, and the item is done.
+        (self.papers / "fresh.md").write_text("# Fresh\n\nText.\n")
+        published = self.add("~/papers/fresh.md")
+        reached.clear()
+        go.clear()
+        publish = self.assets.publish_source
+
+        def held_publish(*args, **options):
+            reached.set()
+            go.wait(10)
+            return publish(*args, **options)
+
+        with mock.patch.object(self.assets, "publish_source", held_publish):
+            self.jobs.start(published, self.jobs.read(published)["revision"])
+            self.assertTrue(reached.wait(60))
+            stopper = threading.Thread(target=self.jobs.stop, args=(published,))
+            stopper.start()
+            time.sleep(0.3)
+            self.assertTrue(stopper.is_alive())
+            go.set()
+            stopper.join(10)
+            self.settle()
+        self.assertEqual([item["state"] for item in self.items(published).values()], ["done"])
+        self.assertIn("Fresh", [asset["title"] for asset in self.assets.all("unstructured")])
+        # After a restart, both jobs stay stopped, and so do their items.
+        self.jobs.close()
+        again = Jobs(self.assets.catalogue, [self.adding.kind, self.reconverting.kind])
+        again.start_runner()
+        self.addCleanup(again.close)
+        time.sleep(0.5)
+        self.assertEqual([again.read(number)["state"] for number in (linked, published)], ["stopped", "stopped"])
+        self.assertEqual([item["state"] for item in again.items_page(linked)["items"]], ["stopped"])
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(len(sources.sources_of(db, notes["id"])), 1)
 
     def test_names_for_a_model(self):
         for locator, name in (("https://example.org/a/notes.md?token=X#part", "notes.md"),

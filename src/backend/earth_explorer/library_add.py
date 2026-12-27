@@ -858,8 +858,9 @@ class LibraryAdd:
             with DoclingServe(url, key) as client:
                 for attempt in range(2):
                     if not task:
-                        task = client.submit(source)
-                        save_task(task)
+                        with jobs.side_effect(item):
+                            task = client.submit(source)
+                            save_task(task)
                     try:
                         client.wait(task, TIME_LIMITS.get(row["format"], TIME_LIMIT), item.stopped)
                         if item.stopped.is_set():
@@ -909,17 +910,18 @@ class LibraryAdd:
         # Before anything changes, the file must be what the scan saw and you started (review L4).
         self.check_file(kind, path, row)
         # The same content may be in the library now, such as from an earlier copy in this job: then only link.
-        decision = self.assets.link_source(kind, locator, row["sha256"], again)
-        with jobs.catalogue.reading() as db:
-            first = self.first_copy(db, row)
-        # A second copy whose first copy failed is not converted in its place: "new" and "split" change nothing.
-        if first and first["state"] != "done" and decision.expected in ("new", "split"):
-            raise ItemFailed(f"Its first copy in this job, {last_name(first['relative_path'])}, was not added.",
-                             "first_copy_failed")
-        if decision.expected in ("link", "unchanged"):
-            found = self.assets.read(decision.asset_id)
-            self.record(item, decision.expected, found, found["versions"][-1] if found else None)
-            return
+        with jobs.side_effect(item):
+            decision = self.assets.link_source(kind, locator, row["sha256"], again)
+            with jobs.catalogue.reading() as db:
+                first = self.first_copy(db, row)
+            # A second copy whose first copy failed is not converted in its place: "new" and "split" change nothing.
+            if first and first["state"] != "done" and decision.expected in ("new", "split"):
+                raise ItemFailed(f"Its first copy in this job, {last_name(first['relative_path'])}, was not added.",
+                                 "first_copy_failed")
+            if decision.expected in ("link", "unchanged"):
+                found = self.assets.read(decision.asset_id)
+                self.record(item, decision.expected, found, found["versions"][-1] if found else None)
+                return
         if decision.expected == "trash":
             raise ItemFailed("Its document went to the trash after the scan. Restore it, or add it with --again.",
                              "in_trash", review=True)
@@ -935,13 +937,20 @@ class LibraryAdd:
         if kind == "web":
             details["url"] = row["final_url"]
         try:
-            decision, asset, version = self.assets.publish_source(kind, locator, folder, details, item.operation_id, again)
-        except PartialNotSaved as error:
-            raise ItemFailed(str(error), "partial") from None
-        if decision.expected == "trash":
-            raise ItemFailed("Its document went to the trash after the scan. Restore it, or add it with --again.",
-                             "in_trash", review=True)
-        self.record(item, decision.expected, asset, version)
+            with jobs.side_effect(item):
+                try:
+                    decision, asset, version = self.assets.publish_source(kind, locator, folder, details,
+                                                                          item.operation_id, again)
+                except PartialNotSaved as error:
+                    raise ItemFailed(str(error), "partial") from None
+                if decision.expected == "trash":
+                    raise ItemFailed("Its document went to the trash after the scan. Restore it, or add it with "
+                                     "--again.", "in_trash", review=True)
+                self.record(item, decision.expected, asset, version)
+        except ItemFailed:
+            if folder.exists():
+                self.assets.discard_staged(folder, "stopped_")
+            raise
 
 
 RECONVERT = "library_reconvert"
@@ -1098,11 +1107,17 @@ class LibraryReconvert:
         if web:
             details["url"] = asset["origin"].get("final_url") or asset["origin"].get("url")
         try:
-            _, version = self.assets.publish_reconverted(row["asset_id"], folder, details, item.operation_id)
-        except PartialNotSaved as error:
-            raise ItemFailed(str(error), "partial") from None
-        except AppError as error:
-            raise ItemFailed(str(error), "in_trash") from None
-        jobs.catalogue.write(lambda db: db.execute(
-            "UPDATE library_reconvert_items SET result_number = ? WHERE job_no = ? AND ordinal = ?",
-            (version["number"], item.job_no, item.ordinal)))
+            with jobs.side_effect(item):
+                try:
+                    _, version = self.assets.publish_reconverted(row["asset_id"], folder, details, item.operation_id)
+                except PartialNotSaved as error:
+                    raise ItemFailed(str(error), "partial") from None
+                except AppError as error:
+                    raise ItemFailed(str(error), "in_trash") from None
+                jobs.catalogue.write(lambda db: db.execute(
+                    "UPDATE library_reconvert_items SET result_number = ? WHERE job_no = ? AND ordinal = ?",
+                    (version["number"], item.job_no, item.ordinal)))
+        except ItemFailed:
+            if folder.exists():
+                self.assets.discard_staged(folder, "stopped_")
+            raise

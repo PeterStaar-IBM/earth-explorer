@@ -42,7 +42,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/documents.py` | Reads web pages safely, converts them with Docling, and reads documents |
 | `src/backend/earth_explorer/formats.py` | The formats of documents that the library reads, and how the format of a file is found |
 | `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
-| `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, and what a restart does |
+| `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, Stop and the lock around each step that changes the library, and what a restart does |
 | `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
 | `src/backend/earth_explorer/library_add.py` | `/library add` and `/library reconvert`: the kinds of job that scan files, folders and addresses, make the overview, and convert each file |
 | `src/backend/earth_explorer/pdf_models.py` | Whether Docling's models for PDFs and images are installed, page counts, and the download that `npm run setup -- --pdf` runs |

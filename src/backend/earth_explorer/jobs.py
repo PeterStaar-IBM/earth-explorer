@@ -17,8 +17,9 @@ it once: the version names the item's operation id (assets.py, storage_operation
 import re
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -70,6 +71,8 @@ class Item:
     attempts: int
     session_id: str | None
     stopped: threading.Event = field(default_factory=threading.Event)
+    # Held while the item changes something outside itself: an upload, a binding, a version (Jobs.side_effect).
+    gate: threading.Lock = field(default_factory=threading.Lock)
 
 
 @dataclass
@@ -431,11 +434,28 @@ class Jobs:
             change_job(db, job_no, state="stopped", ended=now())
 
         self.catalogue.write(change)
-        for (running_job, _), (item, _) in list(self.running.items()):
-            if running_job == job_no:
-                item.stopped.set()
-                self.kinds_of(item).stop(item)
+        stopping = [item for (running_job, _), (item, _) in list(self.running.items()) if running_job == job_no]
+        for item in stopping:
+            item.stopped.set()
+            self.kinds_of(item).stop(item)
+        # A step that started before Stop ends first; no step starts after it (side_effect, review §20 L10).
+        for item in stopping:
+            with item.gate:
+                pass
         self.wake()
+
+    @contextmanager
+    def side_effect(self, item: Item) -> Iterator[None]:
+        """Around each step of an item that changes something outside it: an upload, a binding, a version, a
+        collection. Stop takes the same lock, so either the step ends before Stop returns, or it does not start:
+        the job must still run, and the item must still be this attempt."""
+        with item.gate:
+            with self.catalogue.reading() as db:
+                row = db.execute("SELECT j.state, i.state, i.generation FROM jobs j JOIN job_items i USING (job_no) "
+                                 "WHERE i.job_no = ? AND i.ordinal = ?", (item.job_no, item.ordinal)).fetchone()
+            if item.stopped.is_set() or tuple(row) != ("running", "running", item.generation):
+                raise ItemFailed("Stopped.", "stopped")
+            yield
 
     def resume(self, job_no: int, states: tuple[str, ...] = ("stopped",)) -> int:
         """Runs again the items in these states: stopped (resume) or failed (retry). Returns how many."""

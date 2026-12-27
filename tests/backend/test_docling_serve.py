@@ -283,6 +283,34 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(FakeServe.received, [])
         self.assertEqual(self.assets.list_page("unstructured")["assets"], [])
 
+    def test_stop_after_the_copy_sends_nothing(self):
+        # Review §20 L10: Stop at the end of the checked copy. After Stop, nothing goes to the server.
+        samples.make(self.papers, "md")
+        self.turn_on()
+        adding, _, jobs = self.jobs_with()
+        reached, go = threading.Event(), threading.Event()
+        copy = library_add.copy_checked
+
+        def held(*args):
+            copy(*args)
+            reached.set()
+            go.wait(10)
+
+        job_no = adding.create(jobs, {"sources": [str(self.papers / "notes.md")], "via": "service"}, "session-1")
+        jobs.wait(job_no)
+        with mock.patch.object(library_add, "copy_checked", held):
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            self.assertTrue(reached.wait(10))
+            jobs.stop(job_no)
+            go.set()
+            for _ in range(200):
+                if not jobs.running:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(FakeServe.received, [])
+        self.assertEqual([item["state"] for item in jobs.items_page(job_no)["items"]], ["stopped"])
+        self.assertEqual(self.assets.list_page("unstructured")["assets"], [])
+
     def test_files_go_only_to_the_server_of_the_overview(self):
         # Review L2: Start approves the server that the overview named. Another address later sends nothing.
         other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeServe)
