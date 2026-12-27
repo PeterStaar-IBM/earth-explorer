@@ -13,7 +13,7 @@ Type `/services` to see whether each service works, or to use another URL:
 | Wikidata | `wikidata` | Finding notable things of one kind, regions that Nominatim doesn't know, and SPARQL queries |
 | Web search | `web_search` | Searching the web. See [web search](#web-search) |
 | Web pages | `web_pages` | Reading the pages that you or a model ask for, and converting them with Docling |
-| Docling in the app | `docling_app` | Converting the documents that you add to the library, on this computer. Its line says whether it reads PDFs and images too (with `npm run setup -- --pdf`) |
+| Docling in the app | `docling_app` | Converting the documents that you add to the library, on this computer. Its line says whether it reads PDFs and images too (with `npm run setup -- --pdf`). Below it: the vision-language models that `--model` can use on this computer, with their engine, and whether MLX is ready, installed by the first job with `--model`, or not used on this computer |
 | Docling Serve | `docling_serve` | Converting documents on a [Docling Serve](https://github.com/docling-project/docling-serve) server. **Off** until you turn it on. See [Docling Serve](#docling-serve) |
 
 Changes are saved in `.local/config/services.yaml`, which Git ignores. See [`config/services.example.yaml`](config/services.example.yaml).

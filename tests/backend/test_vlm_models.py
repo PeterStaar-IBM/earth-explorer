@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from earth_explorer import vlm_models
-from earth_explorer.vlm_models import Unavailable, choose
+from earth_explorer.vlm_models import Choice, Unavailable, choose
 
 V2 = "ibm-granite/granite-docling-v2-2b"
 COMMIT = "1a542535" + "0" * 32
@@ -161,6 +161,33 @@ class VlmModelsTest(unittest.TestCase):
         self.assertIn("--locked --inexact --group vlm", log.read_text())
         with mock.patch.dict(os.environ, {"UV": "", "PATH": ""}):
             self.assertEqual(vlm_models.install("transformers", None), "uv is not on PATH.")
+
+
+    def test_what_can_run_here_for_services_and_the_completion(self):
+        ids = ("smoldocling", "granite_docling_v2_2b", "glm_ocr", "granite_docling_v2_500m", "dots_ocr")
+        ready = {"smoldocling": Choice("smoldocling", "transformers", "r", "1" * 40),
+                 "granite_docling_v2_2b": Choice("granite_docling_v2_2b", "mlx", "r", "1" * 40, install=True),
+                 "glm_ocr": Choice("glm_ocr", "mlx", "r", "1" * 40),
+                 "granite_docling_v2_500m": Choice("granite_docling_v2_500m", "mlx", "r", "1" * 40, install=True)}
+
+        def choose(name):
+            if name not in ready:
+                raise Unavailable("Not downloaded.")
+            return ready[name]
+
+        with mock.patch.object(vlm_models, "preset_ids", return_value=ids), \
+                mock.patch.object(vlm_models, "choose", side_effect=choose):
+            found = vlm_models.here()
+        # The default first, then the other Granite Docling v2 model, then in Docling's order.
+        self.assertEqual([(item["preset"], item["engine"], item["install"]) for item in found["presets"]],
+                         [("granite_docling_v2_500m", "mlx", True), ("granite_docling_v2_2b", "mlx", True),
+                          ("smoldocling", "transformers", False), ("glm_ocr", "mlx", False)])
+        self.versions["mlx"] = None
+        self.assertEqual(vlm_models.mlx_text(), "MLX: not installed — installed by the first job with --model")
+        self.versions["mlx"] = "0.8.6"
+        self.assertEqual(vlm_models.mlx_text(), "MLX: ready (mlx-vlm 0.8.6)")
+        self.apple_silicon.return_value = False
+        self.assertEqual(vlm_models.mlx_text(), "MLX: not used on this computer")
 
 
 if __name__ == "__main__":

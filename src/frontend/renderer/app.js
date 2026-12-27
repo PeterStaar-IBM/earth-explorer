@@ -560,6 +560,17 @@ async function boot() {
   }
 
   const servicePanel = createServicePanel({ element: servicesView, call });
+  // The presets that --model can use on this computer, for the suggestions: loaded at the start, and again with
+  // /services, as a setup or a job can add one.
+  let vlmPresets = [];
+  async function loadVlmPresets() {
+    try {
+      vlmPresets = (await call("vlmModels")).presets ?? [];
+    } catch {
+      vlmPresets = [];
+    }
+  }
+  loadVlmPresets();
   const toolPanel = createToolPanel({ element: toolsView, call });
   const sessionPanel = createSessionPanel({
     element: sessionsView,
@@ -930,6 +941,7 @@ async function boot() {
     },
     model: changeModels,
     async services() {
+      loadVlmPresets();
       layout.showView("services");
       await servicePanel.load();
     },
@@ -942,9 +954,10 @@ async function boot() {
       await assetPanel.load();
     },
     library: {
-      async list() {
+      async list(text) {
+        const filters = listRequest(text ?? "");
         layout.showView("library");
-        await libraryPanel.load();
+        await libraryPanel.load(null, filters);
       },
       async jobs() {
         layout.showView("jobs");
@@ -1022,7 +1035,7 @@ async function boot() {
   let navigated = false;
 
   function renderSuggestions() {
-    const matches = suggestCommands(chatInput.value);
+    const matches = suggestCommands(chatInput.value, vlmPresets);
     selected = Math.max(0, Math.min(selected, matches.length - 1));
     suggestions.replaceChildren(...matches.map((command, index) => {
       const option = document.createElement("div");
@@ -1073,7 +1086,7 @@ async function boot() {
     if (suggestions.hidden || event.isComposing) {
       return;
     }
-    const matches = suggestCommands(chatInput.value);
+    const matches = suggestCommands(chatInput.value, vlmPresets);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       navigated = true;

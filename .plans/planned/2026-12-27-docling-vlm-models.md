@@ -271,7 +271,7 @@ Each conversion records **what made it**, in `conversions` (migration `0012_mode
 
 ## 4. Steps
 
-Done so far: steps 0 to 7, and the command line of step 8 (27 December 2026).
+Done so far: steps 0 to 8 (27 December 2026).
 
 0. **Done:** the lock (commits `0506d79` and `62d1353`).
    - `transformers` 5.27.1, without the cap of `gliner2`;
@@ -346,6 +346,13 @@ Done so far: steps 0 to 7, and the command line of step 8 (27 December 2026).
    - The check runs at the scan and again before the first upload of each file; a saved task is asked for without a check or a new upload. The wait uses the rate of transformers, as the server's engine and computer are not known.
 
 8. **Commands and display** (§3.8): `commands.js`, the completion, `/services`, and the filters of `/library`. Tests: the command parser.
+
+   **Done.**
+   - `--model` for `/library add`, `/library reconvert` and `/library list`; `--again` for reconvert; `--pipeline` for `/library list`. Options right after `/library` are for `list`: `/library --model granite_docling_v2_2b`.
+   - The suggestions after `--model` list the presets of `GET /api/vlm-models` (weights downloaded; engine installed, or installed by a job), the Granite Docling v2 models first, loaded at the start and again with `/services`. The CLI's spelling (`granite-docling-v2-2b`) completes too.
+   - `/services`: under Docling in the app, the models for `--model` with their engine, and the MLX line. On this Mac now: nine presets, and `MLX: not installed — installed by the first job with --model`.
+   - The filters match the current version; the Library shows what it filters by, with **Show all**.
+
 9. **In the app.**
    - On this Mac, without `mlx-vlm`, convert `expansn101` with `--model granite_docling_v2_2b`: the job installs the group and uses MLX.
    - Do the same on Docling Serve.

@@ -28,7 +28,9 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   editAsset: (asset, columns, rows) => ipcRenderer.invoke("backend:editAsset", asset, columns, rows),
   copyAsset: (asset) => ipcRenderer.invoke("backend:copyAsset", asset),
   // The library: documents such as web pages, converted with Docling.
-  library: (cursor, collection, query) => ipcRenderer.invoke("library:list", cursor, collection, query),
+  library: (cursor, collection, query, model, pipeline) =>
+    ipcRenderer.invoke("library:list", cursor, collection, query, model, pipeline),
+  vlmModels: () => ipcRenderer.invoke("library:vlmModels"),
   // Collections of documents and tables. changeCollection takes { action, collection, name, description, topics, ids }.
   collections: (cursor, topic) => ipcRenderer.invoke("backend:collections", cursor, topic),
   collectionMembers: (collection, cursor, kind) => ipcRenderer.invoke("backend:collectionMembers", collection, cursor, kind),

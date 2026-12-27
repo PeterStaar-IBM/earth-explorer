@@ -200,3 +200,35 @@ test("a dropped path goes in quotes when it has a space, so that /library add re
     ["/data/1996", '"/data/Geo96 Abstracts.pdf"', `"/data/it's here"`, `'/data/"quoted" name'`]);
   assert.deepEqual(libraryRequest(paths.map(quotePath).join(" ")).sources, paths);
 });
+
+test("--model completes with the presets of this computer, and /library list filters", () => {
+  const { listRequest } = require("../../src/frontend/renderer/commands.js");
+  const presets = [
+    { preset: "granite_docling_v2_500m", engine: "mlx", install: true },
+    { preset: "granite_docling_v2_2b", engine: "mlx", install: false },
+    { preset: "smoldocling", engine: "transformers", install: false },
+  ];
+  assert.deepEqual(suggestCommands("/library add ~/a --model ", presets).map(({ text }) => text),
+    ["/library add ~/a --model granite_docling_v2_500m ", "/library add ~/a --model granite_docling_v2_2b ",
+      "/library add ~/a --model smoldocling "]);
+  // The CLI's spelling, and the descriptions.
+  assert.deepEqual(suggestCommands("/library reconvert 08ea0d35 --model granite-docling-v2-2", presets)
+    .map(({ text, description }) => [text, description]),
+  [["/library reconvert 08ea0d35 --model granite_docling_v2_2b ", "MLX"]]);
+  assert.equal(suggestCommands("/library add ~/a --model=s", presets)[0].description, "transformers");
+  assert.equal(suggestCommands("/library add ~/a --model g", presets)[0].description,
+    "MLX: the job installs mlx-vlm first");
+  assert.deepEqual(suggestCommands("/library --model gr", presets).length, 2);
+  // Not after another option, nor without presets.
+  assert.deepEqual(suggestCommands("/library add ~/a --only ", presets), []);
+  assert.deepEqual(suggestCommands("/library add ~/a --model "), []);
+  // /library list, and options right after /library.
+  assert.deepEqual(parseInput("/library --model granite_docling_v2_2b"),
+    { name: "library", subcommand: "list", argument: "--model granite_docling_v2_2b" });
+  assert.deepEqual(parseInput("/library list --pipeline vlm"), { name: "library", subcommand: "list", argument: "--pipeline vlm" });
+  assert.deepEqual(parseInput("/library"), { name: "library", subcommand: "list", argument: "" });
+  assert.deepEqual(listRequest("--model granite-docling-v2-2b --pipeline=vlm"), { model: "granite-docling-v2-2b", pipeline: "vlm" });
+  assert.deepEqual(listRequest(""), {});
+  assert.throws(() => listRequest("--model"), /--model needs a value/);
+  assert.throws(() => listRequest("--flat"), /Unknown option --flat. Use --model or --pipeline/);
+});

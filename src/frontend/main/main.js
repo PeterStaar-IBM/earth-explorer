@@ -161,7 +161,9 @@ function registerHandlers(backend) {
   handle("assets:byReference", ([reference]) => backend.byReference(reference, "structured"));
   handle("library:byReference", ([reference]) => backend.byReference(reference, "unstructured"));
   handle("assets:delete", ([id, version]) => backend.deleteAsset(id, version));
-  handle("library:list", ([cursor, collection, query]) => backend.library(cursor, collection, query));
+  handle("library:list", ([cursor, collection, query, model, pipeline]) =>
+    backend.library(cursor, collection, query, model, pipeline));
+  handle("library:vlmModels", () => backend.vlmModels());
   handle("library:add", ([url]) => backend.addDocument(url));
   handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
   // Files and folders: the backend resolves and checks each path itself.

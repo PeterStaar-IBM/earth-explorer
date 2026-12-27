@@ -320,5 +320,33 @@ class VlmJobTest(unittest.TestCase):
             self.reconverting.create(self.jobs, {"ids": [short], "again": "yes"})
 
 
+    def test_the_library_by_model_and_pipeline_of_the_current_version(self):
+        names = self.files()
+        self.choice = MLX
+        self.installed["mlx"] = "0.8.6"
+        self.assertEqual(self.start(self.add(*names, model="granite_docling_v2_2b"))["state"], "done")
+
+        def titles(**filters):
+            return sorted(asset["title"] for asset in self.assets.list_page("unstructured", **filters)["assets"])
+
+        self.assertEqual(titles(), ["notes", "report"])
+        self.assertEqual(titles(model="granite-docling-v2-2b"), ["report"])
+        self.assertEqual(titles(pipeline="vlm"), ["report"])
+        self.assertEqual(titles(pipeline="simple"), ["notes"])
+        self.assertEqual(titles(model="granite_docling_v2_2b", pipeline="simple"), [])
+        self.assertEqual(self.assets.list_page("unstructured", model="smoldocling")["total"], 0)
+        with self.assertRaisesRegex(AppError, "--pipeline is one of standard, vlm, simple, import"):
+            self.assets.list_page("unstructured", pipeline="magic")
+        # Only the current version counts: after a version with the standard pipeline, the model's is an older one.
+        [report] = [asset for asset in self.assets.list_page("unstructured")["assets"] if asset["title"] == "report"]
+        with mock.patch.object(pdf_models, "missing", return_value=None):
+            job_no = self.reconverting.create(self.jobs, {"ids": [report["id"][:8]]})
+            self.assertEqual(self.jobs.wait(job_no), "waiting_for_start")
+            self.assertEqual(self.start(job_no)["state"], "done")
+        self.assertEqual(titles(model="granite_docling_v2_2b"), [])
+        self.assertEqual([asset["id"] for asset in self.assets.list_page("unstructured", pipeline="standard")["assets"]],
+                         [report["id"]])
+
+
 if __name__ == "__main__":
     unittest.main()

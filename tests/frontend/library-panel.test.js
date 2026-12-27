@@ -3,7 +3,7 @@ const { test } = require("node:test");
 
 // The size of a file comes from another script of the page.
 globalThis.formatSize = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-const { documentLine, formatLabel, madeWith } = require("../../src/frontend/renderer/panels/library-panel.js");
+const { documentLine, formatLabel, madeWith, madeLine } = require("../../src/frontend/renderer/panels/library-panel.js");
 
 test("a document without page images shows its format instead", () => {
   assert.equal(formatLabel({ versions: [{ format: "pdf" }, { format: "html" }] }), "HTML");
@@ -33,4 +33,12 @@ test("a version says how it was made", () => {
   assert.equal(madeWith({ converter: "service", docling: "2.150.0" }).text, "Docling Serve, pipeline unknown · Docling 2.150.0");
   assert.equal(madeWith({ pipeline: "import", converter: "import", docling: "2.159.2" }).text, "Kept as DocLang");
   assert.deepEqual(madeWith(undefined), { text: "", title: "" });
+});
+
+test("the line above a list that a model or a pipeline filters", () => {
+  assert.equal(madeLine({}), "");
+  assert.equal(madeLine({ model: "granite_docling_v2_2b" }),
+    "Only the documents whose current version was made with the model granite_docling_v2_2b");
+  assert.equal(madeLine({ model: "smoldocling", pipeline: "vlm" }),
+    "Only the documents whose current version was made with the model smoldocling and the vlm pipeline");
 });

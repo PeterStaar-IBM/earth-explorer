@@ -22,7 +22,12 @@ const COMMANDS = [
     description: "The saved documents, such as web pages",
     defaultSubcommand: "list",
     subcommands: [
-      { name: "list", description: "Show the saved documents" },
+      {
+        name: "list",
+        argument: "[--model <preset>] [--pipeline standard|vlm|simple|import]",
+        optional: true,
+        description: "Show the saved documents; or only those whose current version a model or pipeline made",
+      },
       {
         name: "add",
         argument: "<files, folders or addresses> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run] [--collection <name>] [--model <preset>]",
@@ -122,7 +127,11 @@ function parseInput(raw) {
   }
 
   if (command.subcommands) {
-    const [, word = "", rest = ""] = argument.match(/^(\S*)\s*(.*)$/s) ?? [];
+    let [, word = "", rest = ""] = argument.match(/^(\S*)\s*(.*)$/s) ?? [];
+    // Options right after the command are for its default subcommand: /library --model granite_docling_v2_2b.
+    if (word.startsWith("--") && command.defaultSubcommand) {
+      [word, rest] = [command.defaultSubcommand, argument];
+    }
     const subcommand = command.subcommands.find(({ name }) => name === (word.toLowerCase() || command.defaultSubcommand));
     if (!subcommand) {
       const usages = command.subcommands.map((item) => commandUsage(command, item));
@@ -138,8 +147,22 @@ function parseInput(raw) {
   return value === null ? { error: `Usage: ${commandUsage(command)}` } : { name: command.name, argument: value };
 }
 
-// Returns the commands, or the subcommands, that match the input, with the text to fill in.
-function suggestCommands(raw) {
+// The library commands whose --model takes one of Docling's presets.
+const MODEL_COMMANDS = /^\/(?:library|documents|docs)\s+(?:(?:add|reconvert|list)\s+(?:.*\s)?)?--model(?:\s+|=)(\S*)$/i;
+
+// Returns the commands, or the subcommands, that match the input, with the text to fill in. presets: what --model
+// can use on this computer, from the backend ({ preset, engine, install }), suggested after --model.
+function suggestCommands(raw, presets = []) {
+  const model = raw.match(MODEL_COMMANDS);
+  if (model) {
+    const typed = model[1].toLowerCase().replaceAll("-", "_");
+    const start = raw.length - model[1].length;
+    return presets.filter(({ preset }) => preset.startsWith(typed)).map(({ preset, engine, install }) => ({
+      text: `${raw.slice(0, start)}${preset} `,
+      usage: preset,
+      description: engine === "mlx" ? `MLX${install ? ": the job installs mlx-vlm first" : ""}` : "transformers",
+    }));
+  }
   const typing = raw.match(/^\/(\S*)$/);
   if (typing) {
     return COMMANDS.filter(({ name }) => name.startsWith(typing[1].toLowerCase())).map((command) => ({
@@ -254,6 +277,24 @@ function libraryRequest(text) {
   }
   if (!request.sources.length) {
     throw new Error("Give a file or folder, such as /library add ~/papers.");
+  }
+  return request;
+}
+
+// The filters of /library list: --model <preset> and --pipeline <name>, which the backend checks.
+function listRequest(text) {
+  const request = {};
+  const words = splitWords(text);
+  for (let index = 0; index < words.length; index += 1) {
+    const [name, inline] = words[index].split(/=(.*)/s);
+    if (name !== "--model" && name !== "--pipeline") {
+      throw new Error(`Unknown option ${words[index]}. Use --model or --pipeline.`);
+    }
+    const value = inline ?? words[(index += 1)];
+    if (!value || value.startsWith("--")) {
+      throw new Error(`${name} needs a value, such as ${name === "--model" ? MODEL_EXAMPLE : "--pipeline vlm"}.`);
+    }
+    request[name.slice(2)] = value;
   }
   return request;
 }
@@ -383,6 +424,7 @@ function quotePath(path) {
 if (typeof module !== "undefined") {
   module.exports = {
     COMMANDS, parseInput, suggestCommands, helpText, splitWords, libraryRequest, collectionRequest, documentRequest,
+    listRequest,
     openedView, shortPath, shortCommand, quotePath,
   };
 }

@@ -34,7 +34,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/services` | – | The services, their addresses, whether they work, and whether a key is set (never the key) |
+| `GET /api/services` | – | The services, their addresses, whether they work, and whether a key is set (never the key). Docling in the app also has `presets` and `mlx`, as `GET /api/vlm-models` |
 | `POST /api/services/save` | `{"id": …, "enabled": …, "url": …, "key": …}` | Changes a service |
 | `GET /api/tools` | – | The tools, whether they are on, and the services they need |
 | `POST /api/tools/save` | `{"name": …, "enabled": …}` | Turns a tool on or off |
@@ -56,7 +56,8 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/library` | `cursor`, `limit`, `collection`, `query` | A page of documents, as `GET /api/assets`. The description documents of collections are not in it. `query` keeps the documents with that text in their title, their path or address, or the name of one of their collections (at most 200 characters; `%` and `_` are plain text) |
+| `GET /api/library` | `cursor`, `limit`, `collection`, `query`, `model`, `pipeline` | A page of documents, as `GET /api/assets`. The description documents of collections are not in it. `query` keeps the documents with that text in their title, their path or address, or the name of one of their collections (at most 200 characters; `%` and `_` are plain text). `model` (a preset of Docling, also as the CLI writes it) and `pipeline` (`standard`, `vlm`, `simple` or `import`) keep the documents whose current version was made with it |
+| `GET /api/vlm-models` | – | `{"presets": [{"preset", "engine", "install"}, …], "mlx": <a line>}`: the presets that `--model` can use on this computer, with the engine that the app would use and whether a job installs it first; the Granite Docling v2 models first |
 | `POST /api/library/add` | `{"url": …}` | Reads and converts a web page. Answers with its `reference` and the first page |
 | `POST /api/library/add` | `{"sources": [<path or address>, …], "only": [<format>, …], "skip": […], "flat": …, "via": …, "again": …, "collection": …, "dry_run": …, "model": …, "session": …}` | Files and folders: makes a `library_add` job, which scans them and waits for Start. Answers with `{"job": <number>}`. The backend resolves each path itself: `~` and relative paths start in the home folder. `model`: one of Docling's VLM presets for PDFs and images, such as `granite_docling_v2_2b` (or `granite-docling-v2-2b`); an unknown name is refused at once, and the overview says whether it can run, with which engine, and what the job installs first |
 | `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, and its tables |
@@ -137,7 +138,8 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `backend:collections` | `collections(cursor, topic)` | `GET /api/collections` |
 | `backend:collectionMembers` | `collectionMembers(collection, cursor, kind)` | `GET /api/collections/members` |
 | `backend:changeCollection` | `changeCollection(body)` | `POST /api/collections/change` |
-| `library:list` | `library(cursor, collection, query)` | `GET /api/library` |
+| `library:list` | `library(cursor, collection, query, model, pipeline)` | `GET /api/library` |
+| `library:vlmModels` | `vlmModels()` | `GET /api/vlm-models` |
 | `library:byReference` | `documentByReference(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured` |
 | `library:add` | `addDocument(url)` | `POST /api/library/add` |
 | `library:delete` | `deleteDocument(id, version)` | `POST /api/library/delete` |

@@ -293,6 +293,10 @@ async def list_services(client: httpx.AsyncClient) -> dict[str, Any]:
 
             status, ready = ("Web and office formats" if pdf_models.missing() else
                              "Web, office, PDF and images (with models)"), True
+            from earth_explorer import vlm_models
+
+            # The vision-language models that --model can use here, and the engine (plan of Docling's models, §3.8).
+            extra = await asyncio.to_thread(vlm_models.here)
         elif service.any_site:
             status, ready = "On", True
         elif service.id == "docling_serve" and serve_problem(url.rstrip("/")):

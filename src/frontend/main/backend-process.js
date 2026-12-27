@@ -217,7 +217,10 @@ function startBackend(root, home = dataHome(root)) {
     editAsset: (asset, columns, rows) => request("/api/assets/edit", { asset, columns, rows }),
     copyAsset: (asset) => request("/api/assets/copy", { asset }),
     deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
-    library: (cursor, collection, query) => request(`/api/library${pageQuery(cursor, { collection, query })}`),
+    library: (cursor, collection, query, model, pipeline) =>
+      request(`/api/library${pageQuery(cursor, { collection, query, model, pipeline })}`),
+    // The presets that --model can use on this computer, for the completion and /services.
+    vlmModels: () => request("/api/vlm-models"),
     // Collections of documents and tables, named by their name or short id.
     collections: (cursor, topic) => request(`/api/collections${pageQuery(cursor, { topic })}`),
     collectionMembers: (collection, cursor, kind) =>

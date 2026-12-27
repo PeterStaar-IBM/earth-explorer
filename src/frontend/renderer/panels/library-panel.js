@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith } = (() => {
+const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -160,7 +160,12 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     const filter = create("p", "model-detail collection-filter");
     filter.hidden = true;
     cards.before(filter);
-    const listDocuments = () => update("library", null, filtered?.id.slice(0, 8), query);
+    // Only the documents whose current version a model or a pipeline made: /library --model or --pipeline.
+    let made = {};
+    const madeFilter = create("p", "model-detail collection-filter");
+    madeFilter.hidden = true;
+    cards.before(madeFilter);
+    const listDocuments = () => update("library", null, filtered?.id.slice(0, 8), query, made.model, made.pipeline);
     const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => listDocuments() });
 
     // Loads the first page of the list, or does something that answers with it.
@@ -184,6 +189,12 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
             filtered = null;
             listDocuments();
           })] : []));
+        const madeText = madeLine(made);
+        madeFilter.hidden = !madeText;
+        madeFilter.replaceChildren(...(madeText ? [`${madeText} · `, button("Show all", "text-button", () => {
+          made = {};
+          listDocuments();
+        })] : []));
         cards.replaceChildren(...page.assets.map(drawDocument));
         pager.update(page, true);
         message.textContent = page.assets.length ? "" : query ? `No documents match “${query}”.`
@@ -201,7 +212,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     async function more(cursor) {
       const current = ++latest;
       try {
-        const page = await call("library", cursor, filtered?.id.slice(0, 8), query);
+        const page = await call("library", cursor, filtered?.id.slice(0, 8), query, made.model, made.pipeline);
         if (current === latest) {
           cards.append(...page.assets.map(drawDocument));
           pager.update(page, false);
@@ -609,9 +620,10 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       }
     });
 
-    // The whole library, or only the members of a collection.
-    function load(collection = null) {
+    // The whole library, or only the members of a collection; filters: { model, pipeline } of /library list.
+    function load(collection = null, filters = {}) {
       filtered = collection;
+      made = { model: filters.model, pipeline: filters.pipeline };
       return listDocuments();
     }
 
@@ -629,9 +641,15 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     return { load, open, refresh, get shown() { return opened?.reference ?? null; } };
   }
 
-  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith };
+  // The line above a list that /library --model or --pipeline filters, or "" for none.
+  function madeLine({ model, pipeline } = {}) {
+    const parts = [model && `the model ${model}`, pipeline && `the ${pipeline} pipeline`].filter(Boolean);
+    return parts.length ? `Only the documents whose current version was made with ${parts.join(" and ")}` : "";
+  }
+
+  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith };
+  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine };
 }

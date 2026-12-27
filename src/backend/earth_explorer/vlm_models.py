@@ -341,6 +341,33 @@ def choose_or_reason(name: str) -> tuple[Choice | None, str | None]:
         return None, str(error)
 
 
+def mlx_text() -> str:
+    """The MLX line of /services (plan §3.2)."""
+    if not apple_silicon():
+        return "MLX: not used on this computer"
+    version = installed_version("mlx")
+    return f"MLX: ready (mlx-vlm {version})" if version else "MLX: not installed — installed by the first job with --model"
+
+
+def here() -> dict[str, Any]:
+    """The presets that a job can run on this computer, as they are now: their weights are downloaded, and their
+    engine is installed or a job installs it. For /services and the completion of --model."""
+    try:
+        ids = preset_ids()
+    except ImportError:
+        return {"presets": [], "mlx": mlx_text()}
+    presets = []
+    for preset in ids:
+        try:
+            choice = choose(preset)
+        except Exception:  # Unavailable, or a preset that this Docling describes in a way that the app can't use.
+            continue
+        presets.append({"preset": preset, "engine": choice.engine, "install": choice.install})
+    # The Granite Docling v2 models first, the default before the larger one; then in Docling's order.
+    presets.sort(key=lambda found: (found["preset"] != DEFAULT, not found["preset"].startswith("granite_docling_v2")))
+    return {"presets": presets, "mlx": mlx_text()}
+
+
 def download(name: str) -> tuple[str, str, str, int]:
     """Downloads the weights of a preset for the engine that the app will use. Returns the preset, the engine, the
     commit and the size in bytes. Needs a network: for setup only."""

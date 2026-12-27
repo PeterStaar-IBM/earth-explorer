@@ -55,6 +55,16 @@ const { createServicePanel, createToolPanel } = (() => {
     return { load: () => update(method) };
   }
 
+  // The presets of /library add --model that can run on this computer, with their engine.
+  function modelsLine(presets) {
+    if (!presets.length) {
+      return "Models for --model: none downloaded. Run npm run setup -- --vlm to download granite_docling_v2_500m.";
+    }
+    const named = presets.map(({ preset, engine, install }) =>
+      `${preset} (${engine === "mlx" ? "MLX" : "transformers"}${install ? ", installed by the first job" : ""})`);
+    return `Models for --model: ${named.join(", ")}`;
+  }
+
   function drawService(service, update) {
     const card = create("section", "server");
     const header = create("header", "server-title");
@@ -66,6 +76,13 @@ const { createServicePanel, createToolPanel } = (() => {
     header.append(actions);
     const address = create("p", "model-detail", service.url);
     card.append(header, create("p", "", service.purpose), address);
+    // Docling in the app: the vision-language models that --model can use here, and MLX.
+    if (service.presets) {
+      card.append(create("p", "model-detail", modelsLine(service.presets)));
+    }
+    if (service.mlx) {
+      card.append(create("p", "model-detail", service.mlx));
+    }
     if (service.fixed) {
       actions.append(create("span", "model-detail", "Always on"));
       return card;

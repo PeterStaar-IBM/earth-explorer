@@ -542,6 +542,20 @@ def commit_move(db: sqlite3.Connection, operation: dict[str, Any]) -> None:
 CONVERTING = "convert_"
 
 
+PIPELINES = ("standard", "vlm", "simple", "import")
+
+
+def made_with(model: Any, pipeline: Any) -> tuple[str | None, str | None]:
+    """The filters of /library --model and --pipeline, checked. A model is named as Docling does, or as its CLI does."""
+    if model not in (None, ""):
+        if not isinstance(model, str) or len(model.strip()) > 100:
+            raise AppError("--model is the name of one of Docling's presets, such as granite_docling_v2_500m.")
+        model = model.strip().lower().replace("-", "_")
+    if pipeline not in (None, "") and pipeline not in PIPELINES:
+        raise AppError(f"--pipeline is one of {', '.join(PIPELINES)}.")
+    return model or None, pipeline or None
+
+
 class AssetStore:
     def __init__(self, catalogue: Catalogue | None = None) -> None:
         """Without a catalogue, the store opens one of its own, and closes it."""
@@ -1189,17 +1203,23 @@ class AssetStore:
     # Lists in pages, and one item by its reference
 
     def list_page(self, kind: str = STRUCTURED, cursor: Any = None, limit: Any = None,
-                  collection: str | None = None, query: Any = None) -> dict[str, Any]:
+                  collection: str | None = None, query: Any = None, model: Any = None,
+                  pipeline: Any = None) -> dict[str, Any]:
         """The assets of one kind, latest first, a page at a time. The first page also has the total count and size.
 
         The descriptions of collections are left out: they show with their collection. collection: only the members
         of the collection with this id. query: only the assets with this text in their title, their path or address,
-        or the name of a collection that they are in (case is ignored for A to Z).
+        or the name of a collection that they are in (case is ignored for A to Z). model and pipeline: only the
+        documents whose current version was converted with this preset, or this pipeline (plan of Docling's models,
+        §3.7).
         """
         query = query.strip()[:MAX_QUERY_LENGTH] if isinstance(query, str) else ""
+        model, pipeline = made_with(model, pipeline)
         name = f"assets:{kind}{':' + collection if collection else ''}"
         if query:
             name += f":q{hashlib.sha256(query.encode()).hexdigest()[:16]}"
+        if model or pipeline:
+            name += f":m{model or ''}:p{pipeline or ''}"
         size, key = pages.page_size(limit), ("updated", "asset_id")
         after = pages.decode(cursor, name, key)
         # Which assets: the same for the page and for the total.
@@ -1216,6 +1236,11 @@ class AssetStore:
                 " WHERE c.state = 'live' AND c.name LIKE ? ESCAPE '\\'))"
             )
             values += [pattern] * 3
+        for column, value in (("model", model), ("pipeline", pipeline)):
+            if value:
+                chosen += (f" AND EXISTS (SELECT 1 FROM conversions c WHERE c.asset_id = assets.asset_id"
+                           f" AND c.number = assets.current_number AND c.{column} = ?)")
+                values.append(value)
         condition, page_values = chosen, list(values)
         if after:
             condition += " AND (updated, asset_id) < (?, ?)"
