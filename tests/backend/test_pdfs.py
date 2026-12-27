@@ -7,6 +7,7 @@ tests that need no models run: the others are skipped.
 import asyncio
 import http.server
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -21,6 +22,7 @@ from earth_explorer import library_add, pdf_models, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import LibraryAdd, route_for, time_text
+from earth_explorer.store import sources
 from earth_explorer.workers import Worker, worker_environment
 
 MODELS = pdf_models.missing() is None
@@ -136,6 +138,68 @@ class PdfTest(unittest.TestCase):
         with zipfile.ZipFile(self.assets.document_path(found["Tarim Basin"], report)) as archive:
             self.assertTrue({"pages/1.png", "pages/2.png"} <= set(archive.namelist()))
             self.assertIn("Junggar Basin", archive.read("document.xml").decode())
+
+    def test_known_pdfs_are_linked_without_models(self):
+        # A link needs no converter: content that is in the library is linked even when no model can read PDFs. Only
+        # the files that must be converted are skipped (plan of Docling's models, step 1).
+        adding = LibraryAdd(self.assets, self.worker)
+        jobs = Jobs(self.assets.catalogue, [adding.kind])
+        jobs.start_runner()
+        self.addCleanup(jobs.close)
+
+        def add(*given, **options):
+            job_no = adding.create(jobs, {"sources": list(given), **options}, "session-1")
+            jobs.wait(job_no)
+            items = {item["label"]: item for item in jobs.items_page(job_no, limit=100,
+                                                                    describe=adding.describe_items)["items"]}
+            return job_no, items
+
+        def run(job_no):
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            jobs.wait(job_no, seconds=300)
+            return jobs.read(job_no)
+
+        report = self.papers / "report.pdf"
+        samples.pdf(report)
+        self.assertEqual(run(add(str(report))[0])["state"], "done")
+        copies = self.root / "user" / "copies"
+        copies.mkdir()
+        shutil.copy(report, copies / "report copy.pdf")
+        # Two copies of a PDF that is not in the library: both need a converter, also the second.
+        other = report.read_bytes() + b"% another PDF\n"
+        for name in ("new.pdf", "new again.pdf"):
+            (copies / name).write_bytes(other)
+        with mock.patch.object(library_add.pdf_models, "missing", return_value="PDFs need Docling's models."):
+            job_no, items = add("~/copies")
+            self.assertEqual({name: (item["state"], item["reason"]) for name, item in items.items()}, {
+                "report copy.pdf": ("planned", "Already in the library as “Tarim Basin”."),
+                "new.pdf": ("skipped", "PDFs need Docling's models."),
+                "new again.pdf": ("skipped", "PDFs need Docling's models."),
+            })
+            self.assertEqual((run(job_no)["state"], jobs.read(job_no)["counts"]), ("done", {"done": 1, "skipped": 2}))
+            # Unchanged, into a collection: linked. With --again it must be converted: no converter.
+            job_no, items = add(str(report), collection="Basins")
+            self.assertEqual(items["report.pdf"]["state"], "planned")
+            self.assertEqual(run(job_no)["state"], "done")
+            _, items = add(str(report), again=True)
+            self.assertEqual((items["report.pdf"]["state"], items["report.pdf"]["reason"]),
+                             ("skipped", "PDFs need Docling's models."))
+        [document] = self.assets.list_page("unstructured")["assets"]
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(len(sources.sources_of(db, document["id"])), 2)
+        self.assertEqual(adding.collections.read("Basins")["documents"], 1)
+
+        # A link whose document is gone at Start must be converted, and only Docling in the app may do it.
+        shutil.copy(report, copies / "third copy.pdf")
+        with mock.patch.object(library_add.pdf_models, "missing", return_value="PDFs need Docling's models."):
+            job_no, items = add(str(copies / "third copy.pdf"))
+            self.assertEqual(items["third copy.pdf"]["state"], "planned")
+            with mock.patch.object(self.assets, "link_source", return_value=sources.Decision("new")):
+                self.assertEqual(run(job_no)["state"], "failed")
+        failed = jobs.items_page(job_no, limit=10, describe=adding.describe_items)["items"][0]
+        self.assertEqual((failed["state"], failed["reason"]), (
+            "failed", "It was planned as a link, but now it must be converted, and Docling in the app can't. "
+                      "PDFs need Docling's models."))
 
     def read(self, box, url):
         async def call():

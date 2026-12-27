@@ -1583,6 +1583,7 @@ MODEL_REASONS = {
     "stopped": "Stopped.",
     "first_copy_failed": "Its first copy in this job was not added.",
     "in_trash": "Its document went to the trash after the scan.",
+    "no_converter": "No converter in the app can read it.",
     "docling": "Docling could not convert this file.",
     "docling_serve": "Docling Serve could not convert this file.",
     "worker_stopped": "The converter stopped while it converted this file.",

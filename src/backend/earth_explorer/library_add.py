@@ -318,6 +318,10 @@ class Found:
     final_url: str | None = None
     content_type: str | None = None
     pages: int | None = None
+    # Why no converter can read it; it is skipped for that only if it must be converted, not linked.
+    no_converter: str | None = None
+    # For a second copy in the same scan: the first copy.
+    first: "Found | None" = None
 
     def skip(self, code: str, reason: str) -> "Found":
         self.state, self.code, self.reason = "skipped", code, reason
@@ -565,7 +569,8 @@ class LibraryAdd:
 
     def examine(self, item: Found, filters: dict[str, set[str]], options: sqlite3.Row, seen: dict[str, Found],
                 converters: Converters) -> None:
-        """The format, size, route and SHA-256 of one file."""
+        """The format, size, route and SHA-256 of one file. A file without a converter is not skipped here: its
+        content may be in the library already, and a link needs no converter (decide_all)."""
         name = item.locator.name
         if name.startswith(LOCK_PREFIXES) or name.lower().endswith(PARTIAL):
             item.skip("partial", "Another program is writing this file.")
@@ -595,11 +600,9 @@ class LibraryAdd:
         if (filters["only"] and detected.format not in filters["only"]) or detected.format in filters["skip"]:
             item.skip("excluded", "Left out by --only or --skip.")
             return
-        item.route, reason = route_for(detected.format, options["via"], converters)
-        if not item.route:
-            item.skip("no_converter", reason)
-            return
-        item.pages = page_count(item.locator, detected.format)
+        item.route, item.no_converter = route_for(detected.format, options["via"], converters)
+        if item.route:
+            item.pages = page_count(item.locator, detected.format)
         try:
             item.sha256 = digest(item.locator)
         except OSError:
@@ -608,15 +611,21 @@ class LibraryAdd:
         # Two copies in the same scan: the second is linked to the document that the first becomes.
         first = seen.setdefault(item.sha256, item)
         if first is not item and not options["again"]:
-            item.route, item.expected = "link", "link"
+            item.route, item.expected, item.first = "link", "link", first
 
     def decide_all(self, jobs: Jobs, found: list[Found], again: bool, collection: bool) -> None:
         """What each file would do, as the library is now. The store decides again when it saves. With a collection,
-        an unchanged file is not converted, but put in the collection."""
+        an unchanged file is not converted, but put in the collection. Only a file that must be converted needs a
+        converter."""
         with jobs.catalogue.reading() as db:
             for item in found:
-                if item.state != "planned" or item.expected == "link":
+                if item.state != "planned":
                     continue
+                if item.expected == "link":
+                    if not (item.first and item.first.code == "no_converter"):
+                        continue
+                    # Its first copy is not converted: it is decided on its own, as if it were the first.
+                    item.route, item.expected, item.first = None, None, None
                 decision = sources.decide(db, "web" if item.address else "file", item.address or str(item.locator),
                                           item.sha256, again)
                 item.expected, item.expected_asset = decision.expected, decision.asset_id
@@ -629,6 +638,8 @@ class LibraryAdd:
                     item.skip("in_trash", f"“{title}” is in the trash. Restore it, or add it with --again.")
                 elif decision.expected == "link":
                     item.route, item.reason = "link", f"Already in the library as “{title}”."
+                if item.state == "planned" and not item.route:
+                    item.skip("no_converter", item.no_converter or "No converter can read this format.")
 
     # The overview
 
@@ -983,6 +994,13 @@ class LibraryAdd:
         if decision.expected == "trash":
             raise ItemFailed("Its document went to the trash after the scan. Restore it, or add it with --again.",
                              "in_trash", review=True)
+        if row["route"] == "link":
+            # Planned as a link, but the library changed since the scan: it must be converted now. Only in the app:
+            # Start approved no Docling Serve for it.
+            route, why = route_for(row["format"], "app", Converters.now())
+            if route not in ("app", "app_models", "keep"):
+                raise ItemFailed(f"It was planned as a link, but now it must be converted, and Docling in the app "
+                                 f"can't. {why or ''}".strip(), "no_converter")
         folder, details = self.convert_item(jobs, item, "library_add_items", row, path, web_page=kind == "web",
                                             sha256=row["sha256"])
         # The original inside the DCLX is what was converted: it must be what the scan saw, and you started. Docling in
