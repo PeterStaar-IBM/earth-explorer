@@ -807,6 +807,7 @@ A failing test comes first, then the change. One commit for each group.
 - 154 Python tests (1 skipped), 54 npm tests and the strict MkDocs build pass.
 - Ruff (`--select F`) on the changed Python files finds 2 problems that were there before these fixes: the loop variable `field` in `models.parse_server` (from `1470c21`), and an unused import of `library_add` in `test_docling_serve.py`.
 - The fixes were not run in the app with a real Docling Serve. All tests use fake servers and temporary homes.
+- CI on `ee9c474`: `test_jobs.JobsTest.test_stop_and_resume` failed once on the macOS runner ("Job #1 can't start: it is failed", before Start, so not in the code of these fixes). It passed on the rerun of the job, and 15 times out of 15 on this computer. It is a flaky test, and it is still open.
 
 ### 19.4 Still open
 
