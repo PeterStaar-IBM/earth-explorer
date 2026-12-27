@@ -327,7 +327,7 @@ Background work of all kinds, such as adding a folder to the library. Written by
 | `message` | Why it failed or was cancelled, or "Nothing to do." |
 | `hidden` | When **Clear finished jobs** hid it in the views. The job stays here |
 
-Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `jobs_by_state` has only the active jobs. `jobs_by_id` keeps the UUIDs unique.
+Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `jobs_by_state` has only the active jobs. `jobs_by_id` keeps the UUIDs unique. Two triggers make sure every job has one: `jobs_get_an_id` gives a job that is saved without one a random UUID, and `jobs_keep_their_id` refuses a change that takes it away or changes it.
 
 ### `job_items`
 

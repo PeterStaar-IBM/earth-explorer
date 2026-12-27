@@ -146,10 +146,18 @@ class JobsTest(unittest.TestCase):
             db.executemany("INSERT INTO jobs VALUES (?)", [(n,) for n in range(1, 51)])
             db.executescript(sql)
             ids = [row[0] for row in db.execute("SELECT job_id FROM jobs")]
-        self.assertEqual(len(set(ids)), 50)
-        for id_ in ids:
-            self.assertEqual(uuid.UUID(id_).version, 4)
-            self.assertEqual(str(uuid.UUID(id_)), id_)
+            self.assertEqual(len(set(ids)), 50)
+            for id_ in ids:
+                self.assertEqual(uuid.UUID(id_).version, 4)
+                self.assertEqual(str(uuid.UUID(id_)), id_)
+            # A job saved without a UUID gets one; none loses or changes it.
+            db.execute("INSERT INTO jobs (job_no) VALUES (51)")
+            [added] = db.execute("SELECT job_id FROM jobs WHERE job_no = 51").fetchone()
+            for change in ("NULL", "'other'"):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    db.execute(f"UPDATE jobs SET job_id = {change} WHERE job_no = 51")
+        self.assertEqual(uuid.UUID(added).version, 4)
+        self.assertNotIn(added, ids)
 
     def test_every_kind_waits_for_start(self):
         job_no = self.ask(["a"], self.other)
