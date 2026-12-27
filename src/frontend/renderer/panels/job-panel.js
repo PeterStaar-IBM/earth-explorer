@@ -163,8 +163,8 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
       return listRow({
         picture: labelPicture(label, `job-mark ${job.state}`),
         title: jobName(job.title),
-        line: [`#${job.number}`, job.kind_title, jobStateText(job.state), ...(job.state === "running" ? [] : [found.text]),
-          new Date(job.created).toLocaleString()].filter(Boolean).join(" · "),
+        line: [rowId(`#${job.number}`), " · ", [job.kind_title, jobStateText(job.state), ...(job.state === "running" ? [] : [found.text]),
+          new Date(job.created).toLocaleString()].filter(Boolean).join(" · ")],
         below: job.state === "running" && job.total ? [progressBlock(job)] : [],
         onOpen: () => openJob(job.number),
         className: "job",
@@ -258,7 +258,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
           ? drawPicture({ reference: item.asset, pages: item.pages }, (item.format ?? "").slice(0, 4).toUpperCase() || "✓")
           : labelPicture(MARKS[item.state] ?? "·", `job-mark ${item.state}`),
         title: name,
-        line: [item.detail, state].filter(Boolean).join(" · "),
+        line: [...(item.asset_id ? [rowId(item.asset_id), " · "] : []), [item.detail, state].filter(Boolean).join(" · ")],
         onOpen: item.asset ? () => onOpenItem?.(item) : null,
         note: failed ? create("p", "job-item-reason", item.reason) : null,
         className: `job-item ${item.state}`,
@@ -281,17 +281,24 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
         itemCursor = items.next_cursor;
         const overview = job.overview ?? {};
         const lines = (overview.lines ?? []).map((line) => create("p", "", line));
-        // Before Start the overview is the page; after it, it folds away under the progress.
+        // Details: the job's number, what it works on, when it ran, and the overview. Before Start the overview is
+        // the page, so Details is open; after it, it folds away under the progress, and stays as you left it.
         const waiting = job.state === "waiting_for_start" || job.state === "scanning" || !job.started;
-        const overviewBox = waiting ? create("div", "job-overview", ...lines)
-          : create("details", "job-overview", create("summary", "", "Overview"), ...lines);
-        // It stays open, or closed, as the page refreshes.
-        if (!waiting) {
-          overviewBox.open = overviewOpen && opened === shownJob;
-          overviewBox.addEventListener("toggle", () => {
-            overviewOpen = overviewBox.open;
-          });
-        }
+        const when = [["Created", job.created], ["started", job.started], ["ended", job.ended]]
+          .filter(([, time]) => time).map(([name, time]) => `${name} ${new Date(time).toLocaleString()}`).join(" · ");
+        const overviewBox = detailsBox({
+          id: `#${job.number}`, idLabel: "Job",
+          open: waiting || (overviewOpen && opened === shownJob),
+          content: [
+            create("p", "model-detail source-path", `${job.kind_title} · ${job.title}`),
+            create("p", "model-detail", when),
+            ...(job.session ? [create("p", "model-detail", `Asked in the session ${job.session}`)] : []),
+            create("div", "job-overview", ...lines),
+          ],
+        });
+        overviewBox.addEventListener("toggle", () => {
+          overviewOpen = overviewBox.open;
+        });
         shownJob = opened;
         const counts = job.counts ?? {};
         const failures = (counts.failed ?? 0) + (counts.needs_review ?? 0);

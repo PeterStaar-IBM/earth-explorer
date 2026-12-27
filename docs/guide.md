@@ -2,7 +2,7 @@
 
 Type a place name to fly there, or `/` for the [commands](commands.md). This page is about the rest: chat models, tables, documents and sessions.
 
-**Every view works the same way.** A list has one row for each thing: a picture, a title, one line, and a ⋯ menu. Click a row to open it. What you open fills the view under one bar: ← with its title on the left, and what it can do on the right. ←, Escape, ⌘[ (Alt+←) or the back button of a mouse goes back to the list.
+**Every view works the same way.** A list has one row for each thing: a picture, a title, one line, and a ⋯ menu. Click a row to open it. Each row shows its ID: the first 8 characters, which every command takes; point at it for the whole ID. What you open fills the view under one bar: ← with its title on the left, and what it can do on the right. Below the bar, **Details** folds out what the list doesn't show: the whole ID with **Copy**, where it came from, its versions, the sessions that use it and its collections. ←, Escape, ⌘[ (Alt+←) or the back button of a mouse goes back to the list.
 
 ## Chat models
 
@@ -53,7 +53,7 @@ Type `/model` again after changing the file.
 
 Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved as a table. Type `/assets` to see the tables, 50 at a time and the latest first: one row each, as in the Library, with its rows, columns, size and source, and its collections. **Show more** shows the next 50; if a table was saved in the meantime, **Refresh** shows it at the top.
 
-- **Click a row** to open the table, also from the chat. Click a column to sort by it. **About this table**, above its rows, shows its ID and license, its versions, the sessions that use it and its collections. The ⋯ menu of a row has Show on the globe, Add to a collection…, the versions, the sessions, Copy the ID, and Move to the trash….
+- **Click a row** to open the table, also from the chat. Click a column to sort by it. **Details**, above its rows, shows its whole ID and license, its versions, the sessions that use it and its collections. The ⋯ menu of a row has Show on the globe, Add to a collection…, the versions, the sessions, Copy the ID, and Move to the trash….
 - **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table of properties with name, date, address, coordinate, price, type: apartment|house|ground and url". A table with the columns `latitude` and `longitude`, or a `coordinate` column, can be shown on the globe.
 - **Make your own tables with New table,** then add columns and rows. Columns can hold text, numbers, whole numbers, yes or no, dates, dates with a time, links, coordinates such as `46.54, 10.13`, or a choice of fixed options such as `rent, buy`. Values that don't fit are refused when you save, with the row and the column.
 - **Edit** changes the cells, adds and deletes rows, and renames, adds, deletes or changes columns. **Save** makes a new version; **Cancel** throws the changes away. In the app you can edit tables of up to 5,000 rows; in the chat ("raise the price of Casa Rossa to 450,000", "delete the rentals") up to 50,000.
@@ -63,7 +63,7 @@ Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved
 - **Click a bar or column of a chart to see its rows on the globe.** Click it again to see all rows. This works for histograms and bar charts of tables with a position.
 - **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
 - **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
-- **Move to the trash** moves a version to `.local/trash/` (from About this table), or all of them (from the ⋯ menu). The app never empties this folder. To put a version back, see [data.md](data.md#the-trash).
+- **Move to the trash** moves a version to `.local/trash/` (from Details), or all of them (from the ⋯ menu). The app never empties this folder. To put a version back, see [data.md](data.md#the-trash).
 - **Any session can use a table:** click **Show on the globe**.
 - **If a new search fails,** the model gets the older results, and is told so.
 
@@ -105,7 +105,7 @@ Type `/library add ~/papers`, or drop files and folders on the Library. **Drop t
 - Each file is converted in a separate process, with a time limit, so a damaged file fails alone. The original file is kept inside the DCLX; the file on your disk is never changed.
 - **A file that changed after the scan needs review.** Before anything is saved, linked or sent, the app reads the file again and checks that it is what the overview showed. Add it again to see the new file in an overview.
 - The chat shows the progress, and a line at the end with **Show in Library** and **Details**. An open Library shows the new documents at once. The documents are in the session in which you added them.
-- **The progress bar** counts pages when every file to convert has them, such as a folder of PDFs: "184 of 397 pages · 4 of 8 files · about 21 min left", with the file that is being converted now. Else it counts files. The time left goes by the seconds of each page so far. In the Jobs view, the overview folds away after Start, and each file is a row as in the Library: its first page once it is converted, else a mark (● converting, ○ waiting, ! failed), its name, its pages and size, and why it failed.
+- **The progress bar** counts pages when every file to convert has them, such as a folder of PDFs: "184 of 397 pages · 4 of 8 files · about 21 min left", with the file that is being converted now. Else it counts files. The time left goes by the seconds of each page so far. In the Jobs view, the overview is in **Details**, with the job's number, its folder, when it ran and the session that asked for it; it is open before Start and folds away after it, and each file is a row as in the Library: its first page once it is converted, else a mark (● converting, ○ waiting, ! failed), its name, its pages and size, and why it failed.
 - `~` and paths that don't start with `/` start in your home folder.
 
 - **Addresses** work too, such as `/library add https://example.org/report.docx`, also several in one command. Each address is one document: the app downloads what is there (at most 15 MB of HTML, or 200 MB of anything else) and follows no links. The service **Web pages** must be on. The format comes from what the site says, else from the name, else from the first bytes; when the site and the name disagree, the address is skipped. A web page keeps only its content, as when a model reads it, and the same address is the same document: a changed page is a new version. The downloads wait in `staging/` until Start, and go to the trash after the job.

@@ -135,7 +135,7 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
       return listRow({
         picture: labelPicture(String(collection.documents + collection.tables), "collection-count"),
         title: collection.name,
-        line: [collection.description, collectionLine(collection)].filter(Boolean).join(" · "),
+        line: [rowId(collection.id), " · ", [collection.description, collectionLine(collection)].filter(Boolean).join(" · ")],
         chips: collection.topics.map((topic) => button(topic, "collection-chip", () => load(topic))),
         onOpen: () => open(shortId(collection)),
         menu: (row, anchor) => collectionMenu(collection, row, anchor),
@@ -216,8 +216,8 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
       return listRow({
         picture: table || trash ? labelPicture(label) : drawPicture(latestVersion, label),
         title: asset.title,
-        line: [table ? "Table" : null, path, latestVersion?.number > 1 ? `version ${latestVersion.number}` : null,
-          trash ? "in the trash" : null].filter(Boolean).join(" · ") || (table ? "Table" : "Document"),
+        line: [rowId(asset.id), " · ", [table ? "Table" : null, path, latestVersion?.number > 1 ? `version ${latestVersion.number}` : null,
+          trash ? "in the trash" : null].filter(Boolean).join(" · ") || (table ? "Table" : "Document")],
         onOpen: openIt,
         menu: (row, anchor) => rowMenu.open(anchor, [...(openIt ? [{ text: "Open", action: openIt }, "-"] : []), remove]),
       });
@@ -278,8 +278,6 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
           const more = button("⋯", "row-menu-button", () => rowMenu.open(more, [
             { text: "Show in the library", action: () => onShowLibrary(collection) },
             { text: "Show in the assets", action: () => onShowAssets(collection) },
-            ...(collection.description_document ? [{ text: `Description document, version ${collection.description_version}`,
-              action: () => onOpenDocument(collection.description_document) }] : []),
             { text: `Copy the ID (${shortId(collection)})`, action: () => navigator.clipboard.writeText(shortId(collection)) },
           ]));
           more.setAttribute("aria-label", `More for “${collection.name}”`);
@@ -293,6 +291,13 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
             create("p", collection.description ? "collection-description" : "model-detail",
               collection.description || "No description yet. Write one with Edit, or ask a chat model to propose one."),
             ...(collection.topics.length ? [create("p", "model-detail", topicChips(collection.topics))] : []),
+            // Details: the ID, what it holds, and the document that keeps its description, with all its versions.
+            detailsBox({ id: collection.id, content: [
+              create("p", "model-detail", collectionLine(collection)),
+              ...(collection.description_document ? [create("p", "model-detail", "Its description is a document: ",
+                button(`version ${collection.description_version}`, "text-button",
+                  () => onOpenDocument(collection.description_document)))] : []),
+            ] }),
             members,
             ...(page.members.length ? [] : [create("p", "model-detail", "No documents or tables yet. Use Add to a collection… in the menu of a row in the Library or the Assets, or /collections add.")]),
           );

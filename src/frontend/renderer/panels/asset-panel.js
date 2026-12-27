@@ -124,7 +124,7 @@ const { createAssetPanel } = (() => {
         { app: "made in the app", chat: "made in a chat" }[recipe?.type], asset.license,
       ].filter(Boolean).join(" · ");
       // What the list no longer shows: the ID, the versions, the sessions and the collections.
-      details.querySelector(".table-about-body").replaceChildren(...aboutTable(asset, version));
+      detailsBox({ box: details.querySelector(".table-about"), id: asset.id, content: aboutTable(asset, version) });
       const sql = details.querySelector(".table-sql");
       sql.hidden = !recipe?.sql;
       sql.querySelector("pre").textContent = recipe?.sql ?? "";
@@ -198,10 +198,10 @@ const { createAssetPanel } = (() => {
         : create("p", "model-detail", "Not used in a session");
     }
 
-    // The page of a table, folded: its ID and license, its versions, the sessions that use it, and its collections.
+    // The Details of a table, below its ID: its license, its versions, the sessions that use it, and its collections.
     function aboutTable(asset, version) {
       return [
-        create("p", "model-detail", `ID ${asset.id}`, ...(asset.license ? [` · ${asset.license}`] : [])),
+        ...(asset.license ? [create("p", "model-detail", asset.license)] : []),
         ...[...asset.versions].reverse().map((each) => drawVersion(asset, each, version.number)),
         sessionLinks(asset),
         collectionChips(asset, {
@@ -281,7 +281,7 @@ const { createAssetPanel } = (() => {
       return listRow({
         picture: labelPicture(current.rows > 999 ? `${Math.round(current.rows / 1000)}K` : String(current.rows), "asset-rows"),
         title: asset.title,
-        line: [[count(current.rows, "row"), count(current.columns.length, "column"), formatSize(current.bytes), source,
+        line: [rowId(asset.id), " · ", [count(current.rows, "row"), count(current.columns.length, "column"), formatSize(current.bytes), source,
           dateTime(current.created)].filter(Boolean).join(" · "),
         ...(current.number > 1 ? [" · ", create("span", "document-version", `v${current.number}`)] : [])],
         chips: asset.collections.map((collection) => button(collection.name, "collection-chip", () => onOpenCollection(collection))),

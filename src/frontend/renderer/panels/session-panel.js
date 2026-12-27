@@ -74,8 +74,8 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
     const row = listRow({
       picture: labelPicture(day, "session-day"),
       title: session.summary ?? "A session without a question",
-      line: [dateTime(session.started), changed, shortId ?? "no ID (older session)", openIn ? `open (${openIn})` : null]
-        .filter(Boolean).join(" · "),
+      line: [session.id ? rowId(session.id) : "no ID (older session)", " · ",
+        [dateTime(session.started), changed, openIn ? `open (${openIn})` : null].filter(Boolean).join(" · ")],
       onOpen: () => show(session, row.querySelector(".document-title")),
       menu: (_, anchor) => rowMenu.open(anchor, [
         { text: "Show the timeline", action: () => show(session, anchor) },

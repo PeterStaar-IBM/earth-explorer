@@ -309,6 +309,25 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       return row;
     }
 
+    function aboutDocument(asset, version) {
+      const made = madeWith(version.conversion);
+      const how = made.text ? create("p", "model-detail", `Converted with ${made.text}`) : null;
+      if (how) {
+        how.title = made.title;
+      }
+      const source = version.path ?? asset.origin?.path ?? version.url ?? asset.origin?.url;
+      return [
+        source ? create("p", "model-detail source-path", "From ", sourceLink(asset, version)) : null,
+        how,
+        ...[...asset.versions].reverse().map((each) => drawVersion(asset, each)),
+        asset.sessions.length ? sessionLinks(asset) : create("p", "model-detail", "Not used in a session"),
+        collectionChips(asset, {
+          call, onOpen: onOpenCollection, onChanged: () => { stale = true; },
+          onError: (error) => { message.textContent = error.message; },
+        }),
+      ];
+    }
+
     async function openDocument(asset, version) {
       message.textContent = "Opening the document…";
       const current = ++latest;
@@ -324,6 +343,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
           sourceLink(asset, version), ` · read ${dateTime(version.created)} · version ${version.number} · ${formatSize(version.bytes)}`,
           pages ? ` · ${count(pages, "page")}` : "",
         );
+        // Details, folded: the ID, where it came from, how it was made, its versions, sessions and collections.
+        detailsBox({ box: details.querySelector(".document-about"), id: asset.id, content: aboutDocument(asset, version) });
         const tableBox = details.querySelector(".document-tables");
         tableBox.hidden = !tables.length;
         tableBox.querySelector("summary").textContent = `${count(tables.length, "table")}: save one as a table to query it, chart it or edit it`;
@@ -400,7 +421,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       return listRow({
         picture: drawPicture(current, formatLabel(asset)),
         title: asset.title,
-        line: [documentLine(asset), ...(current.number > 1 ? [" · ", create("span", "document-version", `v${current.number}`)] : [])],
+        line: [rowId(asset.id), " · ", documentLine(asset), ...(current.number > 1 ? [" · ", create("span", "document-version", `v${current.number}`)] : [])],
         chips: asset.collections.map((collection) => button(collection.name, "collection-chip", () => onOpenCollection(collection))),
         onOpen: () => openDocument(asset, current),
         menu: (row, anchor) => openMenu(asset, row, anchor),

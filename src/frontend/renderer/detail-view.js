@@ -3,7 +3,8 @@
 //
 // A view shows a detail with openDetail: its header, intro and list make room (the class detailing), and its way back
 // is the same everywhere: ← in the bar, Escape, ⌘[ or Alt+←, and the back button of a mouse (app.js).
-const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labelPicture, createThumbnails } = (() => {
+const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labelPicture, createThumbnails, rowId,
+  detailsBox } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -133,6 +134,29 @@ const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labe
     return row;
   }
 
+  // The ID of a row, in its line: the first 8 characters, which every command takes, with the whole ID to point at.
+  function rowId(id) {
+    const node = create("code", "row-id", String(id).length > 12 ? String(id).slice(0, 8) : String(id));
+    node.title = String(id);
+    return node;
+  }
+
+  // "Details" of a document, a table, a collection or a job: folded below its bar. The first line is its whole ID,
+  // with Copy; then what the list doesn't show. box: an existing <details> to fill again, for a page drawn again.
+  function detailsBox({ id, idLabel = "ID", content = [], open = false, box = null }) {
+    const details = box ?? create("details", "detail-about");
+    if (!box) {
+      details.open = open;
+    }
+    const copy = button("Copy", "text-button", () => navigator.clipboard?.writeText(String(id)).then(() => {
+      copy.textContent = "Copied";
+    }).catch(() => {}));
+    details.replaceChildren(create("summary", "", "Details"), create("div", "detail-about-body",
+      ...(id !== undefined && id !== null ? [create("p", "model-detail detail-id", `${idLabel} `, create("code", "", String(id)), " ", copy)] : []),
+      ...content.filter(Boolean)));
+    return details;
+  }
+
   // A picture with a label instead of a page, such as ✓ or the share of a job that is done.
   function labelPicture(label, className = "") {
     const box = create("div", `document-thumb ${className}`.trim(), create("span", "", label));
@@ -179,7 +203,8 @@ const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labe
     };
   }
 
-  return { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labelPicture, createThumbnails };
+  return { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labelPicture, createThumbnails, rowId,
+    detailsBox };
 })();
 
 if (typeof module !== "undefined") {
