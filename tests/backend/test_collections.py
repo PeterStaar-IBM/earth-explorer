@@ -174,7 +174,9 @@ class CollectionTest(unittest.TestCase):
             if index < 3:
                 self.collections.add("Tarim Basin", [page["id"]])
         content, summary = ask(tools.list_collections, {})
-        self.assertEqual(content["collections"], [{"name": "Tarim Basin", "description": "Papers.", "topics": ["basins"],
+        tarim = self.collections.read("Tarim Basin")
+        self.assertEqual(content["collections"], [{"collection_id": tarim["id"], "name": "Tarim Basin",
+                                                   "description": "Papers.", "topics": ["basins"],
                                                    "documents": 3, "tables": 0}])
         self.assertEqual(summary, "1 collection")
         # list_assets goes past 40 with a cursor (Astra S4), and can show one collection.
@@ -198,6 +200,37 @@ class CollectionTest(unittest.TestCase):
         for wrong in ({"collection": "Tarim Basin", "description": ""}, {"collection": "x", "description": "y"}):
             with self.assertRaises(tools.ToolError):
                 ask(tools.propose_collection_description, wrong)
+
+    def test_the_model_identifies_an_id_and_proposes_members(self):
+        box = SimpleNamespace(assets=self.assets, collections=self.collections, jobs=None)
+        ask = lambda tool, arguments: asyncio.run(tool(box, arguments, lambda _: None))  # noqa: E731
+        tarim = self.collections.create("Tarim Basin", "Papers.", ["basins"])
+        page, version = self.document("page")
+        table = self.table("Basins")[0]
+        # A collection, a document and a table, by their whole UUID, its start, or a reference.
+        for wanted, kind in ((tarim["id"], "collection"), (tarim["id"][:8], "collection"), (page["id"], "document"),
+                             (reference(page, version), "document"), (table["id"].upper(), "table")):
+            content, summary = ask(tools.identify, {"id": wanted})
+            self.assertEqual(([item["kind"] for item in content["found"]], summary), ([kind], kind), wanted)
+        self.assertEqual(content["found"][0]["asset_id"], reference(table, table["versions"][-1]))
+        nothing, summary = ask(tools.identify, {"id": "00000000-0000-4000-8000-000000000000"})
+        self.assertEqual((nothing["found"], summary), ([], "Nothing has this ID"))
+        for wrong in ({}, {"id": "Tarim"}):
+            with self.assertRaises(tools.ToolError):
+                ask(tools.identify, wrong)
+        # A proposal changes nothing: the user clicks Add, in the chat.
+        content, summary = ask(tools.propose_collection_change, {"collection": tarim["id"], "ids": [page["id"], table["id"][:8]]})
+        self.assertEqual(content["proposal"]["action"], "add")
+        self.assertEqual([member["title"] for member in content["proposal"]["members"]], ["Page", "Basins"])
+        self.assertEqual(summary, "Add 1 document and 1 table to “Tarim Basin”")
+        self.assertEqual(self.collections.read("Tarim Basin")["documents"], 0)
+        new, _ = ask(tools.propose_collection_change, {"collection": "Field papers", "ids": [page["id"]], "create": True})
+        self.assertEqual((new["proposal"]["create"], new["proposal"]["collection"]), (True, None))
+        for wrong in ({"collection": "Field papers", "ids": [page["id"]]}, {"collection": "Tarim Basin", "ids": []},
+                      {"collection": "Tarim Basin", "ids": ["ffffffff"]}, {"collection": "Tarim Basin", "action": "move"}):
+            with self.assertRaises(tools.ToolError):
+                ask(tools.propose_collection_change, wrong)
+
 
 if __name__ == "__main__":
     unittest.main()

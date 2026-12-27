@@ -1761,6 +1761,11 @@ code.row-id {
   margin-top: 0.4rem;
 }
 
+.proposal-members {
+  margin: 0.2rem 0;
+  padding-left: 1.2rem;
+}
+
 .collection-proposal p {
   margin: 0.3rem 0;
 }

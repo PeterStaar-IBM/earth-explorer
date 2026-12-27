@@ -22,9 +22,11 @@ Type `/tools` to see what a model can do:
 | `read_webpage` | Reads a web page or a PDF, converts it with Docling, and saves it in the library. A PDF needs Docling's models, and at most 100 pages and 50 MB, also when `/library add` saved the address before. It converts only in the app: a model never sends a file to Docling Serve. If `/library add` saved the address before, in any format, such as Markdown, it gives that document: you added it, so nothing is downloaded or converted, and `read_document` could read it too |
 | `read_document` | Reads more of a document, finds words in it, saves one of its tables as a table, or looks at one of its pictures. A model that can see images (Vision in `/model`) gets the image; other models get the caption |
 | `list_assets` | Finds tables and documents, also from other sessions, or those of a collection |
-| `list_jobs` | Shows the background jobs, and why items failed. It only reads |
+| `list_jobs` | Shows the background jobs, the documents they made, and why items failed. It only reads |
+| `identify` | Tells what an ID is: a job, a collection, a document, a table or a session. It only reads |
 | `list_collections` | Shows the collections, with their descriptions and topics. It only reads |
 | `propose_collection_description` | Drafts the description and topics of a collection. Only you can save it |
+| `propose_collection_change` | Proposes documents and tables to add to a collection, or to take out. Only you can apply it |
 | `clear_map` | Removes everything from the map |
 
 Good to know:
@@ -43,7 +45,7 @@ Good to know:
 | `query_wikidata` | Wikidata | – |
 | `search_web` | Web search | – |
 | `read_webpage` | Web pages | – |
-| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `list_collections`, `propose_collection_description`, `clear_map` | – | – |
+| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `identify`, `list_collections`, `propose_collection_description`, `propose_collection_change`, `clear_map` | – | – |
 
 ## Wikidata queries
 
@@ -57,8 +59,12 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 
 ## Collections
 
-`list_collections` shows the model the collections with their descriptions, topics and number of members, 40 at a time. A model can't change a collection. `propose_collection_description` only drafts a description: the chat shows it with **Save** and **Cancel**, and only **Save** writes a new version of the description document. Ask, for example, "read the documents of Tarim Basin and propose a description".
+`list_collections` shows the model the collections with their ID, descriptions, topics and number of members, 40 at a time. A model can't change a collection by itself. `propose_collection_description` only drafts a description: the chat shows it with **Save** and **Cancel**, and only **Save** writes a new version of the description document. Ask, for example, "read the documents of Tarim Basin and propose a description".
 
-`list_jobs` shows the model the latest 20 jobs with their counts, or the first 20 failed items of one job with their reasons. It can't start, stop or change a job: only you can, with **Start** or `/jobs`. It gives names, never paths or keys. A title or an item is only its last name: "~/clients/papers and 2 more" becomes "papers and 2 more", and `https://example.org/files/notes.md?token=…` becomes "notes.md". A reason is a fixed text for each kind of failure, such as "Docling could not convert this file.", and a message is one that the app writes itself, such as "Nothing to do.". The text of an error can hold a path, an address or a key, so only you see it, in `/jobs`.
+`propose_collection_change` only proposes members: documents and tables by their IDs, or all the documents that a job added. The chat lists them with **Add N documents and tables to “…”** (or **Remove …**) and **Cancel**, and nothing changes until you click the first. With `create`, the proposal is a new collection of that name, made when you click. Ask, for example, "add the documents of job c43bdddd to Oil & Gas papers and reports".
+
+You can name anything by its ID in the chat: the full UUID of a job, a collection, a document, a table or a session, its first 8 characters (as the lists show), a reference such as `3f0c1a2b_v1`, or a job number such as `#3`. `identify` tells the model what it is and which tool to use next; it reads only the catalogue, and gives titles and names, never paths.
+
+`list_jobs` shows the model the latest 20 jobs with their number, UUID, name and counts. For one job, by its number, UUID or the first 8 characters of its UUID, it shows the failed items with their reasons, or with `items` all, every item with its state and the document it made, 100 at a time. It can't start, stop or change a job: only you can, with **Start** or `/jobs`. It gives names, never paths or keys. A title or an item is only its last name: "~/clients/papers and 2 more" becomes "papers and 2 more", and `https://example.org/files/notes.md?token=…` becomes "notes.md". A reason is a fixed text for each kind of failure, such as "Docling could not convert this file.", and a message is one that the app writes itself, such as "Nothing to do.". The text of an error can hold a path, an address or a key, so only you see it, in `/jobs`.
 
 A test checks that every tool of `src/backend/earth_explorer/tools.py` is in this document (`tests/backend/test_docs.py`). To add a tool, see [development.md](development.md#add-a-tool).

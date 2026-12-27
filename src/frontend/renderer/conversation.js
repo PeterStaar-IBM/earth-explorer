@@ -176,6 +176,8 @@ function createConversation({
           open.textContent = "Open document";
           open.addEventListener("click", () => onDocument?.(output.document_id));
           step.append(open);
+        } else if (Array.isArray(output?.proposal?.members)) {
+          step.append(drawMembersProposal(output.proposal, restored));
         } else if (output?.proposal && typeof output.proposal.collection === "string") {
           step.append(drawProposal(output.proposal, restored));
         }
@@ -248,6 +250,75 @@ function createConversation({
         record({ type: "app", text: `Saved the description of “${saved.name}”, version ${saved.description_version}.` });
       } catch (error) {
         save.disabled = false;
+        actions.append(` ${error.message}`);
+      }
+    });
+    return box;
+  }
+
+  // Documents and tables that a model proposed to add to a collection, or to take out: nothing changes until the
+  // button is clicked. A collection that doesn't exist yet is made first.
+  function drawMembersProposal({ collection, name, create, action, members, what: counted }, restored) {
+    const box = document.createElement("div");
+    box.className = "collection-proposal";
+    const list = document.createElement("ul");
+    list.className = "model-detail proposal-members";
+    for (const { title } of members.slice(0, 12)) {
+      const item = document.createElement("li");
+      item.textContent = title;
+      list.append(item);
+    }
+    if (members.length > 12) {
+      const item = document.createElement("li");
+      item.textContent = `and ${members.length - 12} more`;
+      list.append(item);
+    }
+    const what = counted || `${members.length} ${members.length === 1 ? "document or table" : "documents and tables"}`;
+    const actions = document.createElement("p");
+    box.append(list, actions);
+    const verb = action === "remove" ? `Remove ${what} from “${name}”` : `Add ${what} to ${create ? "a new collection " : ""}“${name}”`;
+    if (restored) {
+      actions.className = "model-detail";
+      actions.textContent = `Proposed: ${verb}.`;
+      return box;
+    }
+    const apply = document.createElement("button");
+    apply.type = "button";
+    apply.textContent = verb;
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "text-button";
+    cancel.textContent = "Cancel";
+    actions.append(apply, " · ", cancel);
+    cancel.addEventListener("click", () => {
+      actions.replaceChildren("Nothing changed.");
+    });
+    apply.addEventListener("click", async () => {
+      apply.disabled = true;
+      cancel.disabled = true;
+      try {
+        let target = collection;
+        if (create && !target) {
+          target = (await call("changeCollection", { action: "new", name })).id.slice(0, 8);
+        }
+        let changed = null;
+        const ids = members.map(({ id }) => id);
+        // At most 500 at a time, as the backend takes them.
+        for (let start = 0; start < ids.length; start += 500) {
+          changed = await call("changeCollection", { action, collection: target, ids: ids.slice(start, start + 500) });
+        }
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "text-button";
+        open.textContent = "Open the collection";
+        open.addEventListener("click", () => onCollection?.(changed.id.slice(0, 8)));
+        const done = `${action === "remove" ? "Removed" : "Added"} ${what}. “${changed.name}” now has `
+          + `${changed.documents} document${changed.documents === 1 ? "" : "s"} and ${changed.tables} table${changed.tables === 1 ? "" : "s"}.`;
+        actions.replaceChildren(`${done} `, open);
+        record({ type: "app", text: done });
+      } catch (error) {
+        apply.disabled = false;
+        cancel.disabled = false;
         actions.append(` ${error.message}`);
       }
     });

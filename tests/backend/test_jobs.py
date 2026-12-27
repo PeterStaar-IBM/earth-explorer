@@ -422,7 +422,12 @@ class JobsTest(unittest.TestCase):
         content, summary = asyncio.run(tools.list_jobs(box, {"job": job_no}, lambda _: None))
         self.assertEqual(content["failed_items"], [{"name": "item 2", "reason": "Docling could not convert this file."}])
         self.assertEqual(summary, f"Job #{job_no}: done with errors")
-        for wrong in ({"job": "1"}, {"kind": 3}):
+        # By its UUID or the start of it, as the user gives it in the chat, with every item and the document it made.
+        job_id = self.jobs.read(job_no)["id"]
+        for reference in (job_id, job_id[:8], str(job_no), f"#{job_no}"):
+            every, _ = asyncio.run(tools.list_jobs(box, {"job": reference, "items": "all"}, lambda _: None))
+            self.assertEqual((every["job_id"], [item["state"] for item in every["all_items"]]), (job_id, ["done", "failed"]))
+        for wrong in ({"job": "99"}, {"job": "nothing"}, {"job": 1, "items": "some"}, {"kind": 3}):
             with self.assertRaises(tools.ToolError):
                 asyncio.run(tools.list_jobs(box, wrong, lambda _: None))
         self.assertNotIn("start", tools.TOOLS["list_jobs"].properties)
@@ -448,7 +453,7 @@ class JobsTest(unittest.TestCase):
             {"ordinal": 3, "reason": "New: /Volumes/Secret Project/c.pdf", "code": "something_new"},
         ], "has_more": False}
         box = SimpleNamespace(jobs=SimpleNamespace(
-            list_page=lambda *_: {"jobs": jobs, "has_more": False}, read=lambda number: jobs[number - 1],
+            list_page=lambda *_: {"jobs": jobs, "has_more": False}, read=lambda number: jobs[number - 1], find=int,
             kinds={}, items_page=lambda *_: failed))
         listed, _ = asyncio.run(tools.list_jobs(box, {}, lambda _: None))
         self.assertEqual([(found["title"], found["message"]) for found in listed["jobs"]], [
