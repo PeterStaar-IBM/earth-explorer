@@ -4,7 +4,7 @@
 // A view shows a detail with openDetail: its header, intro and list make room (the class detailing), and its way back
 // is the same everywhere: ← in the bar, Escape, ⌘[ or Alt+←, and the back button of a mouse (app.js).
 const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labelPicture, createThumbnails, rowId,
-  detailsBox } = (() => {
+  detailsBox, idValue } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -142,20 +142,30 @@ const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labe
     return node;
   }
 
-  // "Details" of a document, a table, a collection or a job: folded below its bar. The first line is its whole ID,
-  // with Copy; then what the list doesn't show. box: an existing <details> to fill again, for a page drawn again.
-  function detailsBox({ id, idLabel = "ID", content = [], open = false, box = null }) {
+  // "Details" of a document, a table, a collection, a job, a service or a tool: folded below its bar, as a table of
+  // names and values that uses little room, and only to read: no buttons. rows: [name, value] with text, a node or
+  // a list of lines as the value; an empty value leaves its row out. box: an existing <details> to fill again.
+  function detailsBox({ rows = [], open = false, box = null }) {
     const details = box ?? create("details", "detail-about");
     if (!box) {
       details.open = open;
     }
-    const copy = button("Copy", "text-button", () => navigator.clipboard?.writeText(String(id)).then(() => {
-      copy.textContent = "Copied";
-    }).catch(() => {}));
-    details.replaceChildren(create("summary", "", "Details"), create("div", "detail-about-body",
-      ...(id !== undefined && id !== null ? [create("p", "model-detail detail-id", `${idLabel} `, create("code", "", String(id)), " ", copy)] : []),
-      ...content.filter(Boolean)));
+    const table = create("dl", "detail-table");
+    for (const [name, value] of rows) {
+      const lines = (Array.isArray(value) ? value : [value]).filter((line) => line !== null && line !== undefined && line !== "");
+      if (!lines.length) {
+        continue;
+      }
+      table.append(create("dt", "", name), create("dd", "",
+        ...lines.flatMap((line, index) => (index ? [create("br", ""), line] : [line]))));
+    }
+    details.replaceChildren(create("summary", "", "Details"), table);
     return details;
+  }
+
+  // A UUID, whole, to read and select in Details.
+  function idValue(id) {
+    return create("code", "detail-id", String(id));
   }
 
   // A picture with a label instead of a page, such as ✓ or the share of a job that is done.
@@ -205,9 +215,9 @@ const { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labe
   }
 
   return { detailBar, openDetail, closeDetail, goBack, createRowMenu, listRow, labelPicture, createThumbnails, rowId,
-    detailsBox };
+    detailsBox, idValue };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { detailBar, openDetail, closeDetail, goBack };
+  module.exports = { detailBar, openDetail, closeDetail, goBack, detailsBox };
 }

@@ -61,12 +61,12 @@ const COMMANDS = [
     defaultSubcommand: "list",
     subcommands: [
       { name: "list", description: "Show all jobs" },
-      { name: "show", argument: "<number>", description: "Show one job, item by item" },
-      { name: "start", argument: "<number>", description: "Start a job that waits for Start" },
-      { name: "cancel", argument: "<number>", description: "Cancel a job that has not started" },
-      { name: "stop", argument: "<number>", description: "Stop a job; what is done stays" },
-      { name: "resume", argument: "<number>", description: "Run the stopped items of a job again" },
-      { name: "retry", argument: "<number>", description: "Run the failed items of a job again" },
+      { name: "show", argument: "<number or UUID>", description: "Show one job, item by item" },
+      { name: "start", argument: "<number or UUID>", description: "Start a job that waits for Start" },
+      { name: "cancel", argument: "<number or UUID>", description: "Cancel a job that has not started" },
+      { name: "stop", argument: "<number or UUID>", description: "Stop a job; what is done stays" },
+      { name: "resume", argument: "<number or UUID>", description: "Run the stopped items of a job again" },
+      { name: "retry", argument: "<number or UUID>", description: "Run the failed items of a job again" },
     ],
   },
   {

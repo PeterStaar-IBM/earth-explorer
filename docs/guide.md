@@ -2,7 +2,7 @@
 
 Type a place name to fly there, or `/` for the [commands](commands.md). This page is about the rest: chat models, tables, documents and sessions.
 
-**Every view works the same way.** A list has one row for each thing: a picture, a title, one line, and a ⋯ menu. Click a row to open it. Each row shows its ID: of a UUID the first 8 characters, which every command takes; point at it for the whole ID. In Services and Tools, each row has its switch, and opens a page with its address, key and Details. What you open fills the view under one bar: ← with its title on the left, and what it can do on the right. Below the bar, **Details** folds out what the list doesn't show: the whole ID with **Copy**, where it came from, its versions, the sessions that use it and its collections. ←, Escape, ⌘[ (Alt+←) or the back button of a mouse goes back to the list.
+**Every view works the same way.** A list has one row for each thing: a picture, a title, one line, and a ⋯ menu. Click a row to open it. Each row shows its ID: of a UUID the first 8 characters, which every command takes; point at it for the whole ID. In Services and Tools, each row has its switch, and opens a page with its address, key and Details. What you open fills the view under one bar: ← with its title on the left, and what it can do on the right. Below the bar, **Details** folds out what the list doesn't show, as a table of names and values to read, without buttons: the whole ID, where it came from, its versions, the sessions that use it and its collections. What you can do with it is in the bar and the ⋯ menu. ←, Escape, ⌘[ (Alt+←) or the back button of a mouse goes back to the list.
 
 ## Chat models
 
@@ -53,7 +53,7 @@ Type `/model` again after changing the file.
 
 Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved as a table. Type `/assets` to see the tables, 50 at a time and the latest first: one row each, as in the Library, with its rows, columns, size and source, and its collections. **Show more** shows the next 50; if a table was saved in the meantime, **Refresh** shows it at the top.
 
-- **Click a row** to open the table, also from the chat. Click a column to sort by it. **Details**, above its rows, shows its whole ID and license, its versions, the sessions that use it and its collections. The ⋯ menu of a row has Show on the globe, Add to a collection…, the versions, the sessions, Copy the ID, and Move to the trash….
+- **Click a row** to open the table, also from the chat. Click a column to sort by it. **Details**, above its rows, shows its whole ID, license, rows, columns and how it was made, its versions, the sessions that use it and its collections. The ⋯ menu of a row has Show on the globe, Add to a collection…, the versions, the sessions, Copy the ID, and Move to the trash….
 - **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table of properties with name, date, address, coordinate, price, type: apartment|house|ground and url". A table with the columns `latitude` and `longitude`, or a `coordinate` column, can be shown on the globe.
 - **Make your own tables with New table,** then add columns and rows. Columns can hold text, numbers, whole numbers, yes or no, dates, dates with a time, links, coordinates such as `46.54, 10.13`, or a choice of fixed options such as `rent, buy`. Values that don't fit are refused when you save, with the row and the column.
 - **Edit** changes the cells, adds and deletes rows, and renames, adds, deletes or changes columns. **Save** makes a new version; **Cancel** throws the changes away. In the app you can edit tables of up to 5,000 rows; in the chat ("raise the price of Casa Rossa to 450,000", "delete the rentals") up to 50,000.
@@ -63,7 +63,7 @@ Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved
 - **Click a bar or column of a chart to see its rows on the globe.** Click it again to see all rows. This works for histograms and bar charts of tables with a position.
 - **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
 - **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
-- **Move to the trash** moves a version to `.local/trash/` (from Details), or all of them (from the ⋯ menu). The app never empties this folder. To put a version back, see [data.md](data.md#the-trash).
+- **Move to the trash** moves a version to `.local/trash/` (Versions… in the ⋯ menu), or all of them (Move to the trash… in the ⋯ menu). The app never empties this folder. To put a version back, see [data.md](data.md#the-trash).
 - **Any session can use a table:** click **Show on the globe**.
 - **If a new search fails,** the model gets the older results, and is told so.
 
@@ -131,7 +131,7 @@ A **collection** is a named group of documents and tables, such as all papers on
 
 ## Jobs
 
-Work that takes longer, such as converting a folder of documents, runs as a **job** in the background. Type `/jobs` to see all jobs, or `/library jobs` for those of the library. Each job has a number, such as `#3`, which the commands take, and a UUID, in its row and its Details.
+Work that takes longer, such as converting a folder of documents, runs as a **job** in the background. Type `/jobs` to see all jobs, or `/library jobs` for those of the library. Each job has a number, such as `#3`, and a UUID, in its row and its Details; the commands take either, or the first 8 characters of the UUID (`/jobs show c43bdddd`). When the scan ends, the chat model in use gives the job a name, such as "Carbonate reservoir field reports", from the folder's name and the file names (never the folders above it). Without a model it is "8 PDFs from update111".
 
 - **Nothing runs before you press Start.** A job first finds what it will do, and shows an overview: how many items, and which are skipped and why. Then it waits for **Start** or **Cancel**. After 24 hours it is cancelled.
 - While it runs, the view shows how many items are done and the time left. **Stop** stops it: what is done stays. After Stop, no file is sent to Docling Serve and nothing is added to the library. If a file is being sent or a version is being saved when you click Stop, Stop waits until that step ends. **Resume** runs the stopped items again, and **Retry the failed** the failed ones.

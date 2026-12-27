@@ -201,7 +201,13 @@ const { createServicePanel, createToolPanel } = (() => {
     if (service.mlx) {
       parts.push(create("p", "model-detail", service.mlx));
     }
-    return [...parts, detailsBox({ id: service.id })];
+    return [...parts, detailsBox({ rows: [
+      ["ID", idValue(service.id)],
+      ["State", service.status],
+      ["Address", service.in_app ? "in the app" : service.url],
+      ["API key", service.key],
+      ["Files go to", service.sent_to],
+    ] })];
   }
 
   // An API key, such as for Brave Search. It is never shown: only where it comes from.
@@ -257,9 +263,11 @@ const { createServicePanel, createToolPanel } = (() => {
     if (tool.enabled && tool.missing.length) {
       parts.push(create("p", "form-error", `Not available: turn on ${tool.missing.join(" and ")} in /services.`));
     }
-    return [...parts, detailsBox({ id: tool.name, idLabel: "Name", open: true, content: [
-      create("p", "model-detail", tool.inputs.length ? `Inputs: ${tool.inputs.join(", ")}` : "No inputs"),
-      create("p", "model-detail", tool.services.length ? `Uses: ${tool.services.join(", ")}` : "Uses no online service"),
+    return [...parts, detailsBox({ open: true, rows: [
+      ["Name", idValue(tool.name)],
+      ["State", tool.enabled ? "on" : "off"],
+      ["Inputs", tool.inputs.join(", ") || "none"],
+      ["Uses", tool.services.join(", ") || "no online service"],
     ] })];
   }
 

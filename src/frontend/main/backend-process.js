@@ -257,12 +257,15 @@ function startBackend(root, home = dataHome(root)) {
   };
 }
 
-// A job number for a path: never anything else.
+// A job for a path: its number, or its UUID or the first 8 characters of it. Never anything else.
 function jobNumber(number) {
-  if (!Number.isInteger(number) || number < 1) {
-    throw new Error("Give the number of a job, such as 12.");
+  if (Number.isInteger(number) && number >= 1) {
+    return number;
   }
-  return number;
+  if (typeof number === "string" && /^[0-9a-f]{8}[0-9a-f-]{0,28}$/i.test(number)) {
+    return number.toLowerCase();
+  }
+  throw new Error("Give the number of a job, such as 12, or its UUID.");
 }
 
 // The page of a list after the cursor, or its first page; with filters such as a collection, when they are text.

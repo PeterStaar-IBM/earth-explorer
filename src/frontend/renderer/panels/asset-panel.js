@@ -124,7 +124,7 @@ const { createAssetPanel } = (() => {
         { app: "made in the app", chat: "made in a chat" }[recipe?.type], asset.license,
       ].filter(Boolean).join(" · ");
       // What the list no longer shows: the ID, the versions, the sessions and the collections.
-      detailsBox({ box: details.querySelector(".table-about"), id: asset.id, content: aboutTable(asset, version) });
+      detailsBox({ box: details.querySelector(".table-about"), rows: aboutTable(asset, version) });
       const sql = details.querySelector(".table-sql");
       sql.hidden = !recipe?.sql;
       sql.querySelector("pre").textContent = recipe?.sql ?? "";
@@ -198,16 +198,23 @@ const { createAssetPanel } = (() => {
         : create("p", "model-detail", "Not used in a session");
     }
 
-    // The Details of a table, below its ID: its license, its versions, the sessions that use it, and its collections.
+    // Details: a table of what the list doesn't show, to read. A version goes to the trash from the ⋯ menu.
     function aboutTable(asset, version) {
+      const { recipe } = version;
+      const versionLine = (each) => [`Version ${each.number}`, dateTime(each.created), count(each.rows, "row"),
+        formatSize(each.bytes)].join(" · ");
       return [
-        ...(asset.license ? [create("p", "model-detail", asset.license)] : []),
-        ...[...asset.versions].reverse().map((each) => drawVersion(asset, each, version.number)),
-        sessionLinks(asset),
-        collectionChips(asset, {
-          call, onOpen: onOpenCollection, onChanged: () => { stale = true; },
-          onError: (error) => { message.textContent = error.message; },
-        }),
+        ["ID", idValue(asset.id)],
+        ["License", asset.license],
+        ["Rows", version.rows.toLocaleString("en")],
+        ["Columns", version.columns.map((column) => column.name).join(", ")],
+        ["Size", formatSize(version.bytes)],
+        ["Saved", dateTime(version.created)],
+        ["Made", { search: "by a search", app: "in the app", chat: "in a chat", edited: `edited from version ${recipe?.from_version}` }[recipe?.type ?? asset.origin?.type]],
+        ["Made from", recipe?.inputs?.map(({ title, version: number }) => `${title} (version ${number})`)],
+        ["Versions", [...asset.versions].reverse().map(versionLine)],
+        ["Used in", asset.sessions.map((session) => session.summary ?? session.started)],
+        ["Collections", asset.collections.map((collection) => collection.name).join(", ")],
       ];
     }
 

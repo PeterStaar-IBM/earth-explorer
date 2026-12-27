@@ -100,7 +100,7 @@ test("/jobs and /library have subcommands", () => {
   }
   for (const action of ["show", "start", "cancel", "stop", "resume", "retry"]) {
     assert.deepEqual(parseInput(`/jobs ${action} 12`), { name: "jobs", subcommand: action, argument: "12" });
-    assert.match(parseInput(`/jobs ${action}`).error, new RegExp(`^Usage: /jobs ${action} <number>$`));
+    assert.match(parseInput(`/jobs ${action}`).error, new RegExp(`^Usage: /jobs ${action} <number or UUID>$`));
   }
   assert.deepEqual(parseInput("/jobs show #7"), { name: "jobs", subcommand: "show", argument: "#7" });
   for (const input of ["/library", "/documents", "/library list"]) {

@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
-from earth_explorer import formats, paths, pdf_models, services, vlm_models, workers
+from earth_explorer import formats, job_names, paths, pdf_models, services, vlm_models, workers
 from earth_explorer.assets import AssetStore, PartialNotSaved
 from earth_explorer.collection_store import CollectionStore, checked_name
 from earth_explorer.documents import DocumentError, download
@@ -549,6 +549,7 @@ class LibraryAdd:
             select=self.select, ready=self.ready, restore_result=restore_publication,
             before_retry=partial(self.before_retry, "library_add"),
             progress=partial(job_progress, "library_add_items", "i.relative_path"),
+            name_facts=job_names.facts,
         )
 
     def before_retry(self, kind: str, db: sqlite3.Connection, job_no: int) -> None:

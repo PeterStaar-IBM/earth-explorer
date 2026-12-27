@@ -139,6 +139,41 @@ class JobsTest(unittest.TestCase):
         self.assertNotEqual(*ids)
         self.assertEqual(self.jobs.list_page(None, None, None, False)["jobs"][0]["id"], ids[1])
 
+    def test_a_job_is_found_by_its_number_or_uuid(self):
+        job_no = self.ask(["a"])
+        job_id = self.jobs.read(job_no)["id"]
+        for reference in (job_no, str(job_no), f"#{job_no}", job_id, job_id[:8], job_id[:8].upper(), job_id[:13]):
+            self.assertEqual(self.jobs.find(reference), job_no)
+        for reference in ("nothing", "abc", None, "abcdefg", "abcdefgh"):
+            with self.assertRaises(AppError):
+                self.jobs.find(reference)
+        with self.assertRaisesRegex(AppError, "There is no job"):
+            self.jobs.find("00000000")
+
+    def test_a_job_gets_a_name_for_people_when_its_scan_ends(self):
+        named = threading.Event()
+        asked = []
+
+        def namer(found):
+            asked.append(found)
+            named.set()
+            return "Things to do"
+
+        self.work.kind.name_facts = lambda db, job_no: {"job": job_no}
+        jobs = Jobs(self.catalogue, [self.work.kind, self.other.kind], namer=namer)
+        jobs.start_runner()
+        self.addCleanup(jobs.close)
+        job_no = jobs.create(self.work.name, "Things")
+        self.work.requests[job_no] = ["a"]
+        jobs.wake()
+        self.assertEqual(jobs.wait(job_no), "waiting_for_start")
+        self.assertTrue(named.wait(5))
+        for _ in range(50):
+            if jobs.read(job_no)["name"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual((jobs.read(job_no)["name"], asked), ("Things to do", [{"job": job_no}]))
+
     def test_migration_15_gives_the_jobs_from_before_a_uuid(self):
         sql = (database.MIGRATIONS / "0015_job_ids.sql").read_text()
         with closing(sqlite3.connect(":memory:")) as db:

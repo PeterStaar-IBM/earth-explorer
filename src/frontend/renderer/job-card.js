@@ -160,7 +160,7 @@ const { createJobCard, endText, jobName, duration } = (() => {
       const parts = [
         create("div", "job-card-kind", create("span", "", `${job.kind_title} · #${job.number}`),
           create("span", "", ENDED.has(job.state) ? (job.started && job.ended ? duration(job) : "") : STATES[job.state] ?? "")),
-        create("div", "job-card-title", create("strong", "", jobName(job.title))),
+        create("div", "job-card-title", create("strong", "", job.name ?? jobName(job.title))),
       ];
       if (job.state === "scanning") {
         parts.push(create("p", "model-detail", job.message ?? "Scanning…"));

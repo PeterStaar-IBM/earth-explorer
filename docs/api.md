@@ -73,8 +73,8 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | Route | Input | Result |
 | --- | --- | --- |
 | `GET /api/jobs` | `kind`, `cursor`, `limit`, `hidden` | A page of jobs, newest first, each with its counts and an estimate of the time left. `hidden=true` also lists the cleared jobs |
-| `GET /api/jobs/{number}` | – | One job, with its overview and its `revision`. `number` counts up; `id` is its UUID. `progress` (also in the list): for a job that converts, `{"unit": "pages" or "files", "done", "total", "seconds_left", "current": [{"name", "pages"}]}`, or empty |
-| `GET /api/jobs/{number}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
+| `GET /api/jobs/{reference}` | – | One job, by its number, its UUID or the first 8 characters of its UUID, with its overview and its `revision`. `number` counts up; `id` is its UUID; `name` is its name for people (empty until it is named). `progress` (also in the list): for a job that converts, `{"unit": "pages" or "files", "done", "total", "seconds_left", "current": [{"name", "pages"}]}`, or empty |
+| `GET /api/jobs/{reference}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
 | `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …, "selection": …}` | `start` (needs the `revision` of the overview that was shown), `select` (a `selection` such as `{"formats": {"docx": false}}`, or `{"collection": "Tarim Basin"}` (empty for none), changes the overview and its revision), `cancel`, `stop`, `resume`, `retry`; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
 
 ### Collections
@@ -132,8 +132,8 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `assets:byReference` | `assetByReference(reference)` | `GET /api/assets/by-reference/{reference}` |
 | `assets:delete` | `deleteAsset(id, version)` | `POST /api/assets/delete` |
 | `backend:jobs` | `jobs(kind, cursor, hidden)` | `GET /api/jobs` |
-| `backend:job` | `job(number)` | `GET /api/jobs/{number}` |
-| `backend:jobItems` | `jobItems(number, state, cursor)` | `GET /api/jobs/{number}/items` |
+| `backend:job` | `job(reference)` | `GET /api/jobs/{reference}` |
+| `backend:jobItems` | `jobItems(reference, state, cursor)` | `GET /api/jobs/{reference}/items` |
 | `backend:changeJob` | `changeJob(action, job, revision, kind, selection)` | `POST /api/jobs/change` |
 | `backend:collections` | `collections(cursor, topic)` | `GET /api/collections` |
 | `backend:collectionMembers` | `collectionMembers(collection, cursor, kind)` | `GET /api/collections/members` |

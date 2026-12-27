@@ -162,7 +162,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
         : MARKS[job.state] ?? MARKS[{ done_with_errors: "failed", waiting_for_start: "waiting" }[job.state]] ?? "·";
       return listRow({
         picture: labelPicture(label, `job-mark ${job.state}`),
-        title: jobName(job.title),
+        title: job.name ?? jobName(job.title),
         line: [rowId(job.id ?? `#${job.number}`), " · ", [`#${job.number}`, job.kind_title, jobStateText(job.state), ...(job.state === "running" ? [] : [found.text]),
           new Date(job.created).toLocaleString()].filter(Boolean).join(" · ")],
         below: job.state === "running" && job.total ? [progressBlock(job)] : [],
@@ -280,20 +280,24 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
         details.hidden = false;
         itemCursor = items.next_cursor;
         const overview = job.overview ?? {};
-        const lines = (overview.lines ?? []).map((line) => create("p", "", line));
         // Details: the job's number, what it works on, when it ran, and the overview. Before Start the overview is
         // the page, so Details is open; after it, it folds away under the progress, and stays as you left it.
         const waiting = job.state === "waiting_for_start" || job.state === "scanning" || !job.started;
-        const when = [["Created", job.created], ["started", job.started], ["ended", job.ended]]
-          .filter(([, time]) => time).map(([name, time]) => `${name} ${new Date(time).toLocaleString()}`).join(" · ");
+        const time = (value) => (value ? new Date(value).toLocaleString() : null);
         const overviewBox = detailsBox({
-          id: job.id ?? `#${job.number}`,
           open: waiting || (overviewOpen && opened === shownJob),
-          content: [
-            create("p", "model-detail source-path", `Job #${job.number} · ${job.kind_title} · ${job.title}`),
-            create("p", "model-detail", when),
-            ...(job.session ? [create("p", "model-detail", `Asked in the session ${job.session}`)] : []),
-            create("div", "job-overview", ...lines),
+          rows: [
+            ["ID", idValue(job.id ?? "")],
+            ["Number", `#${job.number}`],
+            ["Name", job.name],
+            ["Kind", job.kind_title],
+            ["Asked for", job.title],
+            ["State", jobStateText(job.state)],
+            ["Created", time(job.created)],
+            ["Started", time(job.started)],
+            ["Ended", time(job.ended)],
+            ["Session", job.session],
+            ["Overview", (overview.lines ?? [])],
           ],
         });
         overviewBox.addEventListener("toggle", () => {
@@ -320,7 +324,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
           more.hidden = !next.has_more;
         });
         more.hidden = !items.has_more;
-        const name = jobName(job.title);
+        const name = job.name ?? jobName(job.title);
         const bar = detailBar({
           title: name, label: "All jobs", back: () => loadList(),
           origin: `${job.kind_title} · #${job.number} · ${jobStateText(job.state)}${name !== job.title ? ` · ${job.title}` : ""}`,

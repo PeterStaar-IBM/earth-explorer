@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import samples
-from earth_explorer import library_add, paths, pdf_models, vlm_models
+from earth_explorer import job_names, library_add, paths, pdf_models, vlm_models
 from earth_explorer.assets import AssetStore
 from earth_explorer.converter import made_by, original_in
 from earth_explorer.jobs import Jobs
@@ -365,6 +365,33 @@ class VlmJobTest(unittest.TestCase):
         samples.make(self.papers, "md")
         progress = self.jobs.read(self.add("notes.md", "report.pdf", model="granite_docling_v2_2b"))["progress"]
         self.assertEqual((progress["unit"], progress["done"], progress["total"]), ("files", 0, 1))
+
+
+    def test_a_name_for_people_from_the_folder_and_the_files(self):
+        samples.pdf(self.papers / "report.pdf")
+        samples.scanned_pdf(self.papers / "scan.pdf")
+        self.choice = MLX
+        self.installed["mlx"] = "0.8.6"
+        job_no = self.add("report.pdf", "scan.pdf", model="granite_docling_v2_2b")
+        with self.jobs.catalogue.reading() as db:
+            found = job_names.facts(db, job_no)
+        # Only last names: never the folders above them.
+        self.assertEqual((found["roots"], found["files"], found["count"]), (["report.pdf", "scan.pdf"], ["report.pdf", "scan.pdf"], 2))
+        self.assertEqual(job_names.plain_name(found), "2 PDFs from report.pdf and 1 more")
+        self.assertEqual(job_names.plain_name({**found, "roots": ["update111"], "formats": {"md": 1}, "count": 1}),
+                         "1 Markdown file from update111")
+        # Without a chat model in use, the plain name.
+        with mock.patch.object(job_names, "ask_model", mock.AsyncMock(return_value=None)):
+            self.assertEqual(job_names.name_for(found), "2 PDFs from report.pdf and 1 more")
+        with mock.patch.object(job_names, "ask_model", mock.AsyncMock(return_value="Carbonate field reports")):
+            self.assertEqual(job_names.name_for(found), "Carbonate field reports")
+
+    def test_what_a_model_answers_is_cleaned(self):
+        for answer, name in (("Carbonate reservoir field reports", "Carbonate reservoir field reports"),
+                             ('"Field reports."\nThey are about oil.', "Field reports"),
+                             ("<think>hmm</think>\nTitle: Basin papers", "Basin papers"),
+                             ("**Basin papers**", "Basin papers"), ("", None), ("x" * 200, "x" * 80)):
+            self.assertEqual(job_names.cleaned(answer), name)
 
 
 if __name__ == "__main__":

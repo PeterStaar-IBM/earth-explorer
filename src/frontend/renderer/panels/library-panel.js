@@ -309,22 +309,26 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       return row;
     }
 
+    // Details: a table of what the list doesn't show, to read.
     function aboutDocument(asset, version) {
       const made = madeWith(version.conversion);
-      const how = made.text ? create("p", "model-detail", `Converted with ${made.text}`) : null;
-      if (how) {
-        how.title = made.title;
-      }
-      const source = version.path ?? asset.origin?.path ?? version.url ?? asset.origin?.url;
+      const source = version.url ?? asset.origin?.url ?? (version.path ?? asset.origin?.path ?? "").split("/").at(-1);
+      const versionLine = (each) => [`Version ${each.number}`, dateTime(each.created),
+        each.pages ? count(each.pages, "page") : null, formatSize(each.bytes)].filter(Boolean).join(" · ");
       return [
-        source ? create("p", "model-detail source-path", "From ", sourceLink(asset, version)) : null,
-        how,
-        ...[...asset.versions].reverse().map((each) => drawVersion(asset, each)),
-        asset.sessions.length ? sessionLinks(asset) : create("p", "model-detail", "Not used in a session"),
-        collectionChips(asset, {
-          call, onOpen: onOpenCollection, onChanged: () => { stale = true; },
-          onError: (error) => { message.textContent = error.message; },
-        }),
+        ["ID", idValue(asset.id)],
+        ["Title", version.title ?? asset.title],
+        ["Source", source],
+        ["Format", (version.format ?? "").toUpperCase()],
+        ["Pages", version.pages ? version.pages.toLocaleString("en") : null],
+        ["Tables", version.tables ? version.tables.toLocaleString("en") : null],
+        ["Size", formatSize(version.bytes)],
+        ["Read", dateTime(version.created)],
+        ["Converted with", made.text],
+        ["Model weights", made.title],
+        ["Versions", [...asset.versions].reverse().map(versionLine)],
+        ["Used in", asset.sessions.map((session) => session.summary ?? session.started)],
+        ["Collections", asset.collections.map((collection) => collection.name).join(", ")],
       ];
     }
 
@@ -344,7 +348,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
           pages ? ` · ${count(pages, "page")}` : "",
         );
         // Details, folded: the ID, where it came from, how it was made, its versions, sessions and collections.
-        detailsBox({ box: details.querySelector(".document-about"), id: asset.id, content: aboutDocument(asset, version) });
+        detailsBox({ box: details.querySelector(".document-about"), rows: aboutDocument(asset, version) });
         const tableBox = details.querySelector(".document-tables");
         tableBox.hidden = !tables.length;
         tableBox.querySelector("summary").textContent = `${count(tables.length, "table")}: save one as a table to query it, chart it or edit it`;

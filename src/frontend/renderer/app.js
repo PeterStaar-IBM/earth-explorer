@@ -737,18 +737,22 @@ async function boot() {
     });
   }
 
-  // "12" or "#12".
-  function jobNumber(text) {
-    const match = /^#?(\d{1,9})$/.exec(text.trim());
-    if (!match) {
-      throw new Error("Give the number of a job, such as 12.");
+  // "12", "#12", a UUID, or its first 8 characters: the number of the job, from the backend for a UUID.
+  async function jobNumber(text) {
+    const wanted = text.trim();
+    const match = /^#?(\d{1,7})$/.exec(wanted);
+    if (match) {
+      return Number(match[1]);
     }
-    return Number(match[1]);
+    if (!/^[0-9a-f]{8}[0-9a-f-]{0,28}$/i.test(wanted)) {
+      throw new Error("Give the number of a job, such as 12, or its UUID, or its first 8 characters.");
+    }
+    return (await call("job", wanted)).number;
   }
 
   // A change from the chat: Start needs the revision of the overview, so the view shows it first.
   async function changeJob(action, text) {
-    const number = jobNumber(text);
+    const number = await jobNumber(text);
     const job = await call("job", number);
     const changed = await call("changeJob", action, number, job.revision);
     addMessage(jobLine(changed));
@@ -987,7 +991,7 @@ async function boot() {
       },
       async show(text) {
         layout.showView("jobs");
-        await jobPanel.open(jobNumber(text));
+        await jobPanel.open(await jobNumber(text));
       },
       start: (text) => changeJob("start", text),
       cancel: (text) => changeJob("cancel", text),
