@@ -166,7 +166,7 @@ If the installation fails (no network, `uv` missing or too old):
   - With the group `vlm`, macOS warns that `libavdevice` is in both `cv2` and `av` (PyAV, which `mlx-vlm` brings), which can cause rare crashes. The conversions were not affected; step 4 watches for it.
   - Docling's `VlmConvertModel.__del__` raises an exception at the end of the process. It is harmless, because the worker never ends during a conversion.
 
-**Still to check in step 5:** which `uv` a job can rely on: the one of `PATH`, or the one of `.tools/` that `launch.sh` uses.
+**Checked in step 5: which `uv`.** The app starts the backend with `uv run`, which gives the backend the path of that `uv` in `UV`. The job uses it, and only without it the `uv` of `PATH`. On this Mac they differ: `UV` is `~/.langflow/uv/uv`, which is not the first `uv` on `PATH`.
 
 ### 3.3 The worker (`converter.py`, `workers.py`)
 
@@ -199,7 +199,7 @@ If the installation fails (no network, `uv` missing or too old):
 
 ### 3.5 Jobs and overview
 
-- **Migration `0012_model.sql`.** It adds to `library_add_options` and `library_reconvert_options`:
+- **Migration `0013_model_choice.sql`** (0012 became the records of §3.6). It adds to `library_add_options` and `library_reconvert_options`:
   - `model`, `model_engine`, `model_repo` and `model_revision`: the choice that Start approves, used by Start, resume and retry;
   - `again` for reconvert (§3.7);
   - the columns of §3.6.
@@ -271,7 +271,7 @@ Each conversion records **what made it**, in `conversions` (migration `0012_mode
 
 ## 4. Steps
 
-Done so far: steps 0 to 4 (27 December 2026).
+Done so far: steps 0 to 5 (27 December 2026).
 
 0. **Done:** the lock (commits `0506d79` and `62d1353`).
    - `transformers` 5.27.1, without the cap of `gliner2`;
@@ -322,6 +322,13 @@ Done so far: steps 0 to 4 (27 December 2026).
    - a job of links that installs nothing;
    - an installation that succeeds, and one that fails with and without ready transformers weights (with a fake `uv`);
    - resume and retry with the saved choice.
+
+   **Done.**
+   - The options keep the preset, the engine and the weights of the scan, what to install, and the transformers fallback. Start, resume and retry use them, also when the cache changed since; an unknown name is refused when the job is made.
+   - With a model, PDFs and images go to the app with its choice, or are skipped with the reason (shown in the overview), never with the standard pipeline or to Docling Serve in its place. `--via service` with a model is refused until step 7.
+   - The overview: `· 1 PDF: in the app with granite_docling_v2_500m (MLX)`, the pages with the model's rate, and `mlx-vlm 0.8.6 is installed first, for MLX on this Mac, else it runs with transformers, which is slower.`
+   - The installation runs once for a job, before its first conversion with the model, holding the worker's lock with the worker ended. It is checked in a new process. When it fails: the fallback with a message on the job, or the items need review (`no_model`), and Retry installs again.
+   - A real job on this Mac, in an environment with the group `vlm`: patos (45 pages) with `granite_docling_v2_500m` and MLX in 86 s (the overview said about 3 minutes). Its version records `vlm`, the preset, the commit `54ee2770`, `mlx` 0.8.6 and `app`.
 6. **Reconvert** (§3.7): the skipping rules and `--again`. Tests: same model, another engine, unknown revisions, a partial result, `--again`.
 7. **Docling Serve** (§3.4): the form fields, the check of `/openapi.json`, the records marked `request`, and the time limit for waiting. Check the questions of §3.4 against a running Serve. Tests, with a fake server:
    - a server that ignores the fields;

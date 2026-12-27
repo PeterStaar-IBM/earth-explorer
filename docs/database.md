@@ -368,6 +368,11 @@ The request of a `/library add` job, written when it is made, with its filters a
 | `via` | `app` or `service`, or empty |
 | `collection` | The name of a collection, or empty |
 | `service_url` | The address of Docling Serve that the scan found and the overview named (migration 10). Files of the job go only to it. Empty when no file goes to Docling Serve, or for a job planned before migration 10: such a job sends nothing |
+| `model` | `--model`: the preset of Docling's vision-language model for PDFs and images, as Docling names it (migration 13). Empty: the standard pipeline |
+| `model_engine`, `model_repo`, `model_revision` | The choice that the scan made for the model and Start approves: `mlx` or `transformers`, and the exact weights in the Hugging Face cache. Resume and retry use it. Empty engine with a model: the model can't run, and `model_problem` says why |
+| `model_problem` | Why the model can't run on this computer, such as weights that are not downloaded |
+| `model_install`, `model_needs` | 1: the job installs the dependency group `vlm` before its first conversion with the model, for at least the version `model_needs` of the engine. 0 once it is done |
+| `model_fallback_repo`, `model_fallback_revision` | The transformers weights that the job uses if MLX can't be installed, or empty |
 
 ### `library_add_filters`
 
@@ -411,6 +416,8 @@ One row for each item of a `/library add` job, with its `job_items` row.
 | `job_no` | Primary key: a `library_reconvert` job of `/library reconvert` (migration 6) |
 | `via` | `app` or `service`, or empty for the automatic choice |
 | `service_url` | As in `library_add_options` (migration 10) |
+| `model`, `model_engine`, `model_repo`, `model_revision`, `model_problem`, `model_install`, `model_needs`, `model_fallback_repo`, `model_fallback_revision` | As in `library_add_options` (migration 13) |
+| `again` | 0 or 1: `--again`, convert also a version that was converted with this model before (migration 13) |
 
 ### `library_reconvert_items`
 

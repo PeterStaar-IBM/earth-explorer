@@ -1,0 +1,255 @@
+"""Jobs with --model (plan of Docling's models, step 5): the routes, the overview, the installation of the group vlm
+with its fallback, retry, links, and reconvert. A fake worker writes the DCLX, so no model runs here; test_pdfs.py
+converts for real."""
+
+import os
+import shutil
+import sqlite3
+import tempfile
+import threading
+import unittest
+from contextlib import closing
+from pathlib import Path
+from unittest import mock
+
+import samples
+from earth_explorer import library_add, paths, pdf_models, vlm_models
+from earth_explorer.assets import AssetStore
+from earth_explorer.converter import made_by, original_in
+from earth_explorer.jobs import Jobs
+from earth_explorer.library_add import Converters, LibraryAdd, LibraryReconvert, route_for
+from earth_explorer.settings import AppError
+from earth_explorer.vlm_models import Choice
+
+V2 = "ibm-granite/granite-docling-v2-2b"
+MLX = Choice("granite_docling_v2_2b", "mlx", V2, "1" * 40, needs_version="0.8.1")
+TRANSFORMERS = Choice("granite_docling_v2_2b", "transformers", V2, "2" * 40, needs_version="5.23.0")
+
+
+class FakeWorker:
+    """Converts nothing: writes a DCLX with the original inside, and answers as the worker does."""
+
+    memory_limit = 8 * 1024 ** 3
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.calls: list[tuple[str, str, dict | None]] = []
+        self.ended = 0
+
+    def convert(self, source, format_name, target, seconds, web_page=False, model=None, memory_limit=None):
+        from docling_core.types.doc import DoclingDocument
+
+        with self.lock:
+            self.calls.append((Path(source).name, format_name, model))
+            document = DoclingDocument(name=Path(source).stem)
+            document.add_text(label="text", text=f"Converted from {Path(source).name}.")
+            document.save_as_doclang_archive(target, source=Path(source))
+            sha256, size = original_in(target)
+            return {"title": Path(source).stem, "pages": 1, "texts": 1, "tables": 0, "status": "success",
+                    "warnings": [], "original_sha256": sha256, "original_bytes": size, "docling": "2.159.2",
+                    "docling_core": "2.110.0", **made_by(format_name, model)}
+
+    def end(self) -> None:
+        self.ended += 1
+
+    def close(self) -> None:
+        pass
+
+
+class VlmJobTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.papers = self.root / "user" / "papers"
+        self.papers.mkdir(parents=True)
+        environment = mock.patch.dict(os.environ, {"EARTH_EXPLORER_HOME": str(self.root / "home"),
+                                                   "HOME": str(self.root / "user")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        # The standard pipeline's models are not needed for a model.
+        self.patch(pdf_models, "missing", return_value="PDFs and images need Docling's models.")
+        self.patch(vlm_models, "weights_bytes", return_value=5 * 1024 ** 3)
+        self.choice = Choice(**{**MLX.as_dict(), "install": True, "fallback": TRANSFORMERS})
+        self.patch(vlm_models, "choose_or_reason", side_effect=lambda name: (self.choice, None) if self.choice
+                   else (None, f"The weights of {name} are not downloaded: run npm run setup -- --vlm {name}."))
+        # The engine: missing until an installation that works.
+        self.installed: dict[str, str | None] = {"mlx": None, "transformers": "5.27.1"}
+        self.install_answer: str | None = None
+        self.installs = 0
+        self.patch(vlm_models, "installed_version", side_effect=lambda engine: self.installed[engine])
+        self.patch(vlm_models, "install", side_effect=self.fake_install)
+        self.assets = AssetStore()
+        self.addCleanup(self.assets.close)
+        self.worker = FakeWorker()
+        self.adding = LibraryAdd(self.assets, self.worker)
+        self.reconverting = LibraryReconvert(self.adding)
+        self.jobs = Jobs(self.assets.catalogue, [self.adding.kind, self.reconverting.kind])
+        self.jobs.start_runner()
+        self.addCleanup(self.jobs.close)
+
+    def patch(self, target, name, **kwargs):
+        patcher = mock.patch.object(target, name, **kwargs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fake_install(self, engine, needed):
+        # No conversion runs during an installation.
+        self.assertTrue(self.worker.lock.locked())
+        self.installs += 1
+        if self.install_answer is None:
+            self.installed[engine] = "0.8.6"
+        return self.install_answer
+
+    def add(self, *names, folder=None, **options):
+        folder = folder or self.papers
+        job_no = self.adding.create(self.jobs, {"sources": [str(folder / name) for name in names], **options}, "s")
+        self.assertEqual(self.jobs.wait(job_no), "waiting_for_start")
+        return job_no
+
+    def start(self, job_no):
+        self.jobs.start(job_no, self.jobs.read(job_no)["revision"])
+        self.jobs.wait(job_no, seconds=60)
+        return self.jobs.read(job_no)
+
+    def states(self, job_no, describe=None):
+        page = self.jobs.items_page(job_no, limit=100, describe=describe or self.adding.describe_items)
+        return {item["label"]: (item["state"], item["code"]) for item in page["items"]}
+
+    def options(self, job_no, table="library_add_options"):
+        with closing(sqlite3.connect(paths.catalogue_file())) as db:
+            db.row_factory = sqlite3.Row
+            return dict(db.execute(f"SELECT * FROM {table} WHERE job_no = ?", (job_no,)).fetchone())
+
+    def records(self):
+        with closing(sqlite3.connect(paths.catalogue_file())) as db:
+            return db.execute("SELECT d.format, c.pipeline, c.model, c.engine, c.model_revision FROM conversions c "
+                              "JOIN document_versions d USING (asset_id, number) ORDER BY d.format, c.number").fetchall()
+
+    def files(self):
+        samples.pdf(self.papers / "report.pdf")
+        samples.make(self.papers, "md")
+        return "report.pdf", "notes.md"
+
+    def test_routes_with_a_model(self):
+        ready = Converters(models="The standard models are missing.", model="granite_docling_v2_2b", choice=MLX)
+        self.assertEqual(route_for("pdf", None, ready), ("app_models", None))
+        self.assertEqual(route_for("image", "app", ready), ("app_models", None))
+        # Docling Serve does not get the model yet: never the standard pipeline on the server in its place.
+        self.assertEqual(route_for("pdf", "service", ready)[0], None)
+        self.assertIn("leave out --via service", route_for("pdf", "service", ready)[1])
+        missing = Converters(model="granite_docling_v2_2b", model_problem="Not downloaded.")
+        self.assertEqual(route_for("pdf", None, missing), (None, "Not downloaded."))
+        self.assertEqual(route_for("pdf", "app", missing), (None, "Not downloaded."))
+        # Only PDFs and images use the model.
+        self.assertEqual(route_for("docx", None, missing), ("app", None))
+        self.assertEqual(route_for("pdf", None, Converters(app=False, model="x", choice=MLX))[0], None)
+
+    def test_names_of_models(self):
+        samples.make(self.papers, "md")
+        with self.assertRaisesRegex(AppError, "no model preset granite_docling_v9.*Did you mean"):
+            self.adding.create(self.jobs, {"sources": [str(self.papers / "notes.md")], "model": "granite_docling_v9"})
+        job_no = self.add("notes.md", model="granite-docling-v2-2b")
+        self.assertEqual(self.options(job_no)["model"], "granite_docling_v2_2b")
+
+    def test_a_job_installs_mlx_first_and_converts_with_the_model(self):
+        names = self.files()
+        job_no = self.add(*names, model="granite_docling_v2_2b")
+        overview = self.overview(job_no)
+        self.assertIn("· 1 PDF: in the app with granite_docling_v2_2b (MLX)", overview["lines"])
+        self.assertTrue(any(line.startswith("2 pages for granite_docling_v2_2b with MLX: about")
+                            for line in overview["lines"]), overview["lines"])
+        self.assertIn("mlx-vlm 0.8.6 is installed first, for MLX on this Mac, else it runs with transformers, which "
+                      "is slower.", overview["lines"])
+        self.assertEqual({key: overview["model"][key] for key in ("preset", "engine", "install")},
+                         {"preset": "granite_docling_v2_2b", "engine": "mlx", "install": True})
+        # Start uses the choice that the overview showed, also when the weights in the cache changed since.
+        self.choice = Choice(**{**MLX.as_dict(), "revision": "9" * 40})
+        job = self.start(job_no)
+        self.assertEqual(job["state"], "done")
+        self.assertEqual((self.installs, self.worker.ended), (1, 1))
+        self.assertIn("mlx-vlm 0.8.6 is installed.", job["message"])
+        self.assertEqual(sorted(self.worker.calls), [("notes.md", "md", None), ("report.pdf", "pdf", MLX.request())])
+        self.assertEqual(self.options(job_no)["model_install"], 0)
+        self.assertEqual(self.records(), [("md", "simple", None, None, None),
+                                          ("pdf", "vlm", "granite_docling_v2_2b", "mlx", "1" * 40)])
+
+    def overview(self, job_no):
+        with self.assets.catalogue.reading() as db:
+            return self.adding.overview(db, job_no)
+
+    def test_mlx_that_cant_be_installed_falls_back_to_transformers(self):
+        names = self.files()
+        self.install_answer = "uv could not install it: no network."
+        job = self.start(self.add(*names, model="granite_docling_v2_2b"))
+        self.assertEqual(job["state"], "done")
+        self.assertIn("could not be installed, so granite_docling_v2_2b runs with transformers", job["message"])
+        self.assertIn(("report.pdf", "pdf", TRANSFORMERS.request()), self.worker.calls)
+        self.assertIn(("pdf", "vlm", "granite_docling_v2_2b", "transformers", "2" * 40), self.records())
+
+    def test_without_a_fallback_the_pdfs_need_review_and_retry_installs_again(self):
+        samples.pdf(self.papers / "report.pdf")
+        samples.scanned_pdf(self.papers / "scan.pdf")
+        samples.make(self.papers, "md")
+        self.choice = Choice(**{**MLX.as_dict(), "install": True})
+        self.install_answer = "uv could not install it: no network."
+        job_no = self.add("report.pdf", "scan.pdf", "notes.md", model="granite_docling_v2_2b")
+        self.assertNotIn("else it runs with transformers", " ".join(self.overview(job_no)["lines"]))
+        self.start(job_no)
+        self.assertEqual(self.states(job_no), {"report.pdf": ("needs_review", "no_model"),
+                                               "scan.pdf": ("needs_review", "no_model"),
+                                               "notes.md": ("done", None)})
+        # One try for the job, not one for each file; and never the standard pipeline in its place.
+        self.assertEqual(self.installs, 1)
+        self.assertEqual([call[0] for call in self.worker.calls], ["notes.md"])
+        # After setup, Retry installs again.
+        self.install_answer = None
+        self.jobs.retry(job_no)
+        self.jobs.wait(job_no, seconds=60)
+        self.assertEqual(set(self.states(job_no).values()), {("done", None)})
+        self.assertEqual(self.installs, 2)
+
+    def test_a_job_of_links_installs_nothing(self):
+        samples.pdf(self.papers / "report.pdf")
+        self.choice = MLX
+        self.installed["mlx"] = "0.8.6"
+        self.assertEqual(self.start(self.add("report.pdf", model="granite_docling_v2_2b"))["state"], "done")
+        copies = self.root / "user" / "copies"
+        copies.mkdir()
+        shutil.copy(self.papers / "report.pdf", copies / "report.pdf")
+        self.choice = Choice(**{**MLX.as_dict(), "install": True})
+        job = self.start(self.add("report.pdf", folder=copies, model="granite_docling_v2_2b"))
+        self.assertEqual(job["state"], "done")
+        self.assertEqual((self.installs, len(self.worker.calls)), (0, 1))
+
+    def test_a_model_that_cant_run_is_said_in_the_overview(self):
+        names = self.files()
+        self.choice = None
+        job_no = self.add(*names, model="granite_docling_v2_2b")
+        overview = self.overview(job_no)
+        self.assertIn("The weights of granite_docling_v2_2b are not downloaded: run npm run setup -- --vlm "
+                      "granite_docling_v2_2b.", overview["lines"])
+        self.assertEqual(self.states(job_no), {"report.pdf": ("skipped", "no_converter"), "notes.md": ("planned", None)})
+
+    def test_reconvert_with_a_model(self):
+        samples.pdf(self.papers / "report.pdf")
+        self.choice = MLX
+        self.installed["mlx"] = "0.8.6"
+        # The first version with the standard pipeline.
+        with mock.patch.object(pdf_models, "missing", return_value=None):
+            self.assertEqual(self.start(self.add("report.pdf"))["state"], "done")
+        [document] = self.assets.list_page("unstructured")["assets"]
+        job_no = self.reconverting.create(self.jobs, {"ids": [document["id"][:8]], "model": "granite_docling_v2_2b"})
+        self.assertEqual(self.jobs.wait(job_no), "waiting_for_start")
+        with self.assets.catalogue.reading() as db:
+            overview = self.reconverting.overview(db, job_no)
+        self.assertIn("· 1 document in the app with granite_docling_v2_2b (MLX)", overview["lines"])
+        self.assertEqual(self.start(job_no)["state"], "done")
+        self.assertEqual(self.worker.calls[-1][2], MLX.request())
+        self.assertEqual(self.options(job_no, "library_reconvert_options")["model_engine"], "mlx")
+        self.assertEqual([row[1:4] for row in self.records()],
+                         [("standard", None, None), ("vlm", "granite_docling_v2_2b", "mlx")])
+
+
+if __name__ == "__main__":
+    unittest.main()

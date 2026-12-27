@@ -7,6 +7,7 @@ docling-core, and counts the files it got, so that a test sees that a saved task
 import http.server
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -361,7 +362,7 @@ class ServeTest(unittest.TestCase):
     def test_a_job_from_before_migration_10_sends_nothing(self):
         # Review §20 L2: a job planned before migration 10 has no approved address, so it sends nothing, also with a
         # saved task, and Retry does not change that. The jobs are made now; then the catalogue goes back to migration
-        # 9 (the columns of 0010 to 0012 and their records go away), and the app applies them for real when it opens.
+        # 9 (the columns of 0010 and later and their records go away), and the app applies them for real when it opens.
         other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeServe)
         threading.Thread(target=other.serve_forever, daemon=True).start()
         self.addCleanup(other.server_close)
@@ -383,12 +384,11 @@ class ServeTest(unittest.TestCase):
         jobs.close()
         self.assets.close()
         with closing(sqlite3.connect(paths.catalogue_file())) as db, db:
-            for table in ("library_add_options", "library_reconvert_options"):
-                db.execute(f"ALTER TABLE {table} DROP COLUMN service_url")
-            for table in ("library_add_items", "library_reconvert_items"):
-                db.execute(f"ALTER TABLE {table} DROP COLUMN service_sending")
-            for column in ("pipeline", "model", "model_repo", "model_revision", "engine", "engine_version", "reported"):
-                db.execute(f"ALTER TABLE conversions DROP COLUMN {column}")
+            # The columns that migrations 10 and later add, as their files say, in reverse order.
+            columns = [found for path in sorted(database.MIGRATIONS.glob("*.sql")) if int(path.name[:4]) >= 10
+                     for found in re.findall(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", path.read_text())]
+            for table, column in reversed(columns):
+                db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
             db.execute("DELETE FROM schema_migrations WHERE number >= 10")
             # The add item has a saved task on the server that /services names now.
             db.execute("UPDATE library_add_items SET service_task = 'task-9', service_url = ? WHERE job_no = ?",

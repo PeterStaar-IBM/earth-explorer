@@ -3,6 +3,7 @@ and what counts as downloaded. The platform, the installed versions and the Hugg
 are Docling's own."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -139,6 +140,27 @@ class VlmModelsTest(unittest.TestCase):
         # Weights that are gone: the limits of a model of no size, as the conversion fails on them anyway.
         gone = {**mlx, "revision": OTHER}
         self.assertEqual(vlm_models.memory_limit(gone, least), max(least, vlm_models.MEMORY_MARGIN))
+
+
+    def test_the_installation_with_the_uv_that_runs_the_app(self):
+        # uv run gives the backend the path of its uv in UV; the check runs in a new process.
+        script = self.cache / "uv"
+        log = self.cache / "uv.log"
+        script.write_text(f"#!/bin/sh\necho \"$@\" >> {log}\n[ -f {self.cache}/fail ] && "
+                          "{ echo 'error: Failed to fetch: no network' >&2; exit 2; }\nexit 0\n")
+        script.chmod(0o755)
+        with mock.patch.dict(os.environ, {"UV": str(script)}):
+            (self.cache / "fail").write_text("")
+            self.assertEqual(vlm_models.install("transformers", "5.23.0"),
+                             "uv could not install it: error: Failed to fetch: no network")
+            (self.cache / "fail").rename(self.cache / "works")
+            # The check finds the version that a new process imports.
+            self.assertIsNone(vlm_models.install("transformers", "5.0"))
+            self.assertIn("is needed", vlm_models.install("transformers", "99"))
+        self.assertIn("sync --project", log.read_text())
+        self.assertIn("--locked --inexact --group vlm", log.read_text())
+        with mock.patch.dict(os.environ, {"UV": "", "PATH": ""}):
+            self.assertEqual(vlm_models.install("transformers", None), "uv is not on PATH.")
 
 
 if __name__ == "__main__":

@@ -184,14 +184,80 @@ def memory_limit(model: dict[str, str], least: int) -> int:
     return max(least, min(wanted, int(MEMORY_SHARE * physical_memory())))
 
 
+def estimate(model: dict[str, str], pages: int) -> float:
+    """About how many seconds these pages take with this model, as measured: for the overview."""
+    gb = weights_bytes(model["repo"], model["revision"]) / 1024 ** 3
+    base, per_gb = SECONDS_PER_PAGE[model["engine"]]
+    return SECONDS_TO_LOAD[0] + SECONDS_TO_LOAD[1] * gb + pages * (base + per_gb * gb)
+
+
 def seconds_for(model: dict[str, str], pages: int | None) -> float:
     """The time that one file may take with this model."""
     if not pages:
         return UNKNOWN_PAGES_SECONDS
-    gb = weights_bytes(model["repo"], model["revision"]) / 1024 ** 3
-    base, per_gb = SECONDS_PER_PAGE[model["engine"]]
-    load = SECONDS_TO_LOAD[0] + SECONDS_TO_LOAD[1] * gb
-    return max(LEAST_SECONDS, TIME_MARGIN * (load + pages * (base + per_gb * gb)))
+    return max(LEAST_SECONDS, TIME_MARGIN * estimate(model, pages))
+
+
+ENGINE_NAMES = {"mlx": "MLX", "transformers": "transformers"}
+# The project whose lock the installation uses: src/backend.
+PROJECT = Path(__file__).resolve().parents[1]
+INSTALL_SECONDS = 1800
+
+
+def locked_version(distribution: str) -> str | None:
+    """The version of a package in uv.lock, which the installation installs."""
+    try:
+        text = (PROJECT / "uv.lock").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    found = re.search(rf'\n\[\[package\]\]\nname = "{re.escape(distribution)}"\nversion = "([^"]+)"', text)
+    return found[1] if found else None
+
+
+def install_text(engine: str) -> str:
+    """What the overview says the job installs first: mlx-vlm 0.8.6, for MLX on this Mac."""
+    name = DISTRIBUTIONS[engine]
+    version = locked_version(name)
+    where = "for MLX on this Mac" if engine == "mlx" else "with PyTorch"
+    return f"{name}{f' {version}' if version else ''} is installed first, {where}"
+
+
+def uv_command() -> str | None:
+    """The uv that runs the app: uv run gives its path in UV. Another uv on PATH can be older, or another one."""
+    import shutil
+
+    return os.environ.get("UV") or shutil.which("uv")
+
+
+def install(engine: str, needed: str | None) -> str | None:
+    """Installs the group vlm from the lock, keeping the other groups (plan §3.2). Returns None when the engine is
+    then ready, else why not. The worker must not run during it: the caller ends it first."""
+    import subprocess
+
+    uv = uv_command()
+    if not uv:
+        return "uv is not on PATH."
+    try:
+        done = subprocess.run([uv, "sync", "--project", str(PROJECT), "--locked", "--inexact", "--group", "vlm"],
+                              capture_output=True, text=True, timeout=INSTALL_SECONDS, cwd=PROJECT,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"uv could not install it: {type(error).__name__}."
+    if done.returncode:
+        last = (done.stderr.strip().splitlines() or ["no message"])[-1]
+        return f"uv could not install it: {last[:300]}"
+    # Checked in a new process, as the worker will import it: this process may have the old packages loaded.
+    try:
+        checked = subprocess.run([sys.executable, "-m", "earth_explorer.vlm_models", "--version", engine],
+                                 capture_output=True, text=True, timeout=120, cwd=PROJECT, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"The installed {DISTRIBUTIONS[engine]} could not be checked: {type(error).__name__}."
+    found = checked.stdout.strip() or None
+    importlib.invalidate_caches()
+    if not version_at_least(found, needed):
+        return (f"{DISTRIBUTIONS[engine]} is {found or 'not importable'} after the installation, and "
+                f"{needed or 'a version'} is needed.")
+    return None
 
 
 def installed_version(engine: str) -> str | None:
@@ -281,7 +347,11 @@ def download(name: str) -> tuple[str, str, str, int]:
 
 
 def main() -> None:
-    """For setup: python -m earth_explorer.vlm_models [preset]."""
+    """For setup: python -m earth_explorer.vlm_models [preset]. For a job's check after the installation:
+    python -m earth_explorer.vlm_models --version <engine>, which prints the version that imports, or nothing."""
+    if sys.argv[1:2] == ["--version"]:
+        print(installed_version(sys.argv[2]) or "")
+        return
     name = sys.argv[1] if len(sys.argv) > 1 else DEFAULT
     try:
         preset, engine, commit, size = download(name)

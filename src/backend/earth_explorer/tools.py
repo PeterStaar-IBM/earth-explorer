@@ -1585,6 +1585,7 @@ MODEL_REASONS = {
     "in_trash": "Its document went to the trash after the scan.",
     "no_converter": "No converter in the app can read it.",
     "model_changed": "The weights of the model changed since the overview.",
+    "no_model": "The job's model can't run: its engine could not be installed, or its weights are missing.",
     "docling": "Docling could not convert this file.",
     "docling_serve": "Docling Serve could not convert this file.",
     "worker_stopped": "The converter stopped while it converted this file.",
