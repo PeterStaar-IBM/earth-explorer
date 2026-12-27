@@ -399,8 +399,9 @@ class Jobs:
         def change(db: sqlite3.Connection) -> int:
             stamp = now()
             job_no = db.execute(
-                "INSERT INTO jobs (kind, state, title, session_id, created, updated, revision) "
-                "VALUES (?, 'scanning', ?, ?, ?, ?, 1) RETURNING job_no", (kind, title, session_id, stamp, stamp),
+                "INSERT INTO jobs (job_id, kind, state, title, session_id, created, updated, revision) "
+                "VALUES (?, ?, 'scanning', ?, ?, ?, ?, 1) RETURNING job_no",
+                (str(uuid4()), kind, title, session_id, stamp, stamp),
             ).fetchone()[0]
             if setup:
                 setup(db, job_no)
@@ -537,7 +538,7 @@ class Jobs:
         open_count = sum(counts.get(state, 0) for state in OPEN_ITEMS)
         lanes = max(1, min(self.lanes.get("worker", 1), open_count)) if open_count else 1
         return {
-            "number": job["job_no"], "kind": job["kind"], "kind_title": kind.title if kind else job["kind"],
+            "number": job["job_no"], "id": job["job_id"], "kind": job["kind"], "kind_title": kind.title if kind else job["kind"],
             "items_name": list(kind.items) if kind else ["item", "items"], "state": job["state"], "title": job["title"],
             "session": job["session_id"], "created": job["created"], "started": job["started"], "ended": job["ended"],
             "revision": job["revision"], "expires": job["expires"], "message": job["message"],

@@ -417,6 +417,11 @@ class ServeTest(unittest.TestCase):
             # The columns that migrations 10 and later add, as their files say, in reverse order.
             columns = [found for path in sorted(database.MIGRATIONS.glob("*.sql")) if int(path.name[:4]) >= 10
                      for found in re.findall(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", path.read_text())]
+            # An index on such a column goes first: SQLite drops no column that has one.
+            for path in sorted(database.MIGRATIONS.glob("*.sql")):
+                if int(path.name[:4]) >= 10:
+                    for index in re.findall(r"CREATE (?:UNIQUE )?INDEX (\w+)", path.read_text()):
+                        db.execute(f"DROP INDEX IF EXISTS {index}")
             for table, column in reversed(columns):
                 db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
             db.execute("DELETE FROM schema_migrations WHERE number >= 10")

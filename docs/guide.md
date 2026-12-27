@@ -131,7 +131,7 @@ A **collection** is a named group of documents and tables, such as all papers on
 
 ## Jobs
 
-Work that takes longer, such as converting a folder of documents, runs as a **job** in the background. Type `/jobs` to see all jobs, or `/library jobs` for those of the library.
+Work that takes longer, such as converting a folder of documents, runs as a **job** in the background. Type `/jobs` to see all jobs, or `/library jobs` for those of the library. Each job has a number, such as `#3`, which the commands take, and a UUID, in its row and its Details.
 
 - **Nothing runs before you press Start.** A job first finds what it will do, and shows an overview: how many items, and which are skipped and why. Then it waits for **Start** or **Cancel**. After 24 hours it is cancelled.
 - While it runs, the view shows how many items are done and the time left. **Stop** stops it: what is done stays. After Stop, no file is sent to Docling Serve and nothing is added to the library. If a file is being sent or a version is being saved when you click Stop, Stop waits until that step ends. **Resume** runs the stopped items again, and **Retry the failed** the failed ones.

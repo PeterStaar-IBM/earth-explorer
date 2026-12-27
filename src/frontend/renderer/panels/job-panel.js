@@ -163,7 +163,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
       return listRow({
         picture: labelPicture(label, `job-mark ${job.state}`),
         title: jobName(job.title),
-        line: [rowId(`#${job.number}`), " · ", [job.kind_title, jobStateText(job.state), ...(job.state === "running" ? [] : [found.text]),
+        line: [rowId(job.id ?? `#${job.number}`), " · ", [`#${job.number}`, job.kind_title, jobStateText(job.state), ...(job.state === "running" ? [] : [found.text]),
           new Date(job.created).toLocaleString()].filter(Boolean).join(" · ")],
         below: job.state === "running" && job.total ? [progressBlock(job)] : [],
         onOpen: () => openJob(job.number),
@@ -287,10 +287,10 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
         const when = [["Created", job.created], ["started", job.started], ["ended", job.ended]]
           .filter(([, time]) => time).map(([name, time]) => `${name} ${new Date(time).toLocaleString()}`).join(" · ");
         const overviewBox = detailsBox({
-          id: `#${job.number}`, idLabel: "Job",
+          id: job.id ?? `#${job.number}`,
           open: waiting || (overviewOpen && opened === shownJob),
           content: [
-            create("p", "model-detail source-path", `${job.kind_title} · ${job.title}`),
+            create("p", "model-detail source-path", `Job #${job.number} · ${job.kind_title} · ${job.title}`),
             create("p", "model-detail", when),
             ...(job.session ? [create("p", "model-detail", `Asked in the session ${job.session}`)] : []),
             create("div", "job-overview", ...lines),

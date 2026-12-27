@@ -315,6 +315,7 @@ Background work of all kinds, such as adding a folder to the library. Written by
 | Column | Meaning |
 | --- | --- |
 | `job_no` | The number that `/jobs` shows, such as `#12`. Primary key, never used again |
+| `job_id` | A UUID (version 4), unique: the number counts up in this catalogue, the UUID names the job anywhere. Migration 15 gave the jobs from before a random one |
 | `kind` | What the job does, such as `library_add`. The kind adds its own tables for its options |
 | `state` | `scanning` → `waiting_for_start` (or `dry_run`, `failed`, `cancelled`) → `running` → `done`, `done_with_errors`, `failed` or `stopped` |
 | `title` | Such as the folder that is added |
@@ -326,7 +327,7 @@ Background work of all kinds, such as adding a folder to the library. Written by
 | `message` | Why it failed or was cancelled, or "Nothing to do." |
 | `hidden` | When **Clear finished jobs** hid it in the views. The job stays here |
 
-Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `jobs_by_state` has only the active jobs.
+Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `jobs_by_state` has only the active jobs. `jobs_by_id` keeps the UUIDs unique.
 
 ### `job_items`
 

@@ -4,9 +4,12 @@ import asyncio
 import json
 import os
 import tempfile
+import sqlite3
 import threading
 import time
 import unittest
+import uuid
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -15,7 +18,7 @@ from earth_explorer import jobs as jobs_module
 from earth_explorer import tools
 from earth_explorer.jobs import ItemFailed, Jobs, Kind, add_item
 from earth_explorer.settings import AppError
-from earth_explorer.store import pages
+from earth_explorer.store import database, pages
 from earth_explorer.store.database import Catalogue
 
 
@@ -128,6 +131,25 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.jobs.wait(job_no), "done")
         self.assertEqual(self.item_states(job_no), ["done", "done", "skipped"])
         self.assertEqual(sorted(ordinal for _, ordinal, _ in self.work.ran), [1, 2])
+
+    def test_each_job_has_a_uuid_besides_its_number(self):
+        first, second = self.ask(["a"]), self.ask(["b"])
+        ids = [self.jobs.read(job_no)["id"] for job_no in (first, second)]
+        self.assertEqual([str(uuid.UUID(id_)) for id_ in ids], ids)
+        self.assertNotEqual(*ids)
+        self.assertEqual(self.jobs.list_page(None, None, None, False)["jobs"][0]["id"], ids[1])
+
+    def test_migration_15_gives_the_jobs_from_before_a_uuid(self):
+        sql = (database.MIGRATIONS / "0015_job_ids.sql").read_text()
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE jobs (job_no INTEGER PRIMARY KEY)")
+            db.executemany("INSERT INTO jobs VALUES (?)", [(n,) for n in range(1, 51)])
+            db.executescript(sql)
+            ids = [row[0] for row in db.execute("SELECT job_id FROM jobs")]
+        self.assertEqual(len(set(ids)), 50)
+        for id_ in ids:
+            self.assertEqual(uuid.UUID(id_).version, 4)
+            self.assertEqual(str(uuid.UUID(id_)), id_)
 
     def test_every_kind_waits_for_start(self):
         job_no = self.ask(["a"], self.other)
