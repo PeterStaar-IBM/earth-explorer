@@ -361,6 +361,7 @@ The request of a `/library add` job, written when it is made, with its filters a
 | `flat`, `dry_run`, `again` | 0 or 1: `--flat`, `--dry-run`, `--again` |
 | `via` | `app` or `service`, or empty |
 | `collection` | The name of a collection, or empty |
+| `service_url` | The address of Docling Serve that the scan found and the overview named (migration 10). Files of the job go only to it. Empty when no file goes to Docling Serve |
 
 ### `library_add_filters`
 
@@ -402,6 +403,7 @@ One row for each item of a `/library add` job, with its `job_items` row.
 | --- | --- |
 | `job_no` | Primary key: a `library_reconvert` job of `/library reconvert` (migration 6) |
 | `via` | `app` or `service`, or empty for the automatic choice |
+| `service_url` | As in `library_add_options` (migration 10) |
 
 ### `library_reconvert_items`
 

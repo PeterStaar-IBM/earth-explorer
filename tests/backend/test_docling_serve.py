@@ -20,7 +20,7 @@ from earth_explorer import library_add, pdf_models, services
 from earth_explorer.assets import AssetStore
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import Converters, LibraryAdd, LibraryReconvert, route_for
-from earth_explorer.serve_client import DoclingServe
+from earth_explorer.serve_client import DoclingServe, ServeUnreachable
 from earth_explorer.settings import AppError
 from earth_explorer.workers import Worker
 
@@ -282,6 +282,49 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(FakeServe.received, [])
         self.assertEqual(self.assets.list_page("unstructured")["assets"], [])
 
+    def test_files_go_only_to_the_server_of_the_overview(self):
+        # Review L2: Start approves the server that the overview named. Another address later sends nothing.
+        other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeServe)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        other_url = f"http://127.0.0.1:{other.server_port}"
+        samples.make(self.papers, "md")
+        self.turn_on()
+        adding, reconverting, jobs = self.jobs_with()
+        job_no = adding.create(jobs, {"sources": [str(self.papers / "notes.md")], "via": "service"}, "session-1")
+        jobs.wait(job_no)
+        services.save_service("docling_serve", True, other_url, KEY)
+        # The overview names the server that the scan found, not the one in /services now.
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(db.execute("SELECT service_url FROM library_add_options WHERE job_no = ?",
+                                        (job_no,)).fetchone()[0], self.url)
+        jobs.start(job_no, jobs.read(job_no)["revision"])
+        jobs.wait(job_no, seconds=60)
+        [item] = jobs.items_page(job_no, limit=10)["items"]
+        port, other_port = self.server.server_port, other.server_port
+        self.assertEqual((item["state"], item["reason"]), (
+            "needs_review", f"Docling Serve's address changed after the overview: it was 127.0.0.1:{port}, and it is "
+                            f"127.0.0.1:{other_port} now. The file was not sent. Add it again to send it to the new address."))
+        self.assertEqual(FakeServe.received, [])
+        # Added again, it goes to the new server. A reconvert job keeps its server in the same way.
+        job_no = adding.create(jobs, {"sources": [str(self.papers / "notes.md")], "via": "service"}, "session-1")
+        jobs.wait(job_no)
+        jobs.start(job_no, jobs.read(job_no)["revision"])
+        self.assertEqual(jobs.wait(job_no, seconds=60), "done")
+        [document] = self.assets.list_page("unstructured")["assets"]
+        job_no = reconverting.create(jobs, {"ids": [document["id"][:8]], "via": "service"})
+        jobs.wait(job_no)
+        services.save_service("docling_serve", True, self.url, KEY)
+        jobs.start(job_no, jobs.read(job_no)["revision"])
+        jobs.wait(job_no, seconds=60)
+        [item] = jobs.items_page(job_no, limit=10)["items"]
+        self.assertEqual(item["state"], "needs_review")
+        self.assertIn("The file was not sent.", item["reason"])
+        self.assertEqual(FakeServe.received, ["notes.md"])
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(db.execute("SELECT endpoint FROM conversions").fetchone()[0], other_url)
+
     def test_a_partial_conversion_does_not_replace_a_complete_version(self):
         samples.make(self.papers, "docx")
         samples.make(self.papers, "md")
@@ -329,7 +372,9 @@ class ServeTest(unittest.TestCase):
         samples.make(self.papers, "md")
         job_no = adding.create(jobs, {"sources": [str(self.papers / "notes.md")], "via": "service"}, "session-1")
         jobs.wait(job_no)
-        services.save_service("docling_serve", None, "http://127.0.0.1:9")
+        unreachable = mock.patch.object(DoclingServe, "submit", side_effect=ServeUnreachable("Docling Serve is not reachable."))
+        unreachable.start()
+        self.addCleanup(unreachable.stop)
         jobs.start(job_no, jobs.read(job_no)["revision"])
         for _ in range(100):
             with self.assets.catalogue.reading() as db:

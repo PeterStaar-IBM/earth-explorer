@@ -63,6 +63,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0007_pdf_pages.sql` | The pages of each PDF and image in a job, for the time estimate |
 | `src/backend/earth_explorer/store/migrations/0008_docling_serve.sql` | The task of each file on Docling Serve |
 | `src/backend/earth_explorer/store/migrations/0009_session_titles.sql` | Empties the index of the sessions, so that the next start makes it again with the new titles |
+| `src/backend/earth_explorer/store/migrations/0010_approved_server.sql` | The address of Docling Serve that a job approved with Start |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 | `src/backend/scripts/extract_locations_gliner2.py` | Finds place names in Docling JSON with GLiNER2 |
 | `src/backend/scripts/extract_locations_nuextract2.py` | The same with NuExtract 2.0 |

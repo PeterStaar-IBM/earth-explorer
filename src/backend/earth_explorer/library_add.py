@@ -247,10 +247,22 @@ def route_for(format_name: str, via: str | None, converters: Converters | None =
                   else "Only Docling Serve reads this format. ") + why
 
 
-def route_text(route: str) -> str:
-    """How the overview names a route. Files that go to Docling Serve name its server (plan §10)."""
+def served_by(converters: Converters, routes: list[str | None]) -> str | None:
+    """The address of Docling Serve that the scan routed files to, or None."""
+    return converters.serve()[0] if "service" in routes else None
+
+
+def host_of(url: str) -> str:
+    """A server as messages name it: its host, and its port if it has one."""
+    parts = urlsplit(url)
+    return f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname or url
+
+
+def route_text(route: str, url: str | None = None) -> str:
+    """How the overview names a route. Files that go to Docling Serve name its server (plan §10): url, the address that
+    the scan found, which Start approves."""
     if route == "service":
-        url = services.service_url("docling_serve")
+        url = url or services.service_url("docling_serve")
         where = "on this computer" if services.on_this_computer(url) else f"at {urlsplit(url).hostname}: the files are sent there"
         return f"{ROUTES[route]} {where}"
     return ROUTES[route]
@@ -406,10 +418,12 @@ class LibraryAdd:
                 if progress["files"] % PROGRESS_EVERY == 0 and not report():
                     return
         self.decide_all(jobs, found, bool(options["again"]), bool(options["collection"]))
+        server = served_by(converters, [item.route for item in found if item.state == "planned"])
 
         def write(db: sqlite3.Connection) -> None:
             if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] != "scanning":
                 return
+            db.execute("UPDATE library_add_options SET service_url = ? WHERE job_no = ?", (server, job_no))
             for ordinal, item in enumerate(found, 1):
                 add_item(db, job_no, ordinal, item.state, item.reason, item.code)
                 db.execute(
@@ -607,7 +621,7 @@ class LibraryAdd:
             if route == "link":
                 continue
             names = ", ".join(f"{count:,} {formats.describe(name)['name']}" for name, count in counts.most_common())
-            lines.append(f"· {names}: {route_text(route)}")
+            lines.append(f"· {names}: {route_text(route, self.options(db, job_no)['service_url'])}")
         lines += pages_line(to_do)
         changes = [plural(expected[name], *words_for) for name, words_for in (
             ("new", ("new document", "new documents")), ("version", ("new version", "new versions")),
@@ -801,6 +815,15 @@ class LibraryAdd:
             raise ItemFailed("Docling Serve is off, or its address changed and is not approved. Turn it on in "
                              "/services, then retry the job.", "service_off")
         url, key = config
+        # Only to the server that the overview named, and that you approved with Start (review L2).
+        with jobs.catalogue.reading() as db:
+            approved = db.execute(f"SELECT service_url FROM {table.removesuffix('_items')}_options WHERE job_no = ?",
+                                  (item.job_no,)).fetchone()[0]
+        if approved and approved != url:
+            raise ItemFailed(
+                f"Docling Serve's address changed after the overview: it was {host_of(approved)}, and it is "
+                f"{host_of(url)} now. The file was not sent. Add it again to send it to the new address.",
+                "service_changed", review=True)
 
         def save_task(task: str | None) -> None:
             jobs.catalogue.write(lambda db: db.execute(
@@ -978,9 +1001,12 @@ class LibraryReconvert:
             results.append((row["ordinal"], state, code, reason, detected.format, route, str(original),
                             page_count(original, detected.format) if route else None))
 
+        server = served_by(converters, [result[5] for result in results if result[1] == "planned"])
+
         def write(db: sqlite3.Connection) -> None:
             if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] != "scanning":
                 return
+            db.execute("UPDATE library_reconvert_options SET service_url = ? WHERE job_no = ?", (server, job_no))
             for ordinal, state, code, reason, format_name, route, extracted, pages in results:
                 db.execute("UPDATE job_items SET state = ?, error_code = ?, reason = ? WHERE job_no = ? AND ordinal = ?",
                            (state, code, reason, job_no, ordinal))
@@ -998,7 +1024,8 @@ class LibraryReconvert:
         planned = [row for row in rows if row["state"] != "skipped" and row["route"]]
         by_route = Counter(row["route"] for row in planned)
         lines = [f"{plural(len(planned), 'document')} to convert again, each into a new version:"] if planned else []
-        lines += [f"· {plural(count, 'document')} {route_text(route)}" for route, count in by_route.items()]
+        url = db.execute("SELECT service_url FROM library_reconvert_options WHERE job_no = ?", (job_no,)).fetchone()[0]
+        lines += [f"· {plural(count, 'document')} {route_text(route, url)}" for route, count in by_route.items()]
         lines += pages_line(planned)
         skipped = Counter(row["error_code"] for row in rows if row["state"] == "skipped")
         if skipped:

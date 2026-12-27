@@ -95,6 +95,7 @@ Type `/library add ~/papers`, or drop files and folders on the Library. **Drop t
 - A folder is read with its subfolders. Hidden files and folders, `node_modules`, files that another program is writing, links to folders and files over 500 MB are skipped. A scan stops at 50,000 files.
 - **The same file is never converted twice.** A file that didn't change is skipped. A file that changed becomes a new version. A copy of a file that is in the library, in another place, becomes a second source of the same document; when one copy changes later, it becomes a document of its own.
 - Each file is converted in a separate process, with a time limit, so a damaged file fails alone. The original file is kept inside the DCLX; the file on your disk is never changed.
+- **A file that changed after the scan needs review.** Before anything is saved, linked or sent, the app reads the file again and checks that it is what the overview showed. Add it again to see the new file in an overview.
 - The chat shows the progress, and a line at the end with **Show in Library** and **Details**. An open Library shows the new documents at once. The documents are in the session in which you added them.
 - `~` and paths that don't start with `/` start in your home folder.
 
