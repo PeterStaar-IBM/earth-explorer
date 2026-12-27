@@ -14,6 +14,7 @@ not kept. After a restart, items that were running are given out again. Saving t
 it once: the version names the item's operation id (assets.py, storage_operations.job_item).
 """
 
+import re
 import sqlite3
 import threading
 from collections.abc import Callable
@@ -21,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 from earth_explorer.settings import AppError
@@ -38,6 +40,16 @@ MAX_TRIES = 3
 ACTIVE = ("scanning", "waiting_for_start", "running")
 ENDED = ("dry_run", "done", "done_with_errors", "failed", "stopped", "cancelled")
 OPEN_ITEMS = ("waiting", "retry_wait", "running")
+SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def last_name(locator: str) -> str:
+    """The last name of a path or an address, for a model: no folders, no query, no fragment (review L5).
+    A path can have / or \\ and spaces. An address with no path is its host."""
+    if SCHEME.match(locator):
+        parts = urlsplit(locator)
+        return unquote(parts.path.rstrip("/").rpartition("/")[2]) or parts.hostname or "an address"
+    return re.split(r"[\\/]", locator.rstrip("/\\"))[-1] or locator
 
 
 class ItemFailed(Exception):
@@ -533,7 +545,7 @@ class Jobs:
             keys = [{"ordinal": str(row["ordinal"])} for row in rows]
             return {
                 "items": [{"ordinal": row["ordinal"], "state": row["state"], "reason": row["reason"],
-                           "attempts": row["attempts"], **details.get(row["ordinal"], {})} for row in shown],
+                           "code": row["error_code"], "attempts": row["attempts"], **details.get(row["ordinal"], {})} for row in shown],
                 # The items keep their order while their states change, so the pages never miss one.
                 **pages.page(keys, size, name, ("ordinal",), "0", after),
             }

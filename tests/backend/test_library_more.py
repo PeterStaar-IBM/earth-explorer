@@ -2,6 +2,7 @@
 
 import asyncio
 import http.server
+import json
 import os
 import tempfile
 import threading
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import samples
-from earth_explorer import models, tools
+from earth_explorer import jobs, models, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
 from earth_explorer.editing import checked_columns
@@ -19,7 +20,7 @@ from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import LibraryAdd, LibraryReconvert
 from earth_explorer.main import delete_document
 from earth_explorer.settings import AppError
-from earth_explorer.workers import Worker
+from earth_explorer.workers import ConversionFailed, Worker
 
 # What the test site serves: a path, its content type, and the sample or the bytes.
 SITE = {
@@ -251,6 +252,38 @@ class LibraryMoreTest(unittest.TestCase):
         box = SimpleNamespace(assets=SimpleNamespace(find=lambda *_: asset))
         with self.assertRaisesRegex(tools.ToolError, "larger than 50 MB. Ask the user to add it with /library add"):
             asyncio.run(tools.read_webpage(box, {"url": "https://example.org/report.pdf"}, lambda _: None))
+
+    def test_a_failed_item_gives_the_model_no_key_or_folder(self):
+        # Review §20 L5: the real item names and reasons reach the model through list_jobs, for the list and one job.
+        Site.files["/private/notes.md?token=FAKE_SECRET"] = Site.files["/notes"]
+        address = f"{self.site}/private/notes.md?token=FAKE_SECRET"
+        folder = self.user / "Project Atlas" / "private" / "deep"
+        folder.mkdir(parents=True)
+        (folder / "map.md").write_text("# Map\n\nText.\n")
+        failure = ConversionFailed("Docling failed on /Users/me/Project Atlas/private/map.pdf and "
+                                   "C:\\Users\\me\\Project Atlas\\secret plans\\x.pdf?token=FAKE_SECRET")
+        with mock.patch.object(self.worker, "convert", side_effect=failure):
+            job = self.run_job(self.add(address, "~/Project Atlas/private"))
+        self.assertEqual(job["state"], "failed")
+        box = SimpleNamespace(jobs=self.jobs)
+        one, _ = asyncio.run(tools.list_jobs(box, {"job": job["number"]}, lambda _: None))
+        listed, _ = asyncio.run(tools.list_jobs(box, {}, lambda _: None))
+        self.assertEqual(sorted(item["name"] for item in one["failed_items"]), ["map.md", "notes.md"])
+        self.assertEqual({item["reason"] for item in one["failed_items"]}, {"Docling could not convert this file."})
+        self.assertEqual(one["title"], "notes.md and 1 more")
+        serialized = json.dumps(one) + json.dumps(listed)
+        for text in ("FAKE_SECRET", "token", "Project Atlas", "Atlas", "deep", "/Users", "secret plans", "127.0.0.1"):
+            self.assertNotIn(text, serialized)
+        # The user still sees the whole reason in /jobs.
+        self.assertIn("Project Atlas", self.items(job["number"])[address]["reason"])
+
+    def test_names_for_a_model(self):
+        for locator, name in (("https://example.org/a/notes.md?token=X#part", "notes.md"),
+                              ("https://example.org/?token=X", "example.org"), ("https://example.org", "example.org"),
+                              ("https://example.org/a%20b.pdf", "a b.pdf"), ("~/Project Atlas/private/map.pdf", "map.pdf"),
+                              ("C:\\Users\\me\\Project Atlas\\x.pdf", "x.pdf"), ("private/deep/", "deep"),
+                              ("map.pdf", "map.pdf")):
+            self.assertEqual(jobs.last_name(locator), name, locator)
 
     def test_reconvert(self):
         notes = self.library_file("md")

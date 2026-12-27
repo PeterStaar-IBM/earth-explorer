@@ -339,7 +339,7 @@ class JobsTest(unittest.TestCase):
         self.assertEqual({key: content["jobs"][0][key] for key in ("job", "state", "items", "done", "failed")},
                          {"job": job_no, "state": "done with errors", "items": 2, "done": 1, "failed": 1})
         content, summary = asyncio.run(tools.list_jobs(box, {"job": job_no}, lambda _: None))
-        self.assertEqual(content["failed_items"], [{"name": "item 2", "reason": "Docling could not read this file."}])
+        self.assertEqual(content["failed_items"], [{"name": "item 2", "reason": "Docling could not convert this file."}])
         self.assertEqual(summary, f"Job #{job_no}: done with errors")
         for wrong in ({"job": "1"}, {"kind": 3}):
             with self.assertRaises(tools.ToolError):
@@ -347,32 +347,44 @@ class JobsTest(unittest.TestCase):
         self.assertNotIn("start", tools.TOOLS["list_jobs"].properties)
 
     def test_the_model_gets_no_paths(self):
-        # Review L5: names only, in titles, messages and reasons. Addresses lose their query, which can hold a key.
-        def job(number, title, message=None):
-            return {"number": number, "kind": "library_add", "title": title, "state": "failed", "total": 1,
+        # Review L5: the title is a last name, and messages and reasons are fixed texts that the app writes.
+        def job(number, title, message=None, state="failed", kind="library_add"):
+            return {"number": number, "kind": kind, "title": title, "state": state, "total": 1,
                     "counts": {"failed": 1}, "seconds_left": None, "message": message, "started": None}
 
         jobs = [
             job(1, "/Volumes/Secret Project/field notes", "The scan failed: PermissionError: [Errno 13] Permission "
                 "denied: '/Volumes/Secret Project/field notes/a.pdf'"),
-            job(2, "~/clients/acme-merger/papers and 2 more", "It is in /Users/someone/clients/acme-merger/x.pdf now."),
-            job(3, "https://example.org/report.pdf?token=sk-test-123", None),
+            job(2, "~/clients/acme-merger/papers and 2 more", "It is in /Users/someone/clients/acme-merger/x.pdf now.",
+                state="running"),
+            job(3, "https://example.org/report.pdf?token=sk-test-123", "Scanning… 1,200 files", state="scanning"),
+            job(4, "C:\\Users\\someone\\Secret Project\\maps", "Nothing to do.", state="done"),
+            job(5, "Tarim Basin and 1 more", None, state="done", kind="library_reconvert"),
         ]
-        failed = {"items": [{"ordinal": 1, "name": "a.pdf", "reason": "Docling failed on /private/var/acme-merger/a.pdf."}],
-                  "has_more": False}
+        failed = {"items": [
+            {"ordinal": 1, "name": "a.pdf", "reason": "Docling failed on /private/var/acme-merger/a.pdf.", "code": "docling"},
+            {"ordinal": 2, "name": "b.pdf", "reason": "OSError: '/Volumes/Secret Project/b.pdf'", "code": "error"},
+            {"ordinal": 3, "reason": "New: /Volumes/Secret Project/c.pdf", "code": "something_new"},
+        ], "has_more": False}
         box = SimpleNamespace(jobs=SimpleNamespace(
             list_page=lambda *_: {"jobs": jobs, "has_more": False}, read=lambda number: jobs[number - 1],
             kinds={}, items_page=lambda *_: failed))
-        content, _ = asyncio.run(tools.list_jobs(box, {}, lambda _: None))
-        self.assertEqual([(found["title"], found["message"]) for found in content["jobs"]], [
-            ("field notes", "The scan failed: PermissionError: [Errno 13] Permission denied: 'a.pdf'"),
-            ("papers and 2 more", "It is in x.pdf now."),
-            ("https://example.org/report.pdf", None),
+        listed, _ = asyncio.run(tools.list_jobs(box, {}, lambda _: None))
+        self.assertEqual([(found["title"], found["message"]) for found in listed["jobs"]], [
+            ("field notes", "The scan failed. The user can see why in /jobs."),
+            ("papers and 2 more", "The user can see it in /jobs."),
+            ("report.pdf", "Scanning… 1,200 files"),
+            ("maps", "Nothing to do."),
+            ("Tarim Basin and 1 more", None),
         ])
-        content, _ = asyncio.run(tools.list_jobs(box, {"job": 1}, lambda _: None))
-        self.assertEqual(content["failed_items"], [{"name": "a.pdf", "reason": "Docling failed on a.pdf."}])
-        for text in ("Secret Project", "acme-merger", "someone", "sk-test-123"):
-            self.assertNotIn(text, json.dumps(content) + json.dumps(asyncio.run(tools.list_jobs(box, {}, lambda _: None))))
+        one, _ = asyncio.run(tools.list_jobs(box, {"job": 1}, lambda _: None))
+        self.assertEqual(one["failed_items"], [
+            {"name": "a.pdf", "reason": "Docling could not convert this file."},
+            {"name": "b.pdf", "reason": "The app had an error with this item."},
+            {"name": "item 3", "reason": "It failed. The user can see why in /jobs."},
+        ])
+        for text in ("Secret Project", "acme-merger", "someone", "sk-test-123", "token"):
+            self.assertNotIn(text, json.dumps(one) + json.dumps(listed))
 
     def test_unknown_kind(self):
         with self.assertRaisesRegex(AppError, "Unknown kind of job"):

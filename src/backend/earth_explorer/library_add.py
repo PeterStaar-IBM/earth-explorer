@@ -27,7 +27,7 @@ from earth_explorer.assets import AssetStore, PartialNotSaved
 from earth_explorer.collection_store import CollectionStore, checked_name
 from earth_explorer.documents import DocumentError, download
 from earth_explorer.serve_client import DoclingServe, ServeError, ServeUnreachable, TaskGone
-from earth_explorer.jobs import OPEN_ITEMS, Item, ItemFailed, Jobs, Kind, add_item, change_job
+from earth_explorer.jobs import OPEN_ITEMS, Item, ItemFailed, Jobs, Kind, add_item, change_job, last_name
 from earth_explorer.settings import AppError
 from earth_explorer.store import sources
 from earth_explorer.store.database import now
@@ -724,8 +724,8 @@ class LibraryAdd:
                      size_text(row["bytes"]) if row["bytes"] is not None else None,
                      ROUTES.get(row["route"]) if row["route"] else None]
             described[row["ordinal"]] = {
-                # The path below its root for the app; the name only for a model.
-                "label": row["relative_path"], "name": Path(row["relative_path"]).name,
+                # The path below its root (or the address) for the app; the name only for a model.
+                "label": row["relative_path"], "name": last_name(row["relative_path"]),
                 "detail": " · ".join(part for part in parts if part),
                 **({"asset": f"{row['result_asset'][:8]}_v{row['result_number']}", "asset_id": row["result_asset"],
                     "version": row["result_number"], "outcome": row["outcome"]}
@@ -914,7 +914,7 @@ class LibraryAdd:
             first = self.first_copy(db, row)
         # A second copy whose first copy failed is not converted in its place: "new" and "split" change nothing.
         if first and first["state"] != "done" and decision.expected in ("new", "split"):
-            raise ItemFailed(f"Its first copy in this job, {Path(first['relative_path']).name}, was not added.",
+            raise ItemFailed(f"Its first copy in this job, {last_name(first['relative_path'])}, was not added.",
                              "first_copy_failed")
         if decision.expected in ("link", "unchanged"):
             found = self.assets.read(decision.asset_id)

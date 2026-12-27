@@ -29,6 +29,7 @@ from earth_explorer.documents import (
 )
 from earth_explorer.editing import KINDS, checked_columns, checked_rows, edited
 from earth_explorer.geocoding import Geocoder, result_for
+from earth_explorer.jobs import last_name
 from earth_explorer.settings import AppError
 from earth_explorer.tables import TableError, distance_km, run_query, with_tag_columns, write_table
 from earth_explorer.trace import fetch, report
@@ -1574,40 +1575,56 @@ async def propose_collection_description(box: Toolbox, arguments: dict[str, Any]
 MAX_LISTED_JOBS = 20
 
 
-# A path in quotes, as in an OSError, and a path without them. A path in an address is part of the address.
-QUOTED_PATH = re.compile(r"""(['"“])((?:~|/)[^'"“”\n]*/)([^'"“”\n/]+)(['"”])""")
-BARE_PATH = re.compile(r"""(?<![\w:/.~])(?:~|/)[^\s'"“”,;()]*/([^\s'"“”,;()/]+)""")
-QUERY = re.compile(r"""(https?://[^\s?#'"“”]+)[?#][^\s'"“”]*""")
+# What a model reads of a failed item: a fixed text for each code, never the text of an error, which can hold a
+# path, an address or a key (review L5). The user sees the whole reason in /jobs.
+MODEL_REASONS = {
+    "changed": "The file changed since the scan.",
+    "gone": "The file or its download is not there any more.",
+    "stopped": "Stopped.",
+    "first_copy_failed": "Its first copy in this job was not added.",
+    "in_trash": "Its document went to the trash after the scan.",
+    "docling": "Docling could not convert this file.",
+    "docling_serve": "Docling Serve could not convert this file.",
+    "worker_stopped": "The converter stopped while it converted this file.",
+    "partial": "The result was not complete, so it was not saved.",
+    "service_off": "Docling Serve is off, or its address is not approved.",
+    "service_unreachable": "Docling Serve could not be reached.",
+    "service_changed": "Docling Serve's address changed after the overview. The file was not sent.",
+    "error": "The app had an error with this item.",
+}
+OTHER_REASON = "It failed. The user can see why in /jobs."
+# The messages of a job that the app writes itself. Any other message can hold a path.
+MODEL_MESSAGES = re.compile(r"Nothing to do\.|Cancelled\.|Not started within 24 hours\.|Scanning… [\d,]+ files?")
 MORE = re.compile(r"(.*?)( and \d+ more)?")
 
 
-def without_paths(text: str | None) -> str | None:
-    """A message for a model: each path is only its last name, and an address has no query (review L5)."""
-    if not text:
-        return text
-    text = QUOTED_PATH.sub(lambda found: f"{found[1]}{found[3]}{found[4]}", text)
-    return QUERY.sub(r"\1", BARE_PATH.sub(r"\1", text))
-
-
-def title_for_model(title: str) -> str:
-    """A job's title is a path or an address, and maybe "and 2 more": a path becomes its last name."""
+def title_for_model(kind: str, title: str) -> str:
+    """The title of a library_add job is what was typed: paths and addresses, and maybe "and 2 more". Only the
+    last name of the first one is kept. Other kinds name documents."""
+    if kind != "library_add":
+        return title
     first, more = MORE.fullmatch(title).groups()
-    if first.startswith(("/", "~")):
-        first = Path(first).name or first
-    return without_paths(first) + (more or "")
+    return last_name(first) + (more or "")
+
+
+def message_for_model(job: dict[str, Any]) -> str | None:
+    message = job["message"]
+    if message is None or MODEL_MESSAGES.fullmatch(message):
+        return message
+    return "The scan failed. The user can see why in /jobs." if job["state"] == "failed" else "The user can see it in /jobs."
 
 
 def job_for_model(job: dict[str, Any]) -> dict[str, Any]:
     """What a model sees of a job: counts and states, and names without the folders they are in."""
     counts = job["counts"]
     return {
-        "job": job["number"], "kind": job["kind"], "title": title_for_model(job["title"]),
+        "job": job["number"], "kind": job["kind"], "title": title_for_model(job["kind"], job["title"]),
         "state": job["state"].replace("_", " "),
         "items": job["total"], "done": counts.get("done", 0), "failed": counts.get("failed", 0),
         "to_review": counts.get("needs_review", 0), "skipped": counts.get("skipped", 0),
         "waiting": counts.get("waiting", 0) + counts.get("retry_wait", 0) + counts.get("planned", 0),
         "running": counts.get("running", 0), "minutes_left": round(job["seconds_left"] / 60) if job["seconds_left"] else None,
-        "message": without_paths(job["message"]), "started": age_text(job["started"]) if job["started"] else None,
+        "message": message_for_model(job), "started": age_text(job["started"]) if job["started"] else None,
     }
 
 
@@ -1622,8 +1639,8 @@ async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) ->
         job = await asyncio.to_thread(box.jobs.read, number)
         describe = getattr(box.jobs.kinds.get(job["kind"]), "describe_items", None)
         failed = await asyncio.to_thread(box.jobs.items_page, number, "failed", None, MAX_LISTED_JOBS, describe)
-        items = [{"name": item.get("name") or f"item {item['ordinal']}", "reason": without_paths(item["reason"])}
-                 for item in failed["items"]]
+        items = [{"name": item.get("name") or f"item {item['ordinal']}",
+                  "reason": MODEL_REASONS.get(item.get("code"), OTHER_REASON)} for item in failed["items"]]
         content = {**job_for_model(job), "failed_items": items}
         if failed["has_more"]:
             content["note"] = f"These are the first {len(items)} failed items."
