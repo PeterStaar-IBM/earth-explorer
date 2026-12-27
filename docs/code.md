@@ -4,7 +4,7 @@ A test checks that every file of `src/` that Git knows is in this document (`tes
 
 ```
 src/
-  backend/     the Python backend (FastAPI), and the PDF tools
+  backend/     the Python backend (FastAPI), and the PDF tool
   frontend/
     main/      the Electron main process
     renderer/  the window: globe, chat and views
@@ -22,7 +22,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 
 | File | What it does |
 | --- | --- |
-| `src/backend/pyproject.toml` | The Python package, its dependencies and the optional groups (`pdf` for PDFs and images in the library, `documents` for the PDF tools) |
+| `src/backend/pyproject.toml` | The Python package, its dependencies and the optional groups (`pdf` for PDFs and images in the library, `documents` for the PDF tool) |
 | `src/backend/.python-version` | The Python version that uv uses |
 | `src/backend/uv.lock` | The exact versions of all Python packages |
 | `src/backend/earth_explorer/__init__.py` | Makes `earth_explorer` a package |
@@ -66,9 +66,6 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0010_approved_server.sql` | The address of Docling Serve that a job approved with Start |
 | `src/backend/earth_explorer/store/migrations/0011_service_sending.sql` | The mark of an upload to Docling Serve whose task id is not saved yet |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
-| `src/backend/scripts/extract_locations_gliner2.py` | Finds place names in Docling JSON with GLiNER2 |
-| `src/backend/scripts/extract_locations_nuextract2.py` | The same with NuExtract 2.0 |
-| `src/backend/scripts/extract_locations_gpt_oss_lmstudio.py` | The same with gpt-oss in LM Studio |
 
 ## Main process: `src/frontend/main/`
 

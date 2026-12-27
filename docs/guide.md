@@ -142,31 +142,13 @@ Each session has its own chat, memory and map. The name above the chat is the fi
 
 Each session is saved as its own file in `.local/sessions/`. Type `/sessions` to see them, latest first and 50 at a time, and click one to see what happened, step by step. Click a step to read it as JSON. **Continue** opens the session again, without repeating its searches. See [sessions.md](sessions.md) for the format.
 
-## Find places in PDFs
+## Convert a PDF to Docling JSON
 
-These tools run separately from the app. The first run installs large machine-learning libraries and downloads models.
-
-**1. Convert a PDF to JSON** with [Docling](https://github.com/docling-project/docling):
+This tool runs separately from the app. The first run installs large machine-learning libraries and downloads models.
 
 ```bash
 uv run --project src/backend --locked --group documents \
   python src/backend/scripts/process_pdf_docling.py --input /path/to/report.pdf
 ```
 
-This writes `src/backend/output/report.docling.json`.
-
-**2. Extract the locations to CSV** with one of three scripts:
-
-| Script | Model | Needs |
-| --- | --- | --- |
-| `extract_locations_gliner2.py` | `fastino/gliner2-base-v1` | Nothing extra |
-| `extract_locations_nuextract2.py` | `numind/NuExtract-2.0-2B` | Nothing extra; runs code from the model repository |
-| `extract_locations_gpt_oss_lmstudio.py` | `openai/gpt-oss-20b` | [LM Studio](https://lmstudio.ai/) server running with the model loaded |
-
-```bash
-uv run --project src/backend --locked --group documents \
-  python src/backend/scripts/extract_locations_gliner2.py \
-  --input-json src/backend/output/report.docling.json
-```
-
-The CSV is saved next to the input file. Run any script with `--help` for its options.
+This writes `src/backend/output/report.docling.json`. Run it with `--help` for its options.

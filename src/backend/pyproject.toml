@@ -23,13 +23,11 @@ pdf = [
   # The table model and OCR use OpenCV, which docling-ibm-models has only as an extra.
   "docling-ibm-models[opencv-python-headless]",
 ]
+# The PDF tool in scripts/ (docs/guide.md): Docling with all its pipelines. Docling's own requirements decide the
+# versions of PyTorch and transformers.
 documents = [
   "docling==2.159.1",
   "docling-core",
-  "gliner2==1.2.4",
-  "accelerate",
-  "torch",
-  "transformers<5",
 ]
 
 # Temporary: docling from docling-project/docling#6042 (flat document structure)
