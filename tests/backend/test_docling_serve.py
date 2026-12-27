@@ -7,6 +7,7 @@ docling-core, and counts the files it got, so that a test sees that a saved task
 import http.server
 import json
 import os
+import sqlite3
 import tempfile
 import threading
 import time
@@ -16,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import samples
-from earth_explorer import library_add, pdf_models, services
+from earth_explorer import library_add, paths, pdf_models, services
 from earth_explorer.assets import AssetStore
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import Converters, LibraryAdd, LibraryReconvert, route_for
@@ -353,6 +354,57 @@ class ServeTest(unittest.TestCase):
         self.assertEqual(FakeServe.received, ["notes.md"])
         with self.assets.catalogue.reading() as db:
             self.assertEqual(db.execute("SELECT endpoint FROM conversions").fetchone()[0], other_url)
+
+    def test_a_job_from_before_migration_10_sends_nothing(self):
+        # Review §20 L2: a job planned before migration 10 has no approved address, so it sends nothing, also with a
+        # saved task, and Retry does not change that. The jobs are made now; then the catalogue goes back to migration
+        # 9 (the two columns of 0010 and its record go away), and the app applies 0010 for real when it opens.
+        other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeServe)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        samples.make(self.papers, "md")
+        samples.make(self.papers, "docx")
+        self.turn_on()
+        adding, reconverting, jobs = self.jobs_with()
+        first = adding.create(jobs, {"sources": [str(self.papers / "notes.md")], "via": "app"}, "session-1")
+        jobs.wait(first)
+        jobs.start(first, jobs.read(first)["revision"])
+        self.assertEqual(jobs.wait(first, seconds=60), "done")
+        [document] = self.assets.list_page("unstructured")["assets"]
+        added = adding.create(jobs, {"sources": [str(self.papers / "report.docx")], "via": "service"}, "session-1")
+        again = reconverting.create(jobs, {"ids": [document["id"][:8]], "via": "service"})
+        for job_no in (added, again):
+            self.assertEqual(jobs.wait(job_no), "waiting_for_start")
+        revisions = {job_no: jobs.read(job_no)["revision"] for job_no in (added, again)}
+        jobs.close()
+        self.assets.close()
+        with sqlite3.connect(paths.catalogue_file()) as db:
+            for table in ("library_add_options", "library_reconvert_options"):
+                db.execute(f"ALTER TABLE {table} DROP COLUMN service_url")
+            db.execute("DELETE FROM schema_migrations WHERE number = 10")
+            # The add item has a saved task on the server that /services names now.
+            db.execute("UPDATE library_add_items SET service_task = 'task-9', service_url = ? WHERE job_no = ?",
+                       (f"http://127.0.0.1:{other.server_port}", added))
+        services.save_service("docling_serve", True, f"http://127.0.0.1:{other.server_port}", KEY)
+        self.assets = AssetStore()
+        self.addCleanup(self.assets.close)
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(db.execute("SELECT max(number) FROM schema_migrations").fetchone()[0], 10)
+        adding, reconverting, jobs = self.jobs_with()
+        for job_no in (added, again):
+            jobs.start(job_no, revisions[job_no])
+            self.assertEqual(jobs.wait(job_no, seconds=60), "failed")
+        reason = ("This job was planned before the app kept the approved address of Docling Serve. The file was not "
+                  "sent. Add it again to see the address in an overview.")
+        for job_no in (added, again):
+            [item] = jobs.items_page(job_no)["items"]
+            self.assertEqual((item["state"], item["reason"]), ("needs_review", reason))
+        jobs.retry(added)
+        self.assertEqual(jobs.wait(added, seconds=60), "failed")
+        self.assertEqual(jobs.items_page(added)["items"][0]["state"], "needs_review")
+        self.assertEqual(FakeServe.received, [])
+        self.assertEqual(FakeServe.tasks, {})
 
     def test_a_second_copy_waits_for_its_first_copy(self):
         # Review L11: the first copy is on the server; the second copy waits for it, and is then only linked.

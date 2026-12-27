@@ -835,7 +835,11 @@ class LibraryAdd:
         with jobs.catalogue.reading() as db:
             approved = db.execute(f"SELECT service_url FROM {table.removesuffix('_items')}_options WHERE job_no = ?",
                                   (item.job_no,)).fetchone()[0]
-        if approved and approved != url:
+        if not approved:
+            raise ItemFailed("This job was planned before the app kept the approved address of Docling Serve. The file "
+                             "was not sent. Add it again to see the address in an overview.", "service_unapproved",
+                             review=True)
+        if approved != url:
             raise ItemFailed(
                 f"Docling Serve's address changed after the overview: it was {host_of(approved)}, and it is "
                 f"{host_of(url)} now. The file was not sent. Add it again to send it to the new address.",

@@ -361,7 +361,7 @@ The request of a `/library add` job, written when it is made, with its filters a
 | `flat`, `dry_run`, `again` | 0 or 1: `--flat`, `--dry-run`, `--again` |
 | `via` | `app` or `service`, or empty |
 | `collection` | The name of a collection, or empty |
-| `service_url` | The address of Docling Serve that the scan found and the overview named (migration 10). Files of the job go only to it. Empty when no file goes to Docling Serve |
+| `service_url` | The address of Docling Serve that the scan found and the overview named (migration 10). Files of the job go only to it. Empty when no file goes to Docling Serve, or for a job planned before migration 10: such a job sends nothing |
 
 ### `library_add_filters`
 
