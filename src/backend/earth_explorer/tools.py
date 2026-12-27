@@ -1578,7 +1578,7 @@ MAX_LISTED_JOBS = 20
 # What a model reads of a failed item: a fixed text for each code, never the text of an error, which can hold a
 # path, an address or a key (review L5). The user sees the whole reason in /jobs.
 MODEL_REASONS = {
-    "changed": "The file changed since the scan.",
+    "changed": "The file's size or content changed after the scan.",
     "gone": "The file or its download is not there any more.",
     "stopped": "Stopped.",
     "first_copy_failed": "Its first copy in this job was not added.",
@@ -1586,6 +1586,7 @@ MODEL_REASONS = {
     "docling": "Docling could not convert this file.",
     "docling_serve": "Docling Serve could not convert this file.",
     "worker_stopped": "The converter stopped while it converted this file.",
+    "worker_mixup": "The converter's answer was not for this file.",
     "partial": "The result was not complete, so it was not saved.",
     "service_off": "Docling Serve is off, or its address is not approved.",
     "service_unreachable": "Docling Serve could not be reached.",

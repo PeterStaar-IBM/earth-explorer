@@ -4,13 +4,15 @@ Docling runs here, and not in the backend: a conversion can take minutes, use mu
 a bad file. The backend (workers.py) starts this process, sends one request as a JSON line on stdin, and reads one
 answer as a JSON line on stdout. The process stops when its stdin closes, so it stops with the backend.
 
-A request: {"source": <path>, "format": <name in formats.py>, "target": <path of the DCLX to write>}
-An answer: {"ok": true, "title", "pages", "texts", "tables", "status", "warnings", "original_sha256",
-            "original_bytes", "docling", "docling_core"}, or {"ok": false, "error": <a sentence>}
+A request: {"id": <number>, "source": <path>, "format": <name in formats.py>, "target": <path of the DCLX to write>}
+An answer: {"id": <the request's>, "ok": true, "title", "pages", "texts", "tables", "status", "warnings",
+            "original_sha256", "original_bytes", "docling", "docling_core"}, or {"id", "ok": false, "error": <a sentence>}
+Only answers go to stdout; anything else written there goes to stderr, the worker's log.
 """
 
 import hashlib
 import json
+import os
 import shutil
 import sys
 import zipfile
@@ -235,11 +237,24 @@ def answer(request: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, **found}
 
 
+def answers_channel() -> Any:
+    """The stdout of the process, for the answers alone. Anything else that writes to stdout, such as the loggers of
+    docling_ibm_models (their handler is on sys.stdout) or a C library, goes to stderr, the worker's log: a stray line
+    on stdout was read as an answer, and every later file got the answer of the file before it."""
+    channel = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    return channel
+
+
 def main() -> None:
-    # Docling's own log goes to stderr, which the backend shows as the worker's log.
+    answers = answers_channel()
     for line in sys.stdin:
         if line.strip():
-            print(json.dumps(answer(json.loads(line))), flush=True)
+            request = json.loads(line)
+            # The answer names its request, so that the backend never takes it for the answer to another file.
+            answers.write(json.dumps({"id": request.get("id"), **answer(request)}) + "\n")
+            answers.flush()
 
 
 if __name__ == "__main__":

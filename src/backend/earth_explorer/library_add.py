@@ -158,7 +158,8 @@ def digest(path: Path) -> str:
     return sha.hexdigest()
 
 
-CHANGED = "The file changed since the scan. Add it again to see it in an overview."
+CHANGED = ("The file changed after the scan: its size or content is not what the overview showed. Add it again to see "
+           "it in a new overview.")
 
 
 def copy_checked(source: Path, target: Path, sha256: str) -> None:
@@ -988,7 +989,12 @@ class LibraryAdd:
         # the app reads the file itself, so a change after check_file is found here, before it is saved.
         if details.get("original_sha256") != row["sha256"]:
             self.assets.discard_staged(folder, "changed_")
-            raise ItemFailed(CHANGED, "changed", review=True)
+            # Only a file that differs now changed; else the converter answered for another file, and it is converted
+            # again by a new worker.
+            self.check_file(kind, path, row)
+            self.worker.end()
+            raise ItemFailed("The converter's answer was not for this file. It is converted again.", "worker_mixup",
+                             worker_stopped=True)
         details.update(format=row["format"], converter="import" if row["route"] == "keep" else row["route"],
                        job_no=item.job_no, ordinal=item.ordinal)
         if kind == "web":

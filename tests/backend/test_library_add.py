@@ -227,8 +227,26 @@ class LibraryAddTest(unittest.TestCase):
         job = self.run_job(job_no)
         self.assertEqual((job["state"], job["counts"]), ("failed", {"needs_review": 1}))
         self.assertEqual(self.items(job_no)["notes.md"]["reason"],
-                         "The file changed since the scan. Add it again to see it in an overview.")
+                         library_add.CHANGED)
         self.assertEqual(self.documents(), [])
+
+    def test_an_answer_for_another_file_is_converted_again_not_called_changed(self):
+        # Job 2 of 2026-12-27: the worker gave each file the answer of the file before it, and the app said that the
+        # files changed. A file that did not change is converted again, by a new worker.
+        notes = samples.make(self.papers, "md")
+        job_no = self.add(str(notes))
+        convert = self.worker.convert
+        answers = []
+
+        def wrong_first(*args, **kwargs):
+            found = convert(*args, **kwargs)
+            answers.append(found)
+            return {**found, "original_sha256": "0" * 64} if len(answers) == 1 else found
+
+        with mock.patch.object(self.worker, "convert", side_effect=wrong_first):
+            job = self.run_job(job_no)
+        self.assertEqual((job["state"], job["counts"], len(answers)), ("done", {"done": 1}, 2))
+        self.assertEqual(len(self.documents()), 1)
 
     def test_a_copy_that_changes_after_the_scan_is_not_linked(self):
         # Review L4: a planned link or an unchanged file is read again before its source or collection changes.
@@ -247,7 +265,7 @@ class LibraryAddTest(unittest.TestCase):
             job = self.run_job(job_no)
             self.assertEqual((job["state"], job["counts"]), ("failed", {"needs_review": 1}))
             self.assertEqual(self.items(job_no)[name]["reason"],
-                             "The file changed since the scan. Add it again to see it in an overview.")
+                             library_add.CHANGED)
         with self.assets.catalogue.reading() as db:
             self.assertEqual(sources.sources_of(db, document["id"]), [("file", str(notes))])
             self.assertIsNone(sources.bound_to(db, "file", str(copy)))

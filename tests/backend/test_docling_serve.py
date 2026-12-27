@@ -283,7 +283,7 @@ class ServeTest(unittest.TestCase):
             [late] = run("y")
         for found in (item, late):
             self.assertEqual((found["state"], found["reason"]),
-                             ("needs_review", "The file changed since the scan. Add it again to see it in an overview."))
+                             ("needs_review", library_add.CHANGED))
         self.assertEqual(FakeServe.received, [])
         self.assertEqual(self.assets.list_page("unstructured")["assets"], [])
 

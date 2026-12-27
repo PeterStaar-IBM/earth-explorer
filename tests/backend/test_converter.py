@@ -182,11 +182,49 @@ class WorkerTest(Folder):
         worker = self.fake('''
             if request["source"].endswith("crash"):
                 os._exit(3)
-            print(json.dumps({"ok": True, "title": request["source"]}), flush=True)
+            print(json.dumps({"id": request["id"], "ok": True, "title": request["source"]}), flush=True)
             ''')
         with self.assertRaisesRegex(WorkerStopped, "Docling stopped on this file"):
             worker.convert(Path("crash"), "docx", Path("x"), 10)
         self.assertEqual(worker.convert(Path("fine"), "docx", Path("x"), 10)["title"], "fine")
+
+    def test_a_line_that_is_not_the_answer_is_never_taken_for_it(self):
+        # In job 2 of 2026-12-27, a log line of docling_ibm_models on stdout was read as an answer
+        # (JSONDecodeError), and every later file got the answer of the file before it ("The file changed").
+        worker = self.fake('''
+            print("2026-12-27 10:43:58,123 MatchingPostProcessor WARNING  5 cells were dropped", flush=True)
+            print(json.dumps({"id": request["id"] - 1, "ok": True, "title": "an old answer"}))
+            print("[1, 2]")
+            print(json.dumps({"id": request["id"], "ok": True, "title": request["source"]}), flush=True)
+            print("after the answer", flush=True)
+            ''')
+        for name in ("a.pdf", "b.pdf", "c.pdf"):
+            self.assertEqual(worker.convert(Path(name), "pdf", Path("x"), 10)["title"], name)
+
+    def test_the_worker_writes_only_answers_to_stdout(self):
+        script = self.folder / "noisy_worker.py"
+        script.write_text(textwrap.dedent('''
+            import logging, os, sys
+            sys.path.insert(0, os.getcwd())  # The worker runs in the folder of the package.
+            from earth_explorer import converter
+            # As docling_ibm_models does: a handler on sys.stdout, made after the worker started.
+            def noisy(request):
+                handler = logging.StreamHandler(sys.stdout)
+                logging.getLogger("noisy").addHandler(handler)
+                logging.getLogger("noisy").warning("a log line")
+                print("a print")
+                os.write(1, b"a write to the file descriptor\\n")
+                return {"ok": True, "title": request["source"]}
+            converter.answer = noisy
+            converter.main()
+            '''))
+        worker = Worker((sys.executable, str(script)))
+        self.addCleanup(worker.close)
+        with mock.patch.object(workers, "answer_of", wraps=workers.answer_of) as read:
+            self.assertEqual(worker.convert(Path("a.pdf"), "pdf", Path("x"), 30)["title"], "a.pdf")
+            self.assertEqual(worker.convert(Path("b.pdf"), "pdf", Path("x"), 30)["title"], "b.pdf")
+        # Two lines on stdout: the two answers.
+        self.assertEqual(read.call_count, 2)
 
     def test_the_time_limit_ends_the_worker_and_what_it_started(self):
         worker = self.fake('''
@@ -218,7 +256,7 @@ class WorkerTest(Folder):
 
     def test_the_worker_gets_no_keys_of_the_app(self):
         worker = self.fake('''
-            print(json.dumps({"ok": True, "names": sorted(os.environ)}), flush=True)
+            print(json.dumps({"id": request["id"], "ok": True, "names": sorted(os.environ)}), flush=True)
             ''')
         secrets = {"EARTH_EXPLORER_TOKEN": "t", "EARTH_EXPLORER_WEB_SEARCH_KEY": "k", "OPENAI_API_KEY": "o",
                    "DOCLING_ARTIFACTS_PATH": "/models", "HOME": os.environ.get("HOME", "/")}
