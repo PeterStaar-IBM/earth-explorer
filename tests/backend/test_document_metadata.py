@@ -1,0 +1,108 @@
+"""A model sets the title and metadata of documents, never their content (document_metadata.py)."""
+
+import asyncio
+import hashlib
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from earth_explorer import document_metadata, tools
+from earth_explorer.assets import AssetStore, reference, refresh_asset
+from earth_explorer.editing import checked_columns
+from earth_explorer.settings import AppError
+
+
+class DocumentMetadataTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        environment = mock.patch.dict(os.environ, {"EARTH_EXPLORER_HOME": str(Path(folder.name) / "home")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.assets = AssetStore()
+        self.addCleanup(self.assets.close)
+        self.box = SimpleNamespace(assets=self.assets, collections=None, jobs=None)
+
+    def document(self, name, title="Field Evaluation Report"):
+        def write(target):
+            target.write_bytes(name.encode())
+            return {"title": title, "texts": 1, "tables": 0, "format": "html", "original_sha256": "ab" * 32,
+                    "original_bytes": 1}
+        return self.assets.add_document({"type": "web", "key": f"web:https://example.org/{name}",
+                                         "url": f"https://example.org/{name}"}, "", write)
+
+    def edit(self, *edits):
+        return asyncio.run(tools.edit_document_metadata(self.box, {"documents": list(edits)}, lambda _: None))
+
+    def files(self):
+        return {path: hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in (self.assets.home / "assets").rglob("*") if path.is_file()}
+
+    def test_the_model_sets_the_title_and_metadata_and_never_the_content(self):
+        asset, version = self.document("lekhwair")
+        before = self.files()
+        content, summary = self.edit({"document": reference(asset, version), "set": {
+            "title": "Lekhwair Field, Mender-Lekhwair Arch, Oman", "year": "2006", "countries": "Oman",
+            "basins": ["Fahud Salt Basin", "Fahud Salt Basin "], "authors": ["A. Smith", "B. Jones"]}})
+        self.assertEqual(summary, "Changed 1 document")
+        self.assertEqual(content["documents"][0]["title"], "Lekhwair Field, Mender-Lekhwair Arch, Oman")
+        read = self.assets.read(asset["id"])
+        self.assertEqual((read["title"], read["title_set"]), ("Lekhwair Field, Mender-Lekhwair Arch, Oman", True))
+        self.assertEqual(read["metadata"], {"authors": ["A. Smith", "B. Jones"], "year": 2006, "countries": ["Oman"],
+                                            "basins": ["Fahud Salt Basin"]})
+        # The content is as the converter made it: the same files, and the version keeps the title it read.
+        self.assertEqual(self.files(), before)
+        self.assertEqual(read["versions"][-1]["title"], "Field Evaluation Report")
+        # list_assets shows the metadata to the model.
+        listed, _ = asyncio.run(tools.list_assets(self.box, {"kind": "documents"}, lambda _: None))
+        self.assertEqual(listed["documents"][0]["metadata"]["year"], 2006)
+        # The same again changes nothing; removing the title gives back the one in the file.
+        self.assertEqual(self.edit({"document": asset["id"], "set": {"year": 2006}})[1], "Nothing changed")
+        self.edit({"document": asset["id"][:8], "remove": ["title", "authors"]})
+        read = self.assets.read(asset["id"])
+        self.assertEqual((read["title"], read["title_set"], "authors" in read["metadata"]),
+                         ("Field Evaluation Report", False, False))
+        history = document_metadata.history(self.assets.catalogue, asset["id"])
+        self.assertEqual([(item["field"], item["old"], item["new"]) for item in history[:2]],
+                         [("authors", ["A. Smith", "B. Jones"], None),
+                          ("title", "Lekhwair Field, Mender-Lekhwair Arch, Oman", None)])
+        self.assertEqual(len(history), 7)
+
+    def test_a_new_version_keeps_the_title_that_was_given(self):
+        asset, _ = self.document("birba")
+        self.edit({"document": asset["id"], "set": {"title": "Birba Field, South Oman Salt Basin"}})
+        self.assets.catalogue.write(lambda db: refresh_asset(db, asset["id"]))
+        self.assertEqual(self.assets.read(asset["id"])["title"], "Birba Field, South Oman Salt Basin")
+
+    def test_what_is_refused(self):
+        asset, version = self.document("bare")
+        table = self.assets.add_table("Basins", checked_columns([{"name": "basin", "kind": "text"}]), [["Tarim"]],
+                                      {"type": "app"}, "CC0")[0]
+        for wrong in ({"document": asset["id"], "set": {"content": "new text"}},
+                      {"document": asset["id"], "set": {"year": 99}},
+                      {"document": asset["id"], "set": {"title": " "}},
+                      {"document": asset["id"], "set": {"title": "x" * 301}},
+                      {"document": asset["id"], "set": {"authors": [f"author {n}" for n in range(51)]}},
+                      {"document": asset["id"], "set": {"year": 2000}, "remove": ["year"]},
+                      {"document": asset["id"], "remove": ["text"]},
+                      {"document": asset["id"]},
+                      {"document": table["id"], "set": {"year": 2000}},
+                      {"document": "ffffffff", "set": {"year": 2000}}):
+            with self.assertRaises(tools.ToolError, msg=wrong):
+                self.edit(wrong)
+        # One document that fails doesn't stop the others.
+        content, summary = self.edit({"document": "ffffffff", "set": {"year": 2000}},
+                                     {"document": reference(asset, version), "set": {"year": 2000}})
+        self.assertEqual(summary, "Changed 1 document, 1 failed")
+        self.assertIn("error", content["documents"][0])
+        with self.assertRaises(tools.ToolError):
+            self.edit(*[{"document": asset["id"], "set": {"year": 2000}}] * 51)
+        with self.assertRaises(AppError):
+            document_metadata.checked("year", True)
+
+
+if __name__ == "__main__":
+    unittest.main()

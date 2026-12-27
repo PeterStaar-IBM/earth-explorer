@@ -424,6 +424,10 @@ class ServeTest(unittest.TestCase):
                         db.execute(f"DROP {kind} IF EXISTS {name}")
             for table, column in reversed(columns):
                 db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+            for path in sorted(database.MIGRATIONS.glob("*.sql"), reverse=True):
+                if int(path.name[:4]) >= 10:
+                    for name in re.findall(r"CREATE TABLE (\w+)", path.read_text()):
+                        db.execute(f"DROP TABLE IF EXISTS {name}")
             db.execute("DELETE FROM schema_migrations WHERE number >= 10")
             # The add item has a saved task on the server that /services names now.
             db.execute("UPDATE library_add_items SET service_task = 'task-9', service_url = ? WHERE job_no = ?",

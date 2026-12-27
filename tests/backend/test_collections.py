@@ -213,6 +213,8 @@ class CollectionTest(unittest.TestCase):
             content, summary = ask(tools.identify, {"id": wanted})
             self.assertEqual(([item["kind"] for item in content["found"]], summary), ([kind], kind), wanted)
         self.assertEqual(content["found"][0]["asset_id"], reference(table, table["versions"][-1]))
+        self.collections.create("Oil & Gas", "", [])
+        self.assertEqual(self.collections.read("oil &amp; gas")["name"], "Oil & Gas")
         nothing, summary = ask(tools.identify, {"id": "00000000-0000-4000-8000-000000000000"})
         self.assertEqual((nothing["found"], summary), ([], "Nothing has this ID"))
         for wrong in ({}, {"id": "Tarim"}):

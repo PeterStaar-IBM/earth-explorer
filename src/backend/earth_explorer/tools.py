@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 
 from earth_explorer import pdf_models, services
+from earth_explorer import document_metadata
 from earth_explorer.assets import AssetStore, age_of, age_text, reference, search_key
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
@@ -1524,6 +1525,7 @@ async def list_assets(box: Toolbox, arguments: dict[str, Any], _notify: Notify) 
             "url": asset["origin"].get("url"), "tables": asset["versions"][-1].get("tables"),
             "saved": age_text(asset["versions"][-1]["created"]),
             **({"collections": [item["name"] for item in asset["collections"]]} if asset["collections"] else {}),
+            **({"metadata": asset["metadata"]} if asset.get("metadata") else {}),
         } for asset in found["documents"]["assets"]]
     if chosen:
         content["collection"] = {"name": chosen["name"], "description": chosen["description"], "topics": chosen["topics"]}
@@ -1765,7 +1767,8 @@ def asset_found(box: Toolbox, asset_id: str, version: int | None) -> dict[str, A
                 "use": "describe_table or query_table"}
     return {"kind": "document", "document_id": reference_text, "title": asset["title"],
             **({"collections": [item["name"] for item in asset["collections"]]} if asset["collections"] else {}),
-            "use": "read_document"}
+            **({"metadata": asset["metadata"]} if asset.get("metadata") else {}),
+            "use": "read_document; edit_document_metadata to change its title or metadata"}
 
 
 async def identify(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
@@ -1781,6 +1784,46 @@ async def identify(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> 
     if len(found) > 1:
         content["note"] = "More than one thing starts with this ID: ask the user which one, or for more of the ID."
     return content, ", ".join(item["kind"] for item in found)
+
+
+async def edit_document_metadata(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Sets or removes the title and metadata of documents. Never their content: no version or file changes."""
+    edits = arguments.get("documents")
+    if not isinstance(edits, list) or not edits or not all(isinstance(edit, dict) for edit in edits):
+        raise ToolError("documents is a list of {document, set, remove}.")
+    if len(edits) > document_metadata.MOST_DOCUMENTS:
+        raise ToolError(f"Change at most {document_metadata.MOST_DOCUMENTS} documents at a time.")
+
+    def apply() -> list[dict[str, Any]]:
+        done = []
+        for edit in edits:
+            try:
+                changed = document_metadata.change(box.assets.catalogue, edit.get("document"), edit.get("set"),
+                                                   edit.get("remove"))
+            except AppError as error:
+                done.append({"document": edit.get("document"), "error": str(error)})
+                continue
+            version = box.assets.read(changed["id"])
+            done.append({"document_id": reference(version, version["versions"][-1]) if version else changed["id"][:8],
+                         "title": changed["title"], "changes": changed["changes"]})
+        return done
+
+    done = await asyncio.to_thread(apply)
+    changed = [item for item in done if item.get("changes")]
+    failed = [item for item in done if "error" in item]
+    if failed and not changed and len(failed) == len(done):
+        raise ToolError("; ".join(f"{item['document']}: {item['error']}" for item in failed))
+    count = len(changed)
+    summary = f"Changed {count} {'document' if count == 1 else 'documents'}" if count else "Nothing changed"
+    return {"documents": done, "note": "Only the title and metadata changed, never the content. The library shows "
+                                      "them at once."}, summary + (f", {len(failed)} failed" if failed else "")
+
+
+# The JSON schema of each kind of metadata field.
+METADATA_TYPES = {
+    document_metadata.TEXT: {"type": "string"}, document_metadata.YEAR: {"type": "integer"},
+    document_metadata.LIST: {"type": "array", "items": {"type": "string"}},
+}
 
 
 # What each action of a job does, and the states in which it can.
@@ -2181,6 +2224,34 @@ TOOLS = {tool.name: tool for tool in (
             "cursor": {"type": "string", "description": "The cursor from the note of the last answer"},
         },
         (), (), list_jobs,
+    ),
+    Tool(
+        "edit_document_metadata", "Edit document metadata",
+        "Sets the title and metadata of documents, such as authors, year and basins. Never their content.",
+        "Set or remove the title and metadata of documents in the library: " + ", ".join(document_metadata.FIELDS) +
+        ". It never changes the content: the text, pages, pictures and tables stay as the converter made them, and "
+        "removing the title gives back the one it read. Use it when the user asks to give documents a title or "
+        "metadata, after reading what the document says with read_document: write only what the document shows. "
+        "Up to 50 documents at a time; list_assets shows their metadata.",
+        {
+            "documents": {
+                "type": "array", "description": "The documents and what to change in each",
+                "items": {
+                    "type": "object", "required": ["document"],
+                    "properties": {
+                        "document": {"type": "string", "description": "The document_id, such as fb2ffbbf_v1, or the UUID"},
+                        "set": {
+                            "type": "object", "description": "The fields to set, with their new values",
+                            "properties": {field: {**METADATA_TYPES[kind], "description": text}
+                                           for field, (kind, text) in document_metadata.FIELDS.items()},
+                        },
+                        "remove": {"type": "array", "items": {"type": "string", "enum": list(document_metadata.FIELDS)},
+                                   "description": "The fields to remove"},
+                    },
+                },
+            },
+        },
+        ("documents",), (), edit_document_metadata,
     ),
     Tool(
         "propose_job_action", "Propose a job action",

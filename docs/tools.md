@@ -23,6 +23,7 @@ Type `/tools` to see what a model can do:
 | `read_document` | Reads more of a document, finds words in it, saves one of its tables as a table, or looks at one of its pictures. A model that can see images (Vision in `/model`) gets the image; other models get the caption |
 | `list_assets` | Finds tables and documents, also from other sessions, or those of a collection |
 | `list_jobs` | Shows the background jobs, the documents they made, and why items failed. It only reads |
+| `edit_document_metadata` | Sets or removes the title and metadata of documents, never their content |
 | `propose_job_action` | Proposes to start, cancel, stop, resume or retry a job. Only you can do it |
 | `identify` | Tells what an ID is: a job, a collection, a document, a table or a session. It only reads |
 | `list_collections` | Shows the collections, with their descriptions and topics. It only reads |
@@ -46,7 +47,7 @@ Good to know:
 | `query_wikidata` | Wikidata | – |
 | `search_web` | Web search | – |
 | `read_webpage` | Web pages | – |
-| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `propose_job_action`, `identify`, `list_collections`, `propose_collection_description`, `propose_collection_change`, `clear_map` | – | – |
+| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `edit_document_metadata`, `propose_job_action`, `identify`, `list_collections`, `propose_collection_description`, `propose_collection_change`, `clear_map` | – | – |
 
 ## Wikidata queries
 
@@ -57,6 +58,10 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 `find_features`, `search_wikidata` and `query_wikidata` save their results as tables, and `create_table`, `edit_table`, `query_tables` and `read_document` can make new tables. A tool answers the model with a reference such as `3f0c1a2b_v1`, which other tools and the chat links use. The same search within a day uses the saved table; a new search makes a new version of it.
 
 `list_assets` shows the model the latest 40 tables and 40 documents, and the collections of each. When there are more, it gives the model a cursor for the next 40. With `collection`, it shows only the members of that collection.
+
+## Document metadata
+
+`edit_document_metadata` sets or removes the title and metadata of up to 50 documents at a time: `title`, `subtitle`, `authors`, `year`, `publisher`, `doi`, `language`, `summary`, `keywords`, `regions`, `countries`, `basins`, `fields` (oil or gas fields), `formations` and `ages`. It never changes the content: no new version, and the text, pages, pictures, tables and files stay as the converter made them. A title that is given wins over the one that the converter read, also after converting again; removing it gives that one back. The model writes it at once, without a button, because nothing is lost: every change is kept with the value before and after (`metadata_changes`, in [database.md](database.md)). `list_assets` and `identify` show the metadata to the model, and the Library shows it in Details. Ask, for example, "read the first page of each document in oilgas and give them a title, the country, the basin and the field".
 
 ## Collections
 

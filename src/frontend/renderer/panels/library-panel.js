@@ -265,7 +265,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
 
     function drawTable(asset, version, table) {
       const row = create("div", "asset-version");
-      const name = tableName(version.title ?? asset.title, table);
+      const name = tableName(titleOf(asset, version), table);
       const header = table.header.filter(Boolean).slice(0, 6).join(" · ");
       const actions = create("span", "server-actions");
       const save = button("Save as table", "text-button", () => {
@@ -310,6 +310,15 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     }
 
     // Details: a table of what the list doesn't show, to read.
+    // A title that the user or a model gave wins over the one that the converter read from the file.
+    const titleOf = (asset, version) => (asset.title_set ? asset.title : version.title ?? asset.title);
+
+    const METADATA_NAMES = {
+      subtitle: "Subtitle", authors: "Authors", year: "Year", publisher: "Publisher", doi: "DOI", language: "Language",
+      summary: "Summary", keywords: "Keywords", regions: "Regions", countries: "Countries", basins: "Basins",
+      fields: "Fields", formations: "Formations", ages: "Ages",
+    };
+
     function aboutDocument(asset, version) {
       const made = madeWith(version.conversion);
       const source = version.url ?? asset.origin?.url ?? (version.path ?? asset.origin?.path ?? "").split("/").at(-1);
@@ -317,7 +326,11 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         each.pages ? count(each.pages, "page") : null, formatSize(each.bytes)].filter(Boolean).join(" · ");
       return [
         ["ID", idValue(asset.id)],
-        ["Title", version.title ?? asset.title],
+        ["Title", titleOf(asset, version)],
+        ["Title in the file", asset.title_set && version.title !== asset.title ? version.title : null],
+        // The metadata that the user or a model gave (document_metadata.py), in its order.
+        ...Object.entries(asset.metadata ?? {}).map(([field, value]) => [METADATA_NAMES[field] ?? field,
+          Array.isArray(value) ? value.join(", ") : String(value)]),
         ["Source", source],
         ["Format", (version.format ?? "").toUpperCase()],
         ["Pages", version.pages ? version.pages.toLocaleString("en") : null],
@@ -342,7 +355,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         }
         message.textContent = "";
         // The open version's own title and source: an older version can differ from the document now.
-        details.querySelector("h3").textContent = version.title ?? asset.title;
+        details.querySelector("h3").textContent = titleOf(asset, version);
         details.querySelector(".detail-origin").replaceChildren(
           sourceLink(asset, version), ` · read ${dateTime(version.created)} · version ${version.number} · ${formatSize(version.bytes)}`,
           pages ? ` · ${count(pages, "page")}` : "",

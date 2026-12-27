@@ -287,6 +287,33 @@ What Docling warned about while it converted a version, such as a part it could 
 | `asset_id`, `number`, `ordinal` | Primary key |
 | `message` | The warning, at most 500 characters |
 
+### `document_metadata`
+
+What is said about a document besides its content: a title and fields such as authors, year, countries and basins,
+that a model (`edit_document_metadata`) or the user gives. See `document_metadata.py`. The content never changes here:
+the versions, their files and the title that the converter read stay as they are. A title here wins over the one of
+the current version, also after a new version: `assets.title` is a copy of it, for the lists and the search.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `field` | Primary key. `field` is one of `title`, `subtitle`, `authors`, `year`, `publisher`, `doi`, `language`, `summary`, `keywords`, `regions`, `countries`, `basins`, `fields`, `formations`, `ages` |
+| `value` | JSON: a text, a year or a list of texts |
+| `set_by` | `model` or `user` |
+| `updated` | When it was set |
+
+### `metadata_changes`
+
+Every change of a title or a field, so that it can be looked up and undone.
+
+| Column | Meaning |
+| --- | --- |
+| `change_no` | Primary key, in the order of the changes |
+| `asset_id` | The document (index `metadata_changes_by_asset`) |
+| `field` | The field that changed |
+| `old`, `new` | The value before and after, as JSON; empty when there was none |
+| `set_by` | `model` or `user` |
+| `time` | When |
+
 ### `sources`
 
 A file path or an address that documents come from (plan of the library, §6.2). See `store/sources.py`.

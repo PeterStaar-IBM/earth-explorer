@@ -43,6 +43,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/formats.py` | The formats of documents that the library reads, and how the format of a file is found |
 | `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
 | `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, Stop and the lock around each step that changes the library, and what a restart does |
+| `src/backend/earth_explorer/document_metadata.py` | The title and metadata of documents (authors, year, countries, basins…) that a model or the user gives, never their content, with every change kept |
 | `src/backend/earth_explorer/job_names.py` | A name for people for a job: the chat model in use proposes it from the given folder's name and the file names, or the app says "8 PDFs from update111" |
 | `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
 | `src/backend/earth_explorer/library_add.py` | `/library add` and `/library reconvert`: the kinds of job that scan files, folders and addresses, make the overview, and convert each file |
@@ -72,6 +73,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0014_installed_message.sql` | Takes "… is installed." away from the jobs that said it |
 | `src/backend/earth_explorer/store/migrations/0015_job_ids.sql` | A UUID for each job, besides its number, and the triggers that make sure of it |
 | `src/backend/earth_explorer/store/migrations/0016_job_names.sql` | A name for people for each job |
+| `src/backend/earth_explorer/store/migrations/0017_document_metadata.sql` | The title and metadata of documents, and their changes |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`

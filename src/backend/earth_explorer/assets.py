@@ -34,7 +34,7 @@ from uuid import uuid4
 
 import duckdb
 
-from earth_explorer import paths
+from earth_explorer import document_metadata, paths
 from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
 from earth_explorer.settings import AppError
 from earth_explorer.store import pages, sources
@@ -428,6 +428,7 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
             WHERE m.asset_id IN (SELECT value FROM json_each(?)) ORDER BY c.name_key""", (ids,)):
         memberships[member["asset_id"]].append(
             {"id": member["collection_id"], "name": member["name"], "path": member["path"]})
+    metadata = document_metadata.read(db, [row["asset_id"] for row in rows if row["kind"] == "document"])
     assets = []
     for row in rows:
         live = versions[row["asset_id"]]
@@ -439,6 +440,8 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
             "origin": origin_of(row, live, facts), "license": row["license"], "last_version": row["last_number"],
             "versions": [build(version, facts) for version in live],
             "collections": memberships[row["asset_id"]],
+            **({"metadata": {key: value for key, value in metadata.get(row["asset_id"], {}).items() if key != "title"},
+                "title_set": "title" in metadata.get(row["asset_id"], {})} if row["kind"] == "document" else {}),
         })
     return assets
 
@@ -446,13 +449,15 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
 def refresh_asset(db: sqlite3.Connection, asset_id: str) -> None:
     """The current version of an asset is its latest live one. An asset without one is in the trash.
 
-    A document has the title of its current version. A table version has no title of its own, so a table keeps its.
+    A document has the title of its current version, unless the user or a model gave it one (document_metadata.py). A table
+    version has no title of its own, so a table keeps its.
     """
     pages.raise_revision(db, "assets")
     db.execute("""
         UPDATE assets SET
           current_number = (SELECT max(number) FROM versions WHERE asset_id = ?1 AND state = 'live'),
           title = coalesce(
+            (SELECT json_extract(value, '$') FROM document_metadata WHERE asset_id = ?1 AND field = 'title'),
             (SELECT title FROM versions WHERE asset_id = ?1 AND state = 'live' ORDER BY number DESC LIMIT 1), title),
           updated = coalesce(
             (SELECT created FROM versions WHERE asset_id = ?1 AND state = 'live' ORDER BY number DESC LIMIT 1), updated),

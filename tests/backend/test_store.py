@@ -190,7 +190,7 @@ class StoreTest(unittest.TestCase):
                           "tables": 1, "format": "html", "url": "https://example.org/b", "original_bytes": 120,
                           "conversion": {"converter": "docling", "docling": "2.159.2", "docling_core": "2.110.0",
                                          "status": "success", "pipeline": "simple", "reported": "app"}}],
-            "collections": [],
+            "collections": [], "metadata": {}, "title_set": False,
         })
         self.check_round_trip(asset)
         again, version = self.store.add_document(origin, "", convert("https://example.org/a"))

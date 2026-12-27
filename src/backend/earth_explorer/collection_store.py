@@ -6,6 +6,7 @@ docling-core in the backend, without the worker, and it shows only with its coll
 trash when its description document is (assets.follow_description).
 """
 
+import html
 import json
 import re
 import sqlite3
@@ -99,6 +100,11 @@ class CollectionStore:
             raise AppError("Give the name of a collection.")
         text = " ".join(wanted.split())
         found = db.execute("SELECT * FROM collections WHERE state = 'live' AND name_key = ?", (text.casefold(),)).fetchone()
+        if not found and "&" in text:
+            # Some models write & as &amp;.
+            text = html.unescape(text)
+            found = db.execute("SELECT * FROM collections WHERE state = 'live' AND name_key = ?",
+                               (text.casefold(),)).fetchone()
         if not found and SHORT_ID.fullmatch(text.lower()):
             found = db.execute("SELECT * FROM collections WHERE state = 'live' AND substr(collection_id, 1, 8) = ?",
                                (text.lower(),)).fetchone()
