@@ -898,3 +898,78 @@ A failing test comes first, then the change. One commit for each group.
 5. **L8.** The docs say that `read_webpage` also gives a document that `/library add` saved from that address in another format, such as Markdown: it is in the library already, so nothing is downloaded or converted.
 6. **L9, the sending mark.** Migration `0011` adds `service_sending` to both item tables. It is set inside the lock of fix 2, before the upload, and cleared when the task id is saved. An attempt that finds the mark and no task sends the item to needs review: "The app stopped while it sent this file to Docling Serve, so the server may have it already. Retry sends it again." The mark is cleared at that review, so Retry is the approval to send again. Test: a stop before the task id is saved gives needs review with 0 new uploads; Retry gives 1 upload.
 7. **Record.** §22 tells how each fix was done, with its tests and commit. The flaky `test_stop_and_resume` is run many times after fix 2.
+
+---
+
+## 22. Post-implementation: the fixes of §21
+
+27 December 2026 · Commits `ec72169` to `6c3b3aa` on `library-add` · For each fix, the test came first and failed, then the change made it pass.
+
+### 22.1 Result for each finding
+
+| ID | Result | Regression test | Commit |
+| --- | --- | --- | --- |
+| **L5** | Fixed | `test_library_more`: `test_a_failed_item_gives_the_model_no_key_or_folder`, `test_names_for_a_model`; `test_jobs`: `test_the_model_gets_no_paths` (rewritten) | `ec72169` |
+| **L10** | Fixed | `test_library_more`: `test_stop_wins_over_a_binding_and_waits_for_a_publication`; `test_docling_serve`: `test_stop_after_the_copy_sends_nothing` | `5e8a819` |
+| **L2** | Fixed | `test_docling_serve`: `test_a_job_from_before_migration_10_sends_nothing` | `36c1f6d` |
+| **L6** | Fixed | `test_library_more`: `test_delete_moves_only_what_the_confirmation_showed` (2 more cases) | `4a4ba2c` |
+| **L8** | Docs | – | `26be13f` |
+| **L9** | Fixed | `test_docling_serve`: `test_a_crash_during_the_upload_needs_review` | `6c3b3aa` |
+| **L12, L13, L14, L15, L16, L17** | Still deferred (§21.2) | – | – |
+
+Corrections to §19.1: L10 was a real defect, not "disputed". L2 and L5 were only partly fixed by `b27392a` and `a959c20`.
+
+### 22.2 How each fix was done
+
+**L5: fixed texts for the model, not a filter (`ec72169`).**
+
+- `jobs.last_name(locator)` gives the last name of a path or an address. An address is parsed with `urlsplit`: the last part of its path, decoded, without query or fragment, or its host if the path is empty. A path is split on `/` and `\`, so spaces and Windows paths work. `LibraryAdd.describe_items` uses it for `name`, and so does the "first copy" reason of L11.
+- `Jobs.items_page` gives the `code` of each item too.
+- `tools.MODEL_REASONS` has a fixed text for each error code, such as `docling` → "Docling could not convert this file.". An unknown code gives "It failed. The user can see why in /jobs." The model never gets the text of an error.
+- `tools.message_for_model` passes a job message only if the app writes it itself: "Nothing to do.", "Cancelled.", "Not started within 24 hours." and "Scanning… N files". Any other message becomes "The scan failed. The user can see why in /jobs." for a failed job, else "The user can see it in /jobs.".
+- `tools.title_for_model` uses `last_name` for the first part of a `library_add` title. A `library_reconvert` title names documents, and stays.
+- `without_paths` and its patterns are gone.
+- Tests: a real web item, `…/private/notes.md?token=FAKE_SECRET`, and a local file in `~/Project Atlas/private/deep/`, both failing in the worker with an error that holds both kinds of path. Through the real `describe_items` and `list_jobs`, for the list and one job, the serialized output has no token, no folder name, no `/Users` and no host. `/jobs` still shows the whole reason. `test_names_for_a_model` checks `last_name` on 8 cases.
+
+**L10: Stop and side effects take one lock (`5e8a819`).**
+
+- `Item.gate` is a lock for each running item. `Jobs.side_effect(item)` holds it, reads the job and the item in the catalogue, and raises `ItemFailed("Stopped.", "stopped")` unless Stop is not set, the job runs, the item runs, and its generation is this attempt's.
+- These steps run inside it: the upload to Docling Serve with the save of its task id (also the second upload after `TaskGone`); `link_source` with the first-copy check and `record` (binding and collection); `publish_source` with `record`; `publish_reconverted` with the save of `result_number`. A staged folder that was not published goes to the trash as `stopped_`.
+- `Jobs.stop` writes the stopped state first, then sets `stopped` and ends the worker for each running item of the job, then takes each item's lock once. A step that checked before the write holds the lock, and Stop waits for it (§5). A step that checks after the write sees the stopped job, and does nothing. An item that was given out just before Stop, but was not in `running` yet, also sees the stopped job.
+- `finish_item` is not changed: a step that ended before Stop makes the item done, and a stopped step makes it stopped.
+- The approved revision is not checked again: it can change only before Start.
+- Tests: Stop at the end of `copy_checked` gives 0 uploads, a stopped item and no document. Stop after `check_file` of a copy with `--collection` gives a stopped item, 1 source and an empty collection. Stop during a held `publish_source` is still waiting 0.3 s later, and returns after the release; the item is done. After a new `Jobs` on the same catalogue, both jobs are stopped, and so are their items.
+- `test_stop_and_resume` passed 30 times out of 30 after this change.
+
+**L2: an address must be saved (`36c1f6d`).**
+
+- `convert_on_serve` needs the job's saved `service_url`, and it must be the address in `/services` now. Without one: needs review, "This job was planned before the app kept the approved address of Docling Serve. The file was not sent. Add it again to see the address in an overview." (code `service_unapproved`). The check comes before a saved task is used, so a resume asks no server for a task.
+- Retry does not approve an address: the retried item needs review again.
+- `0010_approved_server.sql` is not changed, because its checksum is in each catalogue.
+- Test: an add job and a reconvert job are planned on server A. Then the catalogue goes back to migration 9: the columns of 0010 and 0011 are dropped, and their records are deleted. The add item gets a saved task on server B, and `/services` names B. A new `AssetStore` applies 0010 and 0011. Both items need review, also after Retry, and the fake servers got no file and no task.
+- The data of the test was made by the current code, then the columns were dropped: it is a migration-9 catalogue in its tables, not one made by the app at migration 9.
+
+**L6 (`4a4ba2c`).** `/api/library/delete` without `check` needs `expected` as an object: else "The confirmation didn't say which versions it showed. Nothing was moved. Ask again." Tests: `expected` missing and `null` after v2 was added to a v1 preview; both versions stay. The store method keeps `expected` optional, for the one-version delete of the Library and for tests.
+
+**L8 (`26be13f`).** `docs/tools.md` says that `read_webpage` gives a document that `/library add` saved from that address in any format: you added it, so nothing is downloaded or converted, and `read_document` could read it too.
+
+**L9: the sending mark (`6c3b3aa`).**
+
+- Migration `0011_service_sending.sql` adds `service_sending` (0 or 1) to `library_add_items` and `library_reconvert_items`.
+- Inside the side-effect lock, the item sets the mark, uploads, and saves the task id with the mark cleared. If the upload raises an error, the app knows that it failed, and clears the mark. Only a crash or a kill leaves it.
+- An attempt that finds the mark and no task clears the mark and needs review: "The app stopped while it sent this file to Docling Serve, so the server may have it already. Retry sends it again." (code `service_sending`). So Retry is the approval to send again.
+- **Different from §21.3:** a timeout after the file was sent, but before the answer, clears the mark too. The server may have the file then, but the app is still running, and the item is tried again as before.
+- Test: a fake `submit` uploads the file, then raises a `BaseException`, so the item stays running in the catalogue, as after a crash. The mark was 1 during the upload. After a new `Jobs` (`recover`), the item needs review with no second upload. Retry gives 1 more upload, the job is done, and the mark is 0.
+
+### 22.3 Checks
+
+- 160 Python tests (1 skipped), 54 npm tests and the strict MkDocs build pass.
+- The fixes were not run in the app with a real Docling Serve. All tests use fake servers and temporary homes.
+- Migration 11 is applied to your data home the next time the app starts. The app makes a backup of the catalogue before it applies a migration.
+
+### 22.4 Still open
+
+- L12: a "partial" mark in the Library, the viewer and what the model reads.
+- L16: a free-space check before each conversion, and a pause when space is low.
+- L13, L14, L15, L17.
+- The flaky `test_stop_and_resume` on the macOS runner of CI.
