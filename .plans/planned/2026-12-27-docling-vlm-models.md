@@ -166,3 +166,25 @@ For the standard pipeline, `model_repo` and `model_revision` name the layout mod
 - Should a **default model** be settable in `/services`, so that `--model` is not needed each time? It is not in this plan, because a silent default makes conversions harder to compare.
 - Should `/library add` of a file that is in the library **with another model** convert it again, instead of linking? This plan says no: use `--again` or `reconvert`.
 - Should the **API presets** (Ollama, such as `deepseek_ocr`) be allowed later? They would send page images to a server, which needs the same approval as Docling Serve.
+
+## 6. Follow-up review · 27 December 2026
+
+### Resolve before implementation
+
+1. **Test `--vlm` on a clean install.** The PDF backend is in the optional `pdf` group. `converter.convert_file()` also calls `pdf_models.missing()` for every PDF and image, which requires standard weights. Install the VLM runtime and format dependencies, check only the selected pipeline, and use `ImageDocumentBackend` for images as Docling's CLI does. Test an offline PDF and image without `--pdf`, then repeat after plain setup to catch removed groups.
+2. **Make MLX fallback conditional.** Setup can download only MLX weights. If installation fails, use transformers only when its packages and complete weights are ready. Otherwise stop affected items with setup instructions. Never switch to Serve after Start. Run one locked install per job before local VLM work, coordinate access to the shared environment, restart the worker and verify the import. Test failure with and without fallback weights.
+3. **Keep the approved choice stable.** A snapshot directory can be incomplete and `main` can move. Resolve and validate the engine, repository and exact revision for each available choice at scan time. Persist them for Start, resume and retry. Load that snapshot offline or report what changed. Record what actually loaded. Leave unknown revisions empty, including for standard layout weights. Test incomplete caches and a changed revision after scan.
+4. **Verify Serve support.** A server could accept the upload while ignoring an unfamiliar field. Check the VLM and preset contract before sending. If support cannot be established, refuse the route. Distinguish requested settings from confirmed results and leave unreported facts unknown. Test ignored fields, rejected presets and resuming an existing task without resubmission.
+
+### Complete the job and catalogue design
+
+5. **Define when reconversion skips.** Preserve existing behavior without `--model`. For explicit models, compare the selected original's hash and a successful conversion's pipeline, preset, repository and known revision. A partial result or two unknown revisions should not suppress a retry. Define whether engine changes count. Add `--again` to the reconvert parser, help, backend and persisted options. Specify whether library filters match current or historical versions.
+6. **Separate linking from conversion.** `LibraryAdd.examine()` checks the route before hashing, so missing weights can prevent linking known content. Decide links before requiring a converter and recheck at publication. Only selected PDF and image conversions should trigger installation or receive VLM options. Test a mixed job, a link-only job and `--again`.
+7. **Cover both execution paths.** Apply page-based timeouts to the worker and Serve polling, with a bounded fallback for unknown page counts. Key worker reuse by engine and snapshot, and release cached models in both directions, including standard to VLM. Test PDF to image with the same preset for duplicate model loads.
+8. **Use the shared catalogue writer.** Both publication paths reach `assets.write_document_facts()`. Update it and the version readers. Backfill by joining `document_versions` on asset ID and version number. Leave ambiguous historical pipelines unknown. Test add, reconvert, import and migration through the displayed version details.
+
+### Recommendations on §5
+
+Keep model choice explicit, keep linking known content by default, and defer API presets until the overview can identify and obtain approval for the destination receiving page images.
+
+Renumber the second §3.5 to §3.7 and point §3.4's Serve checks to step 5.
