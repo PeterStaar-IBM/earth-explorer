@@ -451,7 +451,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       const number = button(String(table.table), "text-button page-link", () => openPart("table", table.table));
       number.title = "Show the table";
       return openingRow(create("tr", "",
-        create("td", "fold-number", number), create("td", "fold-number", pageLink(table.page)),
+        create("td", "fold-number", number), create("td", "fold-number", pageLink(table.page, { kind: "table", number: table.table })),
         create("td", "fold-size", `${table.rows.toLocaleString("en")} × ${table.columns.toLocaleString("en")}`),
         clamped(table.caption), clamped(header, "model-detail"),
         create("td", "fold-action", saveControl(asset, version, table))), () => openPart("table", table.table));
@@ -516,9 +516,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         "No authors, year or other metadata yet: click Edit, or ask the model to read the first page and fill them in."));
     }
 
-    // The viewer goes to a page of the open document. Showing only the text, it shows the pages too first, and waits
-    // for the viewer to have the document again.
-    async function goToPage(page) {
+    // The viewer goes to a page of the open document, or to a table or picture of it and selects it, as a click on it
+    // does. Showing only the text, it shows the pages too first, and waits for the viewer to have the document again.
+    async function goToPage(page, part = null) {
       if (!opened?.pages) {
         return;
       }
@@ -528,7 +528,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       }
       const reference = opened.reference;
       for (let tries = 0; tries < 30 && opened?.reference === reference; tries += 1) {
-        if (await call("goToPage", page).catch(() => false)) {
+        const done = part ? await call("revealInViewer", part.kind, part.number).catch(() => false) : false;
+        if (done || await call("goToPage", page).catch(() => false)) {
           frame.focus();
           return;
         }
@@ -536,8 +537,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       }
     }
 
-    // A page number that goes to that page in the viewer.
-    const pageLink = (page) => (page ? button(String(page), "text-button page-link", () => goToPage(page)) : "");
+    // A page number that goes to that page in the viewer, and selects the table or picture there.
+    const pageLink = (page, part) => (page ? button(String(page), "text-button page-link", () => goToPage(page, part)) : "");
 
     // A picture or a table of the open document on its own, in place of the document: made from it when shown,
     // never saved. ← goes back to the document; the chat can ask about it (shown below).
@@ -585,8 +586,10 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         const page = shown.page;
         origin.textContent = [`of ${title}`, page ? `page ${page}` : null].filter(Boolean).join(" · ");
         actions.replaceChildren(...(page && opened.pages ? [button("Show in the document", "text-button", () => {
+          // Back in the document with the room for the viewer: the list it came from folds.
           closePart();
-          goToPage(page);
+          fold(null);
+          goToPage(page, { kind, number });
         })] : []));
         if (kind === "picture") {
           const about = (facts.pictures ?? []).find((item) => item.picture === number) ?? {};
@@ -638,7 +641,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
           image.src = data;
         }).catch(() => image.replaceWith(create("span", "model-detail", "No image")));
         const text = clamped(caption);
-        return openingRow(create("tr", "", create("td", "fold-number", String(picture)), create("td", "fold-number", pageLink(page)),
+        return openingRow(create("tr", "", create("td", "fold-number", String(picture)), create("td", "fold-number", pageLink(page, { kind: "picture", number: picture })),
           thumbnail, text, create("td", "", ...labels.map((label) => create("span", "picture-label", label.replaceAll("_", " "))))),
           () => openPart("picture", picture));
       });

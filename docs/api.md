@@ -148,6 +148,7 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `library:delete` | `deleteDocument(id, version)` | `POST /api/library/delete` |
 | `library:metadata` | `editMetadata(document, set, remove)` | `POST /api/library/metadata` |
 | `viewer:goToPage` | `goToPage(page)` | The DocLang viewer in the Library goes to a page: its own `goToPage()` runs in its frame |
+| `viewer:reveal` | `revealInViewer(kind, number)` | The viewer goes to table or picture N and selects it, as a click on it: its own `revealElement()` runs on the Nth `<table>` or `<picture>` of the markup |
 | `library:addFiles` | `addFiles(request)` | `POST /api/library/add` with `sources` |
 | `library:deleteDocuments` | `deleteDocuments(body)` | `POST /api/library/delete` with `ids` |
 | `library:reconvert` | `reconvert(body)` | `POST /api/library/reconvert` |
@@ -164,4 +165,4 @@ A collection is named by its name (case not counted) or the first 8 characters o
 
 ## The DocLang viewer
 
-The viewer is served by the main process at `doclang-viewer://viewer/`, from `vendor/doclang-viewer/` only, with a Content-Security-Policy that reaches nothing outside that folder (`src/frontend/main/viewer-protocol.js`). The Library view loads it in a frame and gives it the document with `postMessage`. The viewer takes no message to go to a page, so `viewer:goToPage` runs its `goToPage()` in its frame, with a whole page number only.
+The viewer is served by the main process at `doclang-viewer://viewer/`, from `vendor/doclang-viewer/` only, with a Content-Security-Policy that reaches nothing outside that folder (`src/frontend/main/viewer-protocol.js`). The Library view loads it in a frame and gives it the document with `postMessage`. The viewer takes no message to go to a page, so `viewer:goToPage` runs its `goToPage()` in its frame, with a whole page number only, and `viewer:reveal` its `revealElement()` on the Nth `<table>` or `<picture>`, with `table` or `picture` and a whole number only.

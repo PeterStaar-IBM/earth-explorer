@@ -166,17 +166,34 @@ function registerHandlers(backend) {
   handle("library:vlmModels", () => backend.vlmModels());
   handle("library:add", ([url]) => backend.addDocument(url));
   handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
-  // The DocLang viewer in the Library goes to a page, such as the page of a picture. The viewer takes no message
-  // for that, so its own goToPage() runs in its frame: only a whole page number goes in.
-  handle("viewer:goToPage", async ([page], contents) => {
-    if (!Number.isInteger(page) || page < 1) {
-      throw new Error("Give a page number.");
-    }
+  // The DocLang viewer in the Library goes to a page, or to a table or a picture of the document and selects it, as a
+  // click on it does. The viewer takes no message for that, so its own goToPage() or revealElement() runs in its
+  // frame: only a whole number and one of two names go in. The Nth <table> or <picture> of the markup is table or
+  // picture N, as read_document numbers them.
+  const viewerFrame = (contents) => {
     const frame = contents.mainFrame.framesInSubtree.find((each) => each.url.startsWith("doclang-viewer://viewer/"));
     if (!frame) {
       throw new Error("No document is open.");
     }
-    return frame.executeJavaScript(`typeof goToPage === "function" && state ? (goToPage(${page}), true) : false`);
+    return frame;
+  };
+  handle("viewer:goToPage", async ([page], contents) => {
+    if (!Number.isInteger(page) || page < 1) {
+      throw new Error("Give a page number.");
+    }
+    return viewerFrame(contents).executeJavaScript(`typeof goToPage === "function" && state ? (goToPage(${page}), true) : false`);
+  });
+  handle("viewer:reveal", async ([kind, number], contents) => {
+    if (!["table", "picture"].includes(kind) || !Number.isInteger(number) || number < 1) {
+      throw new Error("Give a table or a picture by its number.");
+    }
+    return viewerFrame(contents).executeJavaScript(`(() => {
+      if (typeof revealElement !== "function" || !state?.docRoot) return false;
+      const element = state.docRoot.getElementsByTagNameNS("*", "${kind}")[${number - 1}];
+      if (!element) return false;
+      revealElement(element);
+      return true;
+    })()`);
   });
   handle("library:metadata", ([document, set, remove]) => backend.editMetadata(document, set, remove));
   // Files and folders: the backend resolves and checks each path itself.
