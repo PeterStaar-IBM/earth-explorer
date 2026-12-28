@@ -16,6 +16,9 @@ from earth_explorer.editing import checked_columns
 from earth_explorer.settings import AppError
 
 
+SMITH, JONES = {"last_name": "Smith", "first_name": "A."}, {"last_name": "Jones", "first_name": "B."}
+
+
 class DocumentMetadataTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -47,12 +50,12 @@ class DocumentMetadataTest(unittest.TestCase):
         before = self.files()
         content, summary = self.edit({"document": reference(asset, version), "set": {
             "title": "Lekhwair Field, Mender-Lekhwair Arch, Oman", "year": "2006", "entry_type": "Article",
-            "journal": "GeoArabia", "authors": ["A. Smith", "B. Jones", "B. Jones "]}})
+            "journal": "GeoArabia", "authors": ["A. Smith", "Jones, B."]}})
         self.assertEqual(summary, "Changed 1 document")
         self.assertEqual(content["documents"][0]["title"], "Lekhwair Field, Mender-Lekhwair Arch, Oman")
         read = self.assets.read(asset["id"])
         self.assertEqual((read["title"], read["title_set"]), ("Lekhwair Field, Mender-Lekhwair Arch, Oman", True))
-        self.assertEqual(read["metadata"], {"entry_type": "article", "authors": ["A. Smith", "B. Jones"],
+        self.assertEqual(read["metadata"], {"entry_type": "article", "authors": [SMITH, JONES],
                                             "year": 2006, "journal": "GeoArabia"})
         # The content is as the converter made it: the same files, and the version keeps the title it read.
         self.assertEqual(self.files(), before)
@@ -68,7 +71,7 @@ class DocumentMetadataTest(unittest.TestCase):
                          ("Field Evaluation Report", False, False))
         history = document_metadata.history(self.assets.catalogue, asset["id"])
         self.assertEqual([(item["field"], item["old"], item["new"]) for item in history[:2]],
-                         [("authors", ["A. Smith", "B. Jones"], None),
+                         [("authors", [SMITH, JONES], None),
                           ("title", "Lekhwair Field, Mender-Lekhwair Arch, Oman", None)])
         self.assertEqual(len(history), 7)
 
@@ -88,7 +91,10 @@ class DocumentMetadataTest(unittest.TestCase):
                       {"document": asset["id"], "set": {"basins": ["Tarim"]}},
                       {"document": asset["id"], "set": {"title": " "}},
                       {"document": asset["id"], "set": {"title": "x" * 301}},
-                      {"document": asset["id"], "set": {"authors": [f"author {n}" for n in range(51)]}},
+                      {"document": asset["id"], "set": {"authors": [f"author {n}" for n in range(501)]}},
+                      {"document": asset["id"], "set": {"authors": [{"last_name": "Smith", "orcid": "12345"}]}},
+                      {"document": asset["id"], "set": {"authors": [{"first_name": "Anna"}]}},
+                      {"document": asset["id"], "set": {"authors": [{"last_name": "Smith", "email": "a@b.c"}]}},
                       {"document": asset["id"], "set": {"year": 2000}, "remove": ["year"]},
                       {"document": asset["id"], "remove": ["text"]},
                       {"document": asset["id"]},
@@ -113,6 +119,13 @@ class DocumentMetadataTest(unittest.TestCase):
         types = script[script.index("const ENTRY_TYPES = ["):script.index("];", script.index("const ENTRY_TYPES = ["))]
         self.assertEqual(tuple(re.findall(r'"(\w+)"', types)), document_metadata.ENTRY_TYPES)
 
+    def test_authors_that_were_names_read_as_authors(self):
+        asset, _ = self.document("names")
+        self.assets.catalogue.write(lambda db: db.execute(
+            "INSERT INTO document_metadata VALUES (?, 'authors', '[\"A. Smith\", \"Jones, B.\"]', 'model', '2026-12-27')",
+            (asset["id"],)))
+        self.assertEqual(self.assets.read(asset["id"])["metadata"]["authors"], [SMITH, JONES])
+
     def test_a_field_that_is_no_longer_offered_stays_but_is_not_shown(self):
         # Fields such as basins came before the BibTeX ones: what was set stays in the catalogue, unseen.
         asset, _ = self.document("birba")
@@ -127,8 +140,20 @@ class DocumentMetadataTest(unittest.TestCase):
     def test_affiliations_and_a_long_list_of_references(self):
         asset, version = self.document("references")
         cited = [f"Author {n}, A., {1950 + n % 70}. A paper about carbonates; part {n}. GeoArabia {n}, 1-20." for n in range(300)]
-        self.edit({"document": reference(asset, version), "set": {
-            "affiliations": ["Sultan Qaboos University, Muscat, Oman"], "references": cited}})
+        authors = [{"last_name": "Müller", "first_name": "Anna", "orcid": "https://orcid.org/0000-0002-1825-0097",
+                    "affiliations": ["ETH Zurich, 8092 Zurich, Switzerland.", "University Hospital Zurich."],
+                    "equal_contribution": True, "corresponding": False},
+                   {"last_name": "Jones", "affiliations": ["University Hospital Zurich.", " University Hospital Zurich. "]}]
+        self.edit({"document": reference(asset, version), "set": {"authors": authors, "references": cited}})
+        stored = self.assets.read(asset["id"])["metadata"]["authors"]
+        # Each author keeps their own affiliations: the list of all of them comes from the authors.
+        self.assertEqual(stored, [
+            {"last_name": "Müller", "first_name": "Anna", "orcid": "0000-0002-1825-0097",
+             "affiliations": ["ETH Zurich, 8092 Zurich, Switzerland.", "University Hospital Zurich."], "equal_contribution": True},
+            {"last_name": "Jones", "affiliations": ["University Hospital Zurich."]}])
+        self.assertEqual(document_metadata.affiliations(stored),
+                         ["ETH Zurich, 8092 Zurich, Switzerland.", "University Hospital Zurich."])
+        self.assertEqual(document_metadata.author_names(stored), ["Anna Müller", "Jones"])
         self.assertEqual(self.assets.read(asset["id"])["metadata"]["references"], cited)
         # A list shows the model how many there are, not each one.
         listed, _ = asyncio.run(tools.list_assets(self.box, {"kind": "documents"}, lambda _: None))

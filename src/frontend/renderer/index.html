@@ -147,16 +147,29 @@
                 <h3></h3>
                 <p class="model-detail detail-origin"></p>
               </div>
-              <button id="edit-document" type="button" class="text-button" title="The title and details, never the content">Edit</button>
               <div class="document-show" role="group" aria-label="Show">
                 <button type="button" data-show="pages">Pages</button>
                 <button type="button" data-show="text">Text</button>
                 <button type="button" data-show="both">Both</button>
               </div>
             </div>
-            <div class="document-reference"></div>
-            <details class="detail-about document-about"></details>
-            <details class="document-tables"><summary></summary><div class="document-table-list"></div></details>
+            <!-- Folded below the bar, next to each other: one opens at a time. -->
+            <div class="document-folds">
+              <span class="fold-group">
+                <button type="button" class="fold" data-fold="metadata" aria-expanded="false">Metadata</button>
+                <button id="edit-document" type="button" class="text-button" title="The title and metadata, never the content">Edit</button>
+              </span>
+              <button type="button" class="fold" data-fold="tables" aria-expanded="false"></button>
+              <button type="button" class="fold" data-fold="pictures" aria-expanded="false"></button>
+              <button type="button" class="fold" data-fold="details" aria-expanded="false">Details</button>
+            </div>
+            <div class="fold-panel document-reference" data-panel="metadata" hidden></div>
+            <div class="fold-panel" data-panel="tables" hidden>
+              <p class="model-detail">Save one as a table to query it, chart it or edit it.</p>
+              <div class="document-table-list"></div>
+            </div>
+            <div class="fold-panel document-pictures" data-panel="pictures" hidden></div>
+            <div class="fold-panel document-about" data-panel="details" hidden></div>
             <iframe class="document-viewer" title="DocLang viewer"></iframe>
           </div>
         </section>

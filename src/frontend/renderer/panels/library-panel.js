@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex } = (() => {
+const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -127,13 +127,13 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
   };
 
   // The metadata of a document (document_metadata.py, in the same order): its field, its name, and its kind: a
-  // text, a long text, a year, a list, written with semicolons, a list with one item on each line, or a choice. What
-  // a BibTeX entry needs, and the affiliations and references.
+  // text, a long text, a year, a list, written with semicolons, a list with one item on each line, a choice, or the
+  // authors. What a BibTeX entry needs, and the references.
   const ENTRY_TYPES = ["article", "book", "inbook", "incollection", "inproceedings", "proceedings", "phdthesis",
     "mastersthesis", "techreport", "manual", "unpublished", "misc"];
   const METADATA_FIELDS = [
     ["title", "Title", "text"], ["entry_type", "Type", "choice"], ["subtitle", "Subtitle", "text"],
-    ["authors", "Authors", "list"], ["affiliations", "Affiliations", "list"], ["editors", "Editors", "list"], ["year", "Year", "year"], ["month", "Month", "text"],
+    ["authors", "Authors", "authors"], ["editors", "Editors", "list"], ["year", "Year", "year"], ["month", "Month", "text"],
     ["journal", "Journal", "text"], ["booktitle", "Book or proceedings", "text"], ["publisher", "Publisher", "text"],
     ["address", "Place", "text"], ["volume", "Volume", "text"], ["number", "Number", "text"],
     ["pages", "Page range", "text"], ["edition", "Edition", "text"], ["series", "Series", "text"],
@@ -143,17 +143,54 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     ["note", "Note", "long"], ["references", "References", "lines"],
   ];
 
+  // An author (document_metadata.py), as PubMed has them: { last_name, first_name, orcid, affiliations,
+  // equal_contribution, corresponding }. "Anna Müller".
+  const authorName = (author) => [author.first_name, author.last_name].filter(Boolean).join(" ");
+
+  // The affiliations of all authors, each once and numbered in the order they first come, and for each author the
+  // numbers of theirs.
+  function affiliationsOf(authors = []) {
+    const affiliations = [];
+    const numbers = authors.map((author) => (author.affiliations ?? []).map((text) => {
+      if (!affiliations.includes(text)) {
+        affiliations.push(text);
+      }
+      return affiliations.indexOf(text) + 1;
+    }));
+    return { affiliations, numbers };
+  }
+
+  // An author as the form and the backend have them: without empty parts.
+  function cleanAuthor(author) {
+    const clean = {};
+    for (const key of ["last_name", "first_name", "orcid"]) {
+      const text = (author[key] ?? "").replace(/\s+/g, " ").trim();
+      if (text) {
+        clean[key] = text;
+      }
+    }
+    const affiliations = [...new Set((author.affiliations ?? []).map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean))];
+    if (affiliations.length) {
+      clean.affiliations = affiliations;
+    }
+    for (const key of ["equal_contribution", "corresponding"]) {
+      if (author[key]) {
+        clean[key] = true;
+      }
+    }
+    return clean;
+  }
+
   // A BibTeX entry of a document from its title and metadata. The key is the first author's last name, the year
   // and the first word of the title, such as smith2006lekhwair.
   function bibtex(title, metadata = {}) {
     const plain = (text) => (text ?? "").normalize("NFKD").replace(/[^A-Za-z0-9]/g, "").toLowerCase();
-    const lastName = (name) => (name.includes(",") ? name.split(",")[0] : name.trim().split(/\s+/).at(-1));
     const firstWord = (title ?? "").split(/\s+/).map(plain).find((word) => word.length > 3) ?? "";
-    const key = [plain(lastName(metadata.authors?.[0] ?? "")), metadata.year ?? "", firstWord].join("") || "document";
+    const key = [plain(metadata.authors?.[0]?.last_name), metadata.year ?? "", firstWord].join("") || "document";
     const escape = (text) => String(text).replace(/([&%$#_])/g, "\\$1");
     const fields = [
       ["title", [title, metadata.subtitle].filter(Boolean).join(": ")],
-      ["author", metadata.authors?.join(" and ")], ["editor", metadata.editors?.join(" and ")],
+      ["author", metadata.authors?.map((author) => [author.last_name, author.first_name].filter(Boolean).join(", ")).join(" and ")], ["editor", metadata.editors?.join(" and ")],
       ...["year", "month", "journal", "booktitle", "publisher", "address", "volume", "number"]
         .map((field) => [field, metadata[field]]),
       ["pages", metadata.pages?.replace(/\s*[-–—]+\s*/g, "--")],
@@ -174,6 +211,18 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     const remove = [];
     for (const [field, , kind] of METADATA_FIELDS) {
       if (!(field in written)) {
+        continue;
+      }
+      if (kind === "authors") {
+        const authors = written[field].map(cleanAuthor).filter((author) => Object.keys(author).length);
+        const had = (current[field] ?? []).map(cleanAuthor);
+        if (!authors.length) {
+          if (had.length) {
+            remove.push(field);
+          }
+        } else if (JSON.stringify(authors) !== JSON.stringify(had)) {
+          set[field] = authors;
+        }
         continue;
       }
       const text = written[field].trim();
@@ -203,6 +252,22 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     let openAsset = null;
     let openVersion = null;
     const editButton = details.querySelector("#edit-document");
+    // Metadata, tables, pictures and Details, folded next to each other below the bar: one opens at a time.
+    const folds = [...details.querySelectorAll(".fold")];
+    const panel = (name) => details.querySelector(`[data-panel="${name}"]`);
+    function fold(name, open = null) {
+      for (const each of folds) {
+        const opening = each.dataset.fold === name && (open ?? each.getAttribute("aria-expanded") !== "true");
+        each.setAttribute("aria-expanded", String(opening));
+        panel(each.dataset.fold).hidden = !opening;
+        if (opening && each.dataset.fold === "pictures") {
+          drawPictures();
+        }
+      }
+    }
+    for (const each of folds) {
+      each.addEventListener("click", () => fold(each.dataset.fold));
+    }
     // The open document, and what the viewer shows of it: its pages, its text or both.
     let opened = null;
     // The pages, tables and pictures of the open version, for the bar and Details.
@@ -369,10 +434,32 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
 
     const METADATA_NAMES = Object.fromEntries(METADATA_FIELDS.map(([field, name]) => [field, name]));
 
-    // What the document is: its metadata (the BibTeX fields, its affiliations and references), always shown below
-    // the bar, as names and values. The title is in the bar.
+    // The authors as a line, "Anna Müller¹ ², Bob Jones²", each with a link to their ORCID, then the affiliations
+    // numbered below.
+    function drawAuthors(authors) {
+      const { affiliations, numbers } = affiliationsOf(authors);
+      const line = create("p", "author-line");
+      authors.forEach((author, index) => {
+        const marks = [...numbers[index], ...(author.equal_contribution ? ["*"] : []), ...(author.corresponding ? ["✉"] : [])];
+        line.append(...(index ? [", "] : []), create("span", "author-name", authorName(author)),
+          ...(marks.length ? [create("sup", "", marks.join(" "))] : []));
+        if (author.orcid) {
+          line.append(" ", Object.assign(create("a", "source-link orcid", "ORCID"), {
+            href: `https://orcid.org/${author.orcid}`, target: "_blank", rel: "noopener noreferrer", title: author.orcid,
+          }));
+        }
+      });
+      const notes = [authors.some((author) => author.equal_contribution) ? "* equal contribution" : null,
+        authors.some((author) => author.corresponding) ? "✉ corresponding author" : null].filter(Boolean);
+      return [line,
+        ...(affiliations.length ? [create("ol", "affiliation-list", ...affiliations.map((text) => create("li", "", text)))] : []),
+        ...(notes.length ? [create("p", "model-detail", notes.join(" · "))] : [])];
+    }
+
+    // The metadata of the open document: the BibTeX fields and the references, as names and values. The title is
+    // in the bar.
     function drawReference(asset) {
-      const box = details.querySelector(".document-reference");
+      const box = panel("metadata");
       const metadata = asset.metadata ?? {};
       const table = create("dl", "detail-table");
       for (const [field, name, kind] of METADATA_FIELDS) {
@@ -381,21 +468,43 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
           continue;
         }
         let shown;
-        if (field === "references") {
+        if (kind === "authors") {
+          shown = drawAuthors(value);
+        } else if (field === "references") {
           const list = create("ol", "reference-list", ...value.map((item) => create("li", "", item)));
-          shown = create("details", "", create("summary", "", count(value.length, "reference")), list);
+          shown = [create("details", "", create("summary", "", count(value.length, "reference")), list)];
         } else if (field === "doi" || field === "url") {
-          shown = Object.assign(create("a", "source-link", value), {
+          shown = [Object.assign(create("a", "source-link", value), {
             href: field === "doi" ? `https://doi.org/${value.replace(/^https?:\/\/(dx\.)?doi\.org\//, "")}` : value,
             target: "_blank", rel: "noopener noreferrer",
-          });
+          })];
         } else {
-          shown = Array.isArray(value) ? value.join(field === "affiliations" ? "; " : ", ") : String(value);
+          shown = [Array.isArray(value) ? value.join(", ") : String(value)];
         }
-        table.append(create("dt", "", name), create("dd", kind === "long" ? "long-value" : "", shown));
+        table.append(create("dt", "", name), create("dd", kind === "long" ? "long-value" : "", ...shown));
       }
       box.replaceChildren(table.children.length ? table : create("p", "model-detail",
-        "No authors, year or other details yet: click Edit, or ask the model to read the first page and fill them in."));
+        "No authors, year or other metadata yet: click Edit, or ask the model to read the first page and fill them in."));
+    }
+
+    // The pictures of the open document, drawn the first time they are shown: each with its number, page and caption.
+    function drawPictures() {
+      const box = panel("pictures");
+      if (box.dataset.drawn === opened?.reference) {
+        return;
+      }
+      box.dataset.drawn = opened?.reference ?? "";
+      const reference = opened?.reference;
+      box.replaceChildren(...(facts.pictures ?? []).map(({ picture, page, caption }) => {
+        const image = create("img", "");
+        image.alt = caption ?? `Picture ${picture}`;
+        image.loading = "lazy";
+        call("picture", reference, picture).then(({ image: data }) => {
+          image.src = data;
+        }).catch(() => image.replaceWith(create("span", "model-detail", "No image")));
+        return create("figure", "document-picture", image,
+          create("figcaption", "", `Picture ${picture}${page ? `, page ${page}` : ""}${caption ? `: ${caption}` : ""}`));
+      }));
     }
 
     // Details, folded: where it came from, how it was made, its versions, sessions and collections, and the BibTeX.
@@ -411,7 +520,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         ["Format", (version.format ?? "").toUpperCase()],
         ["Pages", version.pages ? version.pages.toLocaleString("en") : null],
         ["Tables", version.tables ? version.tables.toLocaleString("en") : null],
-        ["Pictures", facts.pictures ? facts.pictures.toLocaleString("en") : null],
+        ["Pictures", facts.pictures?.length ? facts.pictures.length.toLocaleString("en") : null],
         ["Size", formatSize(version.bytes)],
         ["Read", dateTime(version.created)],
         ["Converted with", made.text],
@@ -431,13 +540,11 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       heading.title = title;
       details.querySelector(".detail-origin").textContent = [`read ${dateTime(version.created)}`,
         `version ${version.number}`, formatSize(version.bytes), facts.pages ? count(facts.pages, "page") : null,
-        facts.tables ? count(facts.tables, "table") : null, facts.pictures ? count(facts.pictures, "picture") : null,
       ].filter(Boolean).join(" · ");
-      drawReference(asset);
-      const about = details.querySelector(".document-about");
-      const wasOpen = about.open;
-      detailsBox({ box: about, rows: aboutDocument(asset, version, facts) });
-      about.open = wasOpen;
+      if (!panel("metadata").querySelector(".metadata-form")) {
+        drawReference(asset);
+      }
+      panel("details").replaceChildren(detailsBox({ rows: aboutDocument(asset, version, facts) }).querySelector("dl"));
       openAsset = asset;
       openVersion = version;
     }
@@ -453,13 +560,17 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         message.textContent = "";
         // The open version's own title: an older version can differ from the document now.
         facts = { pages, tables: tables.length, pictures };
-        details.querySelector(".document-about").open = false;
+        fold(null);
+        panel("metadata").replaceChildren();
         drawAbout(asset, version, facts);
-        details.querySelector(".metadata-form")?.remove();
-        const tableBox = details.querySelector(".document-tables");
-        tableBox.hidden = !tables.length;
-        tableBox.querySelector("summary").textContent = `${count(tables.length, "table")}: save one as a table to query it, chart it or edit it`;
-        tableBox.querySelector(".document-table-list").replaceChildren(...tables.map((table) => drawTable(asset, version, table)));
+        const tableFold = folds.find((each) => each.dataset.fold === "tables");
+        tableFold.hidden = !tables.length;
+        tableFold.textContent = count(tables.length, "table");
+        details.querySelector(".document-table-list").replaceChildren(...tables.map((table) => drawTable(asset, version, table)));
+        const pictureFold = folds.find((each) => each.dataset.fold === "pictures");
+        pictureFold.hidden = !pictures.length;
+        pictureFold.textContent = count(pictures.length, "picture");
+        delete panel("pictures").dataset.drawn;
         // A PDF opens on its pages and its text side by side, another document on its pages. One without page
         // images has only its text, so there is no choice.
         opened = { name, data, pages, reference: version.reference };
@@ -489,6 +600,41 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     back.addEventListener("click", backToList);
 
     // The title and metadata of the open document, as a form below the bar. Never its content.
+    // The authors in the form: one row each, with names, ORCID, affiliations (with semicolons) and two marks; ↑ moves
+    // one up, × takes it away. value() gives them as the backend has them.
+    function authorsEditor(authors) {
+      const rows = create("div", "author-rows");
+      const field = (author, key, label, width) => Object.assign(create("input", width), {
+        type: "text", value: key === "affiliations" ? (author.affiliations ?? []).join("; ") : author[key] ?? "",
+        placeholder: label, maxLength: key === "affiliations" ? 3000 : 100, ariaLabel: label, name: `author-${key}`,
+      });
+      const mark = (author, key, label) => {
+        const box = Object.assign(create("input", ""), { type: "checkbox", checked: Boolean(author[key]), name: `author-${key}` });
+        return create("label", "author-mark", box, label);
+      };
+      function addRow(author = {}) {
+        const row = create("div", "author-row",
+          field(author, "first_name", "First name", ""), field(author, "last_name", "Last name", ""),
+          field(author, "orcid", "ORCID", ""), field(author, "affiliations", "Affiliations, with semicolons", "wide-input"),
+          mark(author, "equal_contribution", "Equal"), mark(author, "corresponding", "Corresponding"),
+          button("↑", "text-button", () => row.previousElementSibling?.before(row)),
+          button("×", "text-button", () => row.remove()));
+        rows.append(row);
+        return row;
+      }
+      authors.forEach((author) => addRow(author));
+      const add = button("Add an author", "text-button", () => addRow().querySelector("input").focus());
+      const value = () => [...rows.children].map((row) => {
+        const read = (key) => row.querySelector(`[name="author-${key}"]`);
+        return {
+          first_name: read("first_name").value, last_name: read("last_name").value, orcid: read("orcid").value,
+          affiliations: read("affiliations").value.split(";"),
+          equal_contribution: read("equal_contribution").checked, corresponding: read("corresponding").checked,
+        };
+      });
+      return { element: create("div", "authors-editor", rows, add), value };
+    }
+
     function metadataForm(asset, version) {
       const current = { ...asset.metadata, ...(asset.title_set ? { title: asset.title } : {}) };
       const form = create("form", "server-form metadata-form");
@@ -496,6 +642,11 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       const inputs = {};
       const labels = METADATA_FIELDS.map(([field, name, kind]) => {
         const value = current[field];
+        if (kind === "authors") {
+          const editor = authorsEditor(value ?? []);
+          inputs[field] = editor;
+          return create("div", "wide author-field", create("span", "", name), editor.element);
+        }
         const input = create(kind === "long" || kind === "lines" ? "textarea" : kind === "choice" ? "select" : "input", "");
         if (kind === "choice") {
           input.append(create("option", "", ""), ...ENTRY_TYPES.map((type) => create("option", "", type)));
@@ -528,20 +679,21 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         return create("label", ["long", "lines"].includes(kind) || field === "title" ? "wide" : "", `${name} `, input);
       });
       const save = Object.assign(create("button", "", "Save"), { type: "submit" });
-      const status = create("p", "model-detail", "Only the title and these details change, never the content. "
+      const status = create("p", "model-detail", "Only the title and the metadata change, never the content. "
         + "Every change is kept.");
+      const close = () => drawReference(openAsset);
       form.append(
-        create("h3", "", "Title and details"),
         create("div", "metadata-fields", ...labels),
         status,
-        create("div", "form-actions", button("Cancel", "secondary", () => form.remove()), save),
+        create("div", "form-actions", button("Cancel", "secondary", close), save),
       );
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        const written = Object.fromEntries(Object.entries(inputs).map(([field, input]) => [field, input.value]));
+        const written = Object.fromEntries(Object.entries(inputs).map(([field, input]) =>
+          [field, typeof input.value === "function" ? input.value() : input.value]));
         const { set, remove } = metadataChanges(current, written);
         if (!Object.keys(set).length && !remove.length) {
-          form.remove();
+          close();
           return;
         }
         save.disabled = true;
@@ -565,9 +717,10 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       if (!openAsset) {
         return;
       }
-      details.querySelector(".metadata-form")?.remove();
+      // The form takes the place of the metadata, in its fold.
       const form = metadataForm(openAsset, openVersion);
-      details.querySelector(".detail-bar").after(form);
+      panel("metadata").replaceChildren(form);
+      fold("metadata", true);
       form.querySelector("input").focus();
     }
     editButton.addEventListener("click", editMetadata);
@@ -838,9 +991,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     return parts.length ? `Only the documents whose current version was made with ${parts.join(" and ")}` : "";
   }
 
-  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex };
+  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex };
+  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 }

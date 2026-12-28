@@ -17,15 +17,17 @@ from earth_explorer.store.database import Catalogue, now
 
 # The fields: the ones that a BibTeX entry needs. A text, a year, a list of texts, or one of a few choices (the entry
 # type). Each with a short description for the model.
-TEXT, YEAR, LIST, CHOICE = "text", "year", "list", "choice"
+TEXT, YEAR, LIST, CHOICE, AUTHORS = "text", "year", "list", "choice", "authors"
 ENTRY_TYPES = ("article", "book", "inbook", "incollection", "inproceedings", "proceedings", "phdthesis",
                "mastersthesis", "techreport", "manual", "unpublished", "misc")
 FIELDS: dict[str, tuple[str, str]] = {
     "title": (TEXT, "The title, such as 'Lekhwair Field, Mender-Lekhwair Arch, Oman'"),
     "entry_type": (CHOICE, "The kind of document, as a BibTeX entry type: " + ", ".join(ENTRY_TYPES)),
     "subtitle": (TEXT, "A subtitle"),
-    "authors": (LIST, "The authors, such as ['A. Smith', 'B. Jones']"),
-    "affiliations": (LIST, "The institutions of the authors, such as ['Sultan Qaboos University, Muscat, Oman']"),
+    "authors": (AUTHORS, "The authors in their order, each with last_name, first_name and, when the document shows "
+                         "them, orcid, affiliations (each one in full, as written), equal_contribution and "
+                         "corresponding, such as [{'last_name': 'Müller', 'first_name': 'Anna', 'affiliations': "
+                         "['Department of Biology, ETH Zurich, 8092 Zurich, Switzerland']}]"),
     "editors": (LIST, "The editors, of a book or proceedings"),
     "year": (YEAR, "The year of publication, such as 2006"),
     "month": (TEXT, "The month of publication, such as March"),
@@ -56,7 +58,73 @@ LONGEST = {"title": 300, "subtitle": 300, "booktitle": 300, "url": 1000, "summar
 LONGEST_TEXT = 200
 MOST_ITEMS = 50
 # A list of references is longer, and so is each item.
-LIST_LIMITS = {"references": (1000, 1000), "affiliations": (50, 300)}
+LIST_LIMITS = {"references": (1000, 1000)}
+# An author, as PubMed has them: names, an ORCID, and the affiliations of this author.
+MOST_AUTHORS, MOST_AFFILIATIONS, LONGEST_NAME, LONGEST_AFFILIATION = 500, 20, 100, 300
+AUTHOR_KEYS = ("last_name", "first_name", "orcid", "affiliations", "equal_contribution", "corresponding")
+ORCID = re.compile(r"(?:https?://orcid\.org/)?(\d{4}-\d{4}-\d{4}-\d{3}[\dX])", re.IGNORECASE)
+
+
+def parsed_name(name: str) -> dict[str, str]:
+    """An author written as a name, such as 'Anna Müller' or 'Müller, A.': the last name and the first."""
+    name = " ".join(name.split())
+    if "," in name:
+        last, first = (part.strip() for part in name.split(",", 1))
+    else:
+        first, _, last = name.rpartition(" ")
+    return {"last_name": last or first, **({"first_name": first} if first and last else {})}
+
+
+def checked_author(item: Any) -> dict[str, Any]:
+    if isinstance(item, str):
+        item = parsed_name(item)
+    if not isinstance(item, dict) or set(item) - set(AUTHOR_KEYS):
+        raise AppError(f"An author is an object with {', '.join(AUTHOR_KEYS)}, or a name.")
+    author: dict[str, Any] = {}
+    for key in ("last_name", "first_name"):
+        value = item.get(key)
+        if value is None or (isinstance(value, str) and not value.strip() and key == "first_name"):
+            continue
+        if not isinstance(value, str) or not value.strip() or len(value.strip()) > LONGEST_NAME:
+            raise AppError(f"{key} of an author is a text of at most {LONGEST_NAME} characters.")
+        author[key] = " ".join(value.split())
+    if "last_name" not in author:
+        raise AppError("Each author has a last_name (or the name of a group).")
+    if item.get("orcid"):
+        match = ORCID.fullmatch(str(item["orcid"]).strip())
+        if not match:
+            raise AppError("orcid is such as 0000-0002-1825-0097.")
+        author["orcid"] = match.group(1).upper()
+    affiliations = item.get("affiliations") or []
+    if isinstance(affiliations, str):
+        affiliations = [affiliations]
+    if not isinstance(affiliations, list) or not all(isinstance(text, str) for text in affiliations):
+        raise AppError("affiliations of an author is a list of texts.")
+    affiliations = list(dict.fromkeys(" ".join(text.split()) for text in affiliations if text.strip()))
+    if len(affiliations) > MOST_AFFILIATIONS or any(len(text) > LONGEST_AFFILIATION for text in affiliations):
+        raise AppError(f"An author has at most {MOST_AFFILIATIONS} affiliations of at most {LONGEST_AFFILIATION} characters.")
+    if affiliations:
+        author["affiliations"] = affiliations
+    for key in ("equal_contribution", "corresponding"):
+        if item.get(key) not in (None, False, True):
+            raise AppError(f"{key} is true or false.")
+        if item.get(key):
+            author[key] = True
+    return author
+
+
+def author_name(author: dict[str, Any]) -> str:
+    """'Anna Müller'."""
+    return " ".join(part for part in (author.get("first_name"), author["last_name"]) if part)
+
+
+def author_names(authors: list[dict[str, Any]]) -> list[str]:
+    return [author_name(author) for author in authors]
+
+
+def affiliations(authors: list[dict[str, Any]]) -> list[str]:
+    """All affiliations of the authors, each once, in the order they first come."""
+    return list(dict.fromkeys(text for author in authors for text in author.get("affiliations", [])))
 MOST_DOCUMENTS = 50
 SHORT_ID = re.compile(r"[0-9a-f]{8}")
 FULL_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -67,6 +135,11 @@ def checked(field: Any, value: Any) -> Any:
     if field not in FIELDS:
         raise AppError(f"{field} is not a field. The fields are {', '.join(FIELDS)}.")
     kind, _ = FIELDS[field]
+    if kind == AUTHORS:
+        items = [value] if isinstance(value, (str, dict)) else value
+        if not isinstance(items, list) or not 1 <= len(items) <= MOST_AUTHORS:
+            raise AppError(f"authors is a list of 1 to {MOST_AUTHORS} authors.")
+        return [checked_author(item) for item in items]
     if kind == CHOICE:
         choice = value.strip().lower() if isinstance(value, str) else value
         if choice not in ENTRY_TYPES:
@@ -119,7 +192,11 @@ def read(db: sqlite3.Connection, asset_ids: list[str]) -> dict[str, dict[str, An
     found: dict[str, dict[str, Any]] = {}
     for row in db.execute("SELECT asset_id, field, value FROM document_metadata WHERE asset_id IN "
                           "(SELECT value FROM json_each(?))", (json.dumps(asset_ids),)):
-        found.setdefault(row["asset_id"], {})[row["field"]] = json.loads(row["value"])
+        value = json.loads(row["value"])
+        if row["field"] == "authors":
+            # Authors set before they had their own affiliations were names: 'A. Smith'.
+            value = [parsed_name(item) if isinstance(item, str) else item for item in value]
+        found.setdefault(row["asset_id"], {})[row["field"]] = value
     return {asset_id: {field: values[field] for field in FIELDS if field in values} for asset_id, values in found.items()}
 
 

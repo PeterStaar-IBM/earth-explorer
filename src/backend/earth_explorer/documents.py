@@ -329,9 +329,11 @@ class Library:
             })
         return found
 
-    def pictures(self, path: Path) -> int:
-        """How many pictures with an image the document has, as read_document numbers them."""
-        return sum(1 for picture in self.document(path).pictures if has_image(picture))
+    def pictures(self, path: Path) -> list[dict[str, Any]]:
+        """The pictures with an image, each with its number (as read_document numbers them), page and caption."""
+        document = self.document(path)
+        return [{"picture": number, "page": page_of(picture), "caption": clean(picture.caption_text(document) or "")[:300] or None}
+                for number, picture in enumerate(document.pictures, 1) if has_image(picture)]
 
     def table(self, path: Path, number: int) -> list[list[str]]:
         """The rows of a table, the first one being its header."""

@@ -1832,6 +1832,17 @@ METADATA_TYPES = {
     document_metadata.TEXT: {"type": "string"}, document_metadata.YEAR: {"type": "integer"},
     document_metadata.LIST: {"type": "array", "items": {"type": "string"}},
     document_metadata.CHOICE: {"type": "string", "enum": list(document_metadata.ENTRY_TYPES)},
+    document_metadata.AUTHORS: {"type": "array", "items": {
+        "type": "object", "required": ["last_name"],
+        "properties": {
+            "last_name": {"type": "string", "description": "The family name, or the name of a group"},
+            "first_name": {"type": "string", "description": "The given names, or the initials, as written"},
+            "orcid": {"type": "string", "description": "Such as 0000-0002-1825-0097"},
+            "affiliations": {"type": "array", "items": {"type": "string"},
+                             "description": "The affiliations of this author, each in full, as written"},
+            "equal_contribution": {"type": "boolean"}, "corresponding": {"type": "boolean"},
+        },
+    }},
 }
 
 
@@ -2241,8 +2252,9 @@ TOOLS = {tool.name: tool for tool in (
         ". It never changes the content: the text, pages, pictures and tables stay as the converter made them, and "
         "removing the title gives back the one it read. Use it when the user asks to give documents a title or "
         "metadata, after reading what the document says with read_document: write only what the document shows. "
-        "Up to 50 documents at a time; list_assets shows their metadata. affiliations and references come from the "
-        "document itself: references from its list of references, often on its last pages.",
+        "Up to 50 documents at a time; list_assets shows their metadata. Give each author with "
+        "the affiliations that the document gives this author (by its numbers or marks), and references from its list "
+        "of references, often on its last pages.",
         {
             "documents": {
                 "type": "array", "description": "The documents and what to change in each",
