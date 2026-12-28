@@ -326,7 +326,11 @@ class Jobs:
     def scan(self, job_no: int) -> None:
         try:
             with self.catalogue.reading() as db:
-                kind = self.kinds[db.execute("SELECT kind FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0]]
+                kind_name, state = db.execute("SELECT kind, state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()
+            # give_out() may give out a scan that has just ended: its job is no longer scanning, and is left alone.
+            if state != "scanning":
+                return
+            kind = self.kinds[kind_name]
             kind.plan(self, job_no)
 
             def done(db: sqlite3.Connection) -> None:
@@ -345,7 +349,13 @@ class Jobs:
             self.name_later(job_no)
         except Exception as error:
             message = str(error) if isinstance(error, AppError) else f"The scan failed: {type(error).__name__}: {error}"
-            self.catalogue.write(lambda db: change_job(db, job_no, state="failed", ended=now(), message=message[:500]))
+
+            def failed(db: sqlite3.Connection) -> None:
+                # Only a job that is still scanning: one that was cancelled, or scanned already, keeps its state.
+                if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] == "scanning":
+                    change_job(db, job_no, state="failed", ended=now(), message=message[:500])
+
+            self.catalogue.write(failed)
         finally:
             self.scanning.discard(job_no)
             self.wake()

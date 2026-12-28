@@ -42,6 +42,11 @@ class FakeWork:
         )
 
     def plan(self, jobs, job_no):
+        # A test gives the request right after create(), and the runner may scan before that: wait for it.
+        for _ in range(200):
+            if job_no in self.requests:
+                break
+            time.sleep(0.01)
         request = self.requests[job_no]
         if request == "fail":
             raise AppError("The folder is gone.")
@@ -377,6 +382,19 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.jobs.wait(job_no, ("cancelled",)), "cancelled")
         self.assertEqual(self.jobs.read(job_no)["message"], "Not started within 24 hours.")
 
+    def test_a_second_scan_of_a_scanned_job_changes_nothing(self):
+        # The runner reads the scanning jobs, then checks the ones in progress: a scan that ends in between was given
+        # out again, added its items twice, and failed the job (IntegrityError). It must change nothing.
+        job_no = self.ask(["a", "b"])
+        self.assertEqual(self.jobs.wait(job_no), "waiting_for_start")
+        self.jobs.scan(job_no)
+        job = self.jobs.read(job_no)
+        self.assertEqual((job["state"], job["counts"]), ("waiting_for_start", {"planned": 2}))
+        # A scan that fails after the job left scanning does not fail it either.
+        self.work.requests[job_no] = "fail"
+        self.jobs.scan(job_no)
+        self.assertEqual(self.jobs.read(job_no)["state"], "waiting_for_start")
+
     def test_lists_in_pages(self):
         numbers = [self.ask(["a"]) for _ in range(3)] + [self.ask(["a"], self.other)]
         for job_no in numbers:
@@ -395,7 +413,8 @@ class JobsTest(unittest.TestCase):
             self.jobs.read(999)
         # Clear finished jobs hides them in the views; they stay.
         self.jobs.cancel(numbers[0])
-        self.assertEqual(self.jobs.hide_finished(), 1)
+        states = [(job["number"], job["state"], job.get("message")) for job in self.jobs.list_page()["jobs"]]
+        self.assertEqual(self.jobs.hide_finished(), 1, states)
         self.assertNotIn(numbers[0], [job["number"] for job in self.jobs.list_page()["jobs"]])
         self.assertIn(numbers[0], [job["number"] for job in self.jobs.list_page(hidden=True)["jobs"]])
 
