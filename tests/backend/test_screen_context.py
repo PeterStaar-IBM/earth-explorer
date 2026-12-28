@@ -88,9 +88,6 @@ class ScreenContextTest(unittest.TestCase):
             ready("jobs", "detail", job="7"),
             ready("sessions", "detail", session="../" + SENTINEL),
             ready("globe", "map", assets=["12345678_v1"] * 21),
-            {"document": "12345678_v1", "picture": 1, "table": 2},
-            {"document": "12345678_v1", "extra": SENTINEL},
-            {"picture": 3},
         ]
         for screen in wrong:
             with self.subTest(screen=screen):
@@ -251,21 +248,20 @@ class ScreenContextTest(unittest.TestCase):
         self.assertIn("x" * 199 + "…", long)
         self.assertNotIn("x" * 201, long)
 
-    # What the window sends until step 2
+    # The shapes before version 1
 
-    def test_the_old_shapes_still_work(self):
+    def test_the_old_shapes_are_no_longer_understood(self):
         page, version = self.document("tarim", tables=1)
         shown = reference(page, version)
         table, table_version = self.table("Basins")
-        old = self.resolve({"document": shown, "table": 1})
-        self.assertTrue(old.legacy)
-        self.assertIn("looking at table 1 of this document", old.note)
-        self.assertNotIn("looking at", self.resolve({"document": shown, "table": "1"}).note)
-        self.assertIn("Basins", self.resolve({"table": reference(table, table_version)}).note)
-        # Not there, or of the other kind: no note, as before.
-        for screen in ({"document": reference(table, table_version)}, {"table": shown}, {"document": 7}, "x"):
-            self.assertEqual(self.resolve(screen).note, "")
-        self.assertEqual(models.screen_note(self.box, {"document": shown}), old.note.split(" The user is looking")[0])
+        for screen in ({"document": shown}, {"document": shown, "table": 1}, {"table": reference(table, table_version)},
+                       {"document": shown, "extra": SENTINEL}, {"picture": 3}):
+            with self.subTest(screen=screen):
+                context = self.resolve(screen)
+                self.assertEqual((context.outcome, context.note), ("unsupported", ""))
+                self.assertNotIn(SENTINEL, json.dumps(context.trace()))
+        self.assertEqual(models.screen_note(self.box, ready("library", "document", document=shown)),
+                         self.resolve(ready("library", "document", document=shown)).note)
 
 
 if __name__ == "__main__":

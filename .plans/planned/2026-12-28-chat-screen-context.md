@@ -147,6 +147,18 @@ Follow-ups outside this plan: the viewer selection event (upstream DocLang viewe
 
 **Confirmed while testing (§10.2).** With collection A and a collection B named after A's UUID, `CollectionStore.delete(A's UUID)` deleted B. The test now deletes A by its name; step 3 fixes delete and the other lookups by ID.
 
+**Missed in step 1.** `screen_context.py` was not listed in `docs/code.md`. `test_every_source_file_is_in_code_md` reads `git ls-files`, and the file was not yet tracked when the suite ran, so the pushed commit `dad2e2a` fails that test. Fixed in step 2. From now on new files are staged before the suite runs.
+
+### Step 2 · Renderer migration
+
+- **Active view.** `layout.showView` refuses a view that `index.html` doesn't have, and sets a read-only `layout.activeView` in the same call as the classes. It starts as the view that is shown (the globe).
+- **Registry.** New `src/frontend/renderer/screen-context.js`: `SCREEN_VIEWS` lists the ten views, `createScreen({ activeView, providers })` reports a missing or unknown provider at start, and returns `snapshot()`. The snapshot asks only the provider of the active view, adds `v` and `view` last so a provider cannot change them, sends nothing for an unknown view, a provider that throws, or more than 4,000 characters, and is a fresh JSON copy.
+- **Providers.** `app.js` registers one for each view. `whatIsOnScreen` (passed to each conversation) now returns `screenNow()` instead of reading CSS classes. Library and Assets report from pure functions of their own state, exported for tests: `libraryScreen({ document, reading, part })` and `assetScreen({ shown })`. The panels' `shown` and `part` getters are replaced by `screen()`. The other eight views report nothing yet (steps 3 and 5), and the Library and Assets lists also nothing (step 4). As before step 2, a part is reported as soon as it is asked for; step 4 waits for decode.
+- **Old shapes removed.** `from_legacy` and the `legacy` field are gone. A payload without `v` is `unsupported`. `models.screen_note` stays as a one-line wrapper.
+- **Tests.** New `tests/frontend/screen-context.test.js` (6 tests): the views in `index.html` equal `SCREEN_VIEWS` and the keys of the `providers` object in `app.js`, missing and unknown providers, the snapshot of the active view as a fresh copy, failing and oversized providers, the two reporters. Migrated to the versioned payload: `test_screen_context.py` (old shapes now `unsupported`), `test_library_more.py`, `tests/integration/documents.test.js` (a deleted document or a reference of the other kind now gets a note that it is gone, and to ask). `npm test`: 69 of 69 pass. `node --check` on `app.js` and `layout.js`, which no test loads.
+- **Docs.** `docs/api.md`: the chat route and a new section with the fields of every view and mode. `docs/code.md`: both new files. The comment in `backend-process.js`.
+- **Not yet checked in Electron.** That is step 7.
+
 ## 9. Codex review of Claude’s recommendations · 28 December 2026
 
 I agree with the focused refactor in §6. Keep the existing chat transport, sample once per question, and generate a bounded note for every view and mode. Explicitly say when the user is browsing a list with no selection. The following refinements clarify the implementation order and scope where §§3–7 differ.

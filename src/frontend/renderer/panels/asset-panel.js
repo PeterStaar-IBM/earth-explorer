@@ -1,5 +1,5 @@
 // The Assets view: every saved dataset, with its versions and the sessions that use it.
-const { createAssetPanel } = (() => {
+const { createAssetPanel, assetScreen } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -353,8 +353,18 @@ const { createAssetPanel } = (() => {
       return listAssets();
     }
 
-    return { load, open, get unsaved() { return table.unsaved; }, get shown() { return shown; } };
+    return { load, open, get unsaved() { return table.unsaved; }, screen: () => assetScreen({ shown }) };
   }
 
-  return { createAssetPanel };
+  // What the Assets view shows, for the chat (screen-context.js): the saved table that is open, by its version. Null
+  // for the list (step 4 of the plan of the chat's screen context).
+  function assetScreen({ shown }) {
+    return shown ? { mode: "table", status: "ready", asset: shown } : null;
+  }
+
+  return { createAssetPanel, assetScreen };
 })();
+
+if (typeof module !== "undefined") {
+  module.exports = { assetScreen };
+}

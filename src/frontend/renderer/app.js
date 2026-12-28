@@ -649,15 +649,21 @@ async function boot() {
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
     onAddFiles: (request) => addToLibrary(request).catch(showError),
   });
-  // The document or table that is open left of the chat, so that the model knows what "this document" means.
+  // What is open left of the chat, taken once for each question, so that the model knows what "this document"
+  // means (screen-context.js). Each view reports from its own panel.
+  const nothing = () => null;
+  const screenNow = screenContext.createScreen({
+    activeView: () => layout.activeView,
+    providers: {
+      library: () => libraryPanel.screen(),
+      assets: () => assetPanel.screen(),
+      // Steps 3 and 5 of the plan of the chat's screen context: these views report nothing yet.
+      globe: nothing, models: nothing, services: nothing, tools: nothing, sessions: nothing, jobs: nothing,
+      collections: nothing, diagnostics: nothing,
+    },
+  });
   function whatIsOnScreen() {
-    if (!libraryView.classList.contains("hidden-view") && libraryPanel.shown) {
-      return { document: libraryPanel.shown, ...libraryPanel.part };
-    }
-    if (!assetsView.classList.contains("hidden-view") && assetPanel.shown) {
-      return { table: assetPanel.shown };
-    }
-    return null;
+    return screenNow();
   }
 
   function showLibrary() {

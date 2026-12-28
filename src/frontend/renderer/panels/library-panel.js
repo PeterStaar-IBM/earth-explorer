@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
+const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -1131,12 +1131,26 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       drawAbout(asset, version, facts);
     }
 
-    // The reference of the open document, for the chat, or null.
-    // What the chat is told is on screen: the open document, and a picture or a table of it shown on its own.
+    // What the chat is told is on screen (screen-context.js): the open document, and a picture or a table of it
+    // shown on its own.
     return {
       load, open, refresh,
-      get shown() { return opened?.reference ?? null; },
-      get part() { return opened && shownPart ? shownPart : null; },
+      screen: () => libraryScreen({ document: opened?.reference, reading: show, part: opened ? shownPart : null }),
+    };
+  }
+
+  // What the Library shows, for the chat, from the panel's own state: the open document version, how it is read,
+  // and a picture or table of it on its own ({ picture: 3 }). Null while no document is open (the list: step 4 of the
+  // plan of the chat's screen context).
+  function libraryScreen({ document, reading, part }) {
+    if (!document) {
+      return null;
+    }
+    const [kind, number] = Object.entries(part ?? {})[0] ?? [];
+    return {
+      mode: "document", status: "ready", document,
+      ...(["pages", "text", "both"].includes(reading) ? { reading } : {}),
+      ...(kind ? { part: { kind, number, display: "standalone" } } : {}),
     };
   }
 
@@ -1146,9 +1160,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     return parts.length ? `Only the documents whose current version was made with ${parts.join(" and ")}` : "";
   }
 
-  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
+  return { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
+  module.exports = { libraryScreen, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 }

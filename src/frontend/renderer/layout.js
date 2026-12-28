@@ -9,12 +9,19 @@ const layout = (() => {
   const shell = document.querySelector(".app-shell");
   const divider = document.getElementById("divider");
   const views = [...document.querySelectorAll(".view")];
+  const nameOf = (view) => view.id.replace(/-view$/, "");
+  // The view on the left, set together with the classes that show it: what the chat is told is on screen.
+  let active = nameOf(views.find((view) => !view.classList.contains("hidden-view")) ?? views[0]);
 
   function showView(name) {
+    if (!views.some((view) => nameOf(view) === name)) {
+      throw new Error(`There is no view called “${name}”.`);
+    }
     for (const view of views) {
       // The globe stays laid out while hidden, so that it keeps its size and camera.
-      view.classList.toggle("hidden-view", view.id !== `${name}-view`);
+      view.classList.toggle("hidden-view", nameOf(view) !== name);
     }
+    active = name;
   }
 
   let wanted = DEFAULT_CHAT_WIDTH;
@@ -66,5 +73,5 @@ const layout = (() => {
   }
   applyChatWidth();
 
-  return { showView };
+  return { showView, get activeView() { return active; } };
 })();

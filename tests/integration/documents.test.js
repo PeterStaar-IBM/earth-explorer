@@ -234,12 +234,19 @@ test("Wikidata queries, web search and web pages become tables and documents", {
     await backend.chat("Test", [{ role: "user", content: "who wrote this?" }], () => {}, null, undefined, screen);
     return chats.at(-1).messages[0].content;
   };
+  const ready = (view, mode, fields) => ({ v: 1, view, mode, status: "ready", ...fields });
   const shown = `${left.assets[0].id.slice(0, 8)}_v1`;
-  assert.match(await told({ document: shown }),
+  assert.match(await told(ready("library", "document", { document: shown })),
     new RegExp(`reading the document "${left.assets[0].title}" \\(document_id ${shown}\\)\\. .*read_document`));
-  assert.match(await told({ table: ages.asset_id }), new RegExp(`the table ".*" \\(asset_id ${ages.asset_id}, \\d+ rows\\)`));
-  // A reference that is not there, or of the other kind, says nothing.
-  for (const screen of [{ document: document }, { document: ages.asset_id }, { table: shown }, { document: 7 }, "x"]) {
+  assert.match(await told(ready("assets", "table", { asset: ages.asset_id })),
+    new RegExp(`the table ".*" \\(asset_id ${ages.asset_id}, \\d+ rows\\)`));
+  // A document that was deleted, or a reference of the other kind, is not there: the model is told so, and to ask.
+  for (const screen of [ready("library", "document", { document }), ready("library", "document", { document: ages.asset_id }),
+    ready("assets", "table", { asset: shown })]) {
+    assert.match(await told(screen), /On screen now, the user had a .* that is no longer .* ask which one/);
+  }
+  // A payload that breaks the contract, or the shape from before version 1, says nothing.
+  for (const screen of [ready("library", "document", { document: 7 }), { document: shown }, { table: ages.asset_id }, "x"]) {
     assert.doesNotMatch(await told(screen), /On screen now/);
   }
   // /services checks a search with "earth".

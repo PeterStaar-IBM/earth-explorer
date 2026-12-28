@@ -247,11 +247,13 @@ class LibraryMoreTest(unittest.TestCase):
         self.assertNotEqual(old["title"], new["title"])
         box = tools.Toolbox(None, None, self.assets)
         reference = tools.reference(notes, old)
-        self.assertIn(f"the document \"{old['title']}\" (document_id {reference}", models.screen_note(box, {"document": reference}))
+        shown = {"v": 1, "view": "library", "mode": "document", "status": "ready", "document": reference}
+        self.assertIn(f"the document \"{old['title']}\" (document_id {reference}", models.screen_note(box, shown))
         # A picture or a table of it on its own only when the version has it: this one has no pictures, so only the
         # document is on screen (test_screen_context.py has a picture that is there).
-        self.assertNotIn("looking at", models.screen_note(box, {"document": reference, "picture": 3}))
-        self.assertNotIn("looking at", models.screen_note(box, {"document": reference, "table": "3"}))
+        picture = {**shown, "part": {"kind": "picture", "number": 3, "display": "standalone"}}
+        self.assertNotIn("looking at", models.screen_note(box, picture))
+        self.assertNotIn("looking at", models.screen_note(box, {**shown, "part": {"kind": "table", "number": "3"}}))
         self.assertEqual(tools.describe_document(box, *self.assets.resolve(reference, "unstructured"), 100)["title"], old["title"])
         self.assertEqual(box.document_title(reference), old["title"])
         self.assertEqual(box.document_title(tools.reference(notes, new)), "Bravo")

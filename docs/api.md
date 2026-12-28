@@ -28,7 +28,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/models/use` | `{"name": <model or null>}` | Uses a model, or none |
 | `POST /api/models/thinking` | `{"name": …, "level": …}` | Sets how much a model thinks |
 | `POST /api/models/prepare` | `{"name": …}` | Loads the model and lets it read the system prompt. Streams JSON lines |
-| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"document": "3f0c1a2b_v1"}}` (`screen` is optional: the document or table open left of the chat) | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
+| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"v": 1, "view": "library", "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}}` (`screen` is optional: what is open left of the chat, see [below](#what-is-open-left-of-the-chat)) | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
 
 ### Services and tools
 
@@ -100,6 +100,31 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `POST /api/sessions/read` | `{"file": …}` | All entries of a log |
 | `POST /api/sessions/data` | `{"file": …, "name": …}` | The large data of an entry, as text |
 | `POST /api/sessions/show` | `{"file": …, "name": …}` | The large data of an entry, for the globe |
+
+### What is open left of the chat
+
+`screen` in `POST /api/chat` says what the view left of the chat shows when the question is asked. The window takes it once for each question (`src/frontend/renderer/screen-context.js`); every step of that answer uses it, and a view opened later is for the next question. The backend checks it and looks it up (`src/backend/earth_explorer/screen_context.py`), and the model gets one note, such as *the user is viewing the collection "ocr-models" (collection_id 594f977b-…, 27 documents, 0 tables)*.
+
+Each payload has `"v": 1`, `view`, `mode` and `status` (`loading`, `ready` or `error`). Only a `ready` view has more fields, and only these:
+
+| `view` | `mode` | Fields (**required**) |
+| --- | --- | --- |
+| `globe` | `map` | `place`, `assets` (at most 20 table references) |
+| `collections` | `list` | `topic` |
+| `collections` | `detail`, `edit` | **`collection_id`**: the full UUID |
+| `library` | `list` | `collection_id`, `search`, `model`, `pipeline` |
+| `library` | `document` | **`document`** (`3f0c1a2b_v1`), `reading` (`pages`, `text` or `both`), `part` (`{"kind": "picture" or "table", "number": 3, "display": "standalone"}`) |
+| `assets` | `list` | `collection_id`, `search` |
+| `assets` | `table` | **`asset`** (`3f0c1a2b_v1`) |
+| `jobs` | `list` | `kind` |
+| `jobs` | `detail` | **`job`** (its number), `revision`, `items` (`all` or `failed`) |
+| `sessions` | `list` | – |
+| `sessions` | `detail` | **`session`** |
+| `models`, `services` | `list` / `detail` | `name`, **required** in `detail` |
+| `tools` | `list` | – |
+| `diagnostics` | `log` | – |
+
+A collection is found by its full ID only, never by a name. A document or table is the version named, never the latest in its place; a part counts only if that version has it, or else only the document is on screen. Texts are cut at 200 characters and quoted. Another field, a wrong type or another `v` gives no note. The note only says what "this" means; it never asks the model to change anything.
 
 ## IPC
 

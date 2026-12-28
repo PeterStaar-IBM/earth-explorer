@@ -7,10 +7,8 @@ The app sends a small payload with each question (plan of the chat's screen cont
 
 Each view and mode allows its own fields, and nothing else. The backend checks them, looks each reference up exactly
 (never by name, never the latest version in place of the one shown) and makes one immutable ScreenContext for the
-turn. The note for the model and the entry for the session log both come from it, so they always agree.
-
-Until the window sends this payload, the shapes it sends now are still understood: {"document": ref, "picture": n},
-{"document": ref, "table": n} and {"table": ref}. Step 2 of the plan removes them.
+turn. The note for the model and the entry for the session log both come from it, so they always agree. docs/api.md
+lists the fields of each view and mode.
 """
 
 import json
@@ -153,13 +151,11 @@ class ScreenContext:
     subject: Mapping[str, Any] = MappingProxyType({})
     note: str = ""
     reason: str | None = None
-    legacy: bool = False
 
     def trace(self) -> dict[str, Any]:
         """The `screen` entry of the session log: never the rejected data, only what was checked."""
         fields = {"outcome": self.outcome, "view": self.view, "mode": self.mode, "status": self.status,
-                  "subject": dict(self.subject) or None, "reason": self.reason, "legacy": self.legacy or None,
-                  "note": self.note or None}
+                  "subject": dict(self.subject) or None, "reason": self.reason, "note": self.note or None}
         return {name: value for name, value in fields.items() if value is not None}
 
 
@@ -190,44 +186,17 @@ def checked(screen: Any) -> dict[str, Any]:
     return clean
 
 
-def from_legacy(screen: dict[str, Any]) -> dict[str, Any]:
-    """The payload that the window sends until step 2: a document, maybe with a part, or a saved table."""
-    if set(screen) - {"document", "picture", "table"}:
-        raise Invalid("the payload has unknown fields")
-    if "document" in screen:
-        found: dict[str, Any] = {"view": "library", "mode": "document", "status": "ready",
-                                 "document": asset_reference(screen["document"])}
-        if "picture" in screen and "table" in screen:
-            raise Invalid("a document shows one part at a time")
-        for kind in ("picture", "table"):
-            if kind in screen:
-                try:
-                    found["part"] = {"kind": kind, "number": positive(screen[kind]), "display": "standalone"}
-                except Invalid:
-                    pass  # As before: a part that is not a number is not on screen, the document is.
-        return found
-    if set(screen) == {"table"}:
-        return {"view": "assets", "mode": "table", "status": "ready", "asset": asset_reference(screen["table"])}
-    raise Invalid("the payload names nothing")
-
-
 def resolve(box: Any, screen: Any) -> ScreenContext:
     """One context for one turn. Looks things up in the catalogue: call it outside the event loop."""
     if screen is None:
         return ScreenContext(ABSENT)
-    legacy = isinstance(screen, dict) and "v" not in screen and "view" not in screen
     try:
-        clean = from_legacy(screen) if legacy else checked(screen)
+        clean = checked(screen)
     except Invalid as error:
-        return ScreenContext(INVALID, reason=str(error), legacy=legacy)
+        return ScreenContext(INVALID, reason=str(error))
     except LookupError as error:
         return ScreenContext(UNSUPPORTED, reason=str(error))
-    context = describe(box, clean)
-    if legacy and context.outcome == MISSING:
-        # As before step 1: a document or table that is not there gives no note.
-        return ScreenContext(MISSING, context.view, context.mode, context.status, legacy=True)
-    return ScreenContext(context.outcome, context.view, context.mode, context.status, context.subject, context.note,
-                         context.reason, legacy)
+    return describe(box, clean)
 
 
 # The notes. Names come from the library or from the window: quoted with json.dumps, so they read as data.
