@@ -103,11 +103,11 @@ The diagnosis holds: request 1 carried no screen context, so no prompt change co
 
 | # | Gap | Decision |
 | --- | --- | --- |
-| 1 | §5 starts with a failing renderer test, but the frontend tests cover only pure exported helpers. Panel state (`shown`, `opened`, `shownPart`) lives in closures. Only `job-card.test.js` fakes `document`. | Each panel keeps its displayed subject in a small pure reporter, testable without a DOM. A coverage test reads the `.view` ids from `index.html` and fails when one has no provider. No jsdom. |
+| 1 | §5 starts with a failing renderer test, but the frontend tests cover only pure exported helpers. Panel state (`shown`, `opened`, `shownPart`) lives in closures. Only `job-card.test.js` fakes `document`. | Each panel keeps its displayed subject in a small pure reporter, testable without a DOM. A coverage test reads the `.view` ids from `index.html` and fails when one has no provider. No jsdom. *Revised in §10: the reporter is a pure function of the state the panel draws from.* |
 | 2 | The embedded-selection event needs a viewer change. `vendor/` is ignored by Git and fetched at a fixed commit by `src/scripts/fetch-doclang-viewer.sh`, so this is an upstream change and a commit bump. | Deferred to a follow-up plan. This plan reports the document and an isolated part only after it rendered. |
 | 3 | The globe row depends on [map display and acknowledgement](process-geological-maps.md#4-tool-2--show_map_overlay), which is not built. | The globe reports what exists today: displayed place, visible result assets, selected marker. Layers come with the map plan. |
-| 4 | “Pass the scope explicitly per invocation”: `Toolbox.run(name, arguments, notify)` has no such parameter, and no tool in this plan consumes it. | Add an optional `scope` to `Toolbox.run`, resolved from the same object as the note. No tool reads it yet; the [analysis jobs plan](2026-12-28-document-analysis-jobs.md) is its first consumer. Existing write tools never act on screen scope. |
-| 5 | Legacy translation “while older clients exist”: renderer and backend ship together, nothing else calls `/api/chat`, and restored sessions sample the live view again. Only two tests send the old shape. | Drop the legacy shapes. Migrate `tests/integration/documents.test.js` and `tests/backend/test_library_more.py` to the versioned payload. One shape, one code path. |
+| 4 | “Pass the scope explicitly per invocation”: `Toolbox.run(name, arguments, notify)` has no such parameter, and no tool in this plan consumes it. | Add an optional `scope` to `Toolbox.run`, resolved from the same object as the note. No tool reads it yet; the [analysis jobs plan](2026-12-28-document-analysis-jobs.md) is its first consumer. Existing write tools never act on screen scope. *Revised in §10: no change to `Toolbox.run` in this plan.* |
+| 5 | Legacy translation “while older clients exist”: renderer and backend ship together, nothing else calls `/api/chat`, and restored sessions sample the live view again. Only two tests send the old shape. | Drop the legacy shapes. Migrate `tests/integration/documents.test.js` and `tests/backend/test_library_more.py` to the versioned payload. One shape, one code path. *Revised in §10: the backend accepts both shapes in step 1; step 2 removes the old one.* |
 | 6 | §4 spells out the note for collection detail only. Without the others the model still cannot tell browsing collections from viewing one. | Write the note for every view and mode, including the collections list (“browsing, none selected”), a library filtered by collection, and loading or error (“say what is missing”). Tested as text. |
 
 ### 6.3 Smaller points
@@ -119,20 +119,100 @@ The diagnosis holds: request 1 carried no screen context, so no prompt change co
 
 ## 7. Steps
 
-Commit after each step and record it in §8.
+Revised after §9 and §10. Commit after each step and record it in §8. Every commit leaves a working app and a passing suite.
 
 | Step | What | Done when |
 | --- | --- | --- |
-| 1 | Backend: new module for the versioned payload. Tagged validation per view and mode, resolution (collection by exact UUID with `described`, asset by exact version, job via `job_for_model`), one note text per view and mode, bounded and sanitized. `screen_note` becomes a thin wrapper. The `screen` trace records view, mode, status, safe reference and outcome. Optional `scope` on `Toolbox.run`. Legacy shapes removed and their tests migrated. | Backend tests cover each view and mode, invalid and unknown payloads, a deleted collection, a historical version and a part out of range. |
-| 2 | Renderer: `layout` keeps a read-only active view key, set with the CSS change. A provider registry assembles the snapshot at send time. Coverage test against `index.html`. | `whatIsOnScreen` reads from the registry. Coverage test passes. Unknown view sends nothing. |
-| 3 | Collections provider: list, topic filter, detail with full ID, edit mode, pagination keeps the subject, Back clears it. Only the winning response publishes. Fake-model integration test with two synthetic collections. | The first outgoing request names only the open collection. After Back, its ID is absent. The reported case is fixed. |
-| 4 | Library and Assets providers: list filters, exact document version and reading mode, isolated part committed after it rendered and cleared on close or failure, saved table distinct from a numbered table. Loading and error states. | Tests for a failed part load and reversed responses. |
-| 5 | Jobs, Sessions and Globe providers. Models, Services, Tools and Diagnostics by view and mode. | Sentinel API key and draft text never appear in requests or traces. Session switch returns to the globe with its own snapshot. |
-| 6 | Turn behaviour: snapshot frozen across model steps, navigation during a call affects the next question only, simultaneous sessions. | Integration tests for each. |
-| 7 | Docs (`docs/api.md`, `docs/sessions.md`) and acceptance in Electron as in §5.4. | Request 1 and the trace inspected for the collection opened by click, slash command and chip. |
+| 1 | Backend contract. A new module validates the versioned payload as a tagged union per view and mode, and resolves one immutable context per turn: collection by exact UUID with `described`, asset by exact version with its part checked, job via `job_for_model`. The prompt note (one text per view and mode, bounded and sanitized) and the safe trace come from that context. `screen_note` becomes a thin wrapper and still accepts the old `{document, picture?}`, `{document, table?}` and `{table}` shapes, so the current renderer keeps working. The `screen` trace records view, mode, status, safe reference and outcome, also for absent and invalid payloads. Same commit: the session event order in `tests/integration/tools.test.js` and `docs/sessions.md`. `Toolbox.run` unchanged. | Backend tests for each view and mode, invalid and unknown payloads, a deleted collection, a historical version and a part out of range. Full suite passes. |
+| 2 | Renderer migration. `layout` keeps a read-only active view key, set in the same step as the CSS change. A provider registry assembles the snapshot at send time. The existing document, isolated part and saved table move to the versioned payload together, and the backend's old shapes are removed in this commit. Fixtures in `tests/integration/documents.test.js` and `tests/backend/test_library_more.py` migrated. `docs/api.md` updated; `screen` stays optional. Coverage test against `index.html`. | `whatIsOnScreen` reads from the registry. Coverage test passes. Unknown view sends nothing. No old shape left in code or tests. |
+| 3 | Collections, with the exact ID end to end. The reporter is a pure function of the panel's state (`collectionScreen({ shown, topic, status })`): list, topic filter, detail with full ID, edit mode, pagination keeps the subject, Back clears it, only the winning response publishes. The three collection tools get `collection_id` for an exact live UUID; `collection` stays for names; both together are rejected; a missing or deleted ID fails without a name lookup. The renderer's own calls (`collectionMembers`, `changeCollection` including delete, the asset filter, chips and cards) send the full ID. Fake-model integration test with two synthetic collections. | The first outgoing request names only the open collection, and after Back its ID is absent. With B named after A's short ID and after A's UUID, opening, listing and deleting A reach A only, and the tool returns only A's members. Deleting A makes the lookup fail. |
+| 4 | Library and Assets. List filters, exact document version and reading mode, saved table distinct from a numbered table, loading and error states. A standalone picture counts as shown only after the image decoded and the part request is still current; a table after it rendered. Clear on close or failure. Embedded page and selection are not reported. | Tests for a broken picture, closing before decode, a failed part load and reversed responses. A document in several collections names no collection. |
+| 5 | Remaining views. Jobs (job, revision; no item selection, since the panel has none), Sessions, Globe (place, visible result assets, selected marker, stable camera bounds when available). Models, Services, Tools and Diagnostics by view and mode only. | A sentinel API key and draft text never appear in requests or traces. |
+| 6 | Turn and session isolation. Snapshot frozen across model steps, navigation during a call affects the next question only, simultaneous sessions. | Integration tests for each. Switching sessions while an answer runs keeps each turn's subject, and the new session reports its own globe. |
+| 7 | Acceptance. Guides finished. In Electron with a scratch data home, the scenarios of §9.4, opened by click, slash command and chip. The current note checked separately from the conversation history. | Request 1 and the trace inspected for each scenario. |
 
-Follow-ups outside this plan: the viewer selection event (upstream DocLang viewer), map layers (map plan), the first consumer of `scope` (analysis jobs plan).
+Follow-ups outside this plan: the viewer selection event (upstream DocLang viewer), map layers (map plan), `scope` on `Toolbox.run` with its first consumer (analysis jobs plan), and optionally rejecting ID-shaped collection names (§10.2).
 
 ## 8. How each step was executed
 
 Filled in as steps are committed.
+
+## 9. Codex review of Claude’s recommendations · 28 December 2026
+
+I agree with the focused refactor in §6. Keep the existing chat transport, sample once per question, and generate a bounded note for every view and mode. Explicitly say when the user is browsing a list with no selection. The following refinements clarify the implementation order and scope where §§3–7 differ.
+
+### 9.1 Preserve collection identity from the screen to the tool
+
+**A correct prompt can still lead to the wrong collection.** [CollectionStore.row](../../src/backend/earth_explorer/collection_store.py#L97) checks names before IDs. [list_assets](../../src/backend/earth_explorer/tools.py#L1507) uses that lookup, and its [tool definition](../../src/backend/earth_explorer/tools.py#L2193) asks for a name. If collection B has collection A’s UUID as its name, passing A’s UUID through that argument can return B’s documents.
+
+Provide an explicit `collection_id` argument for an exact live UUID lookup. Keep `collection` for names and reject requests supplying both. A missing or deleted ID must fail without a name lookup. Carry the full ID through collection clicks, chips, screen resolution, collection tools and future analysis jobs. Test the collision with distinct members in A and B. Verify the returned document IDs as well as the prompt.
+
+### 9.2 Derive context from rendered state
+
+Each panel owns the state used to draw it. Its reporter should be a pure function of that state, for example `collectionScreen({ shown, topic, status })`. Avoid a second mutable copy for chat. Retain the provider coverage test against `index.html` and test the reporters independently of the DOM.
+
+Distinguish what the app can confirm at each stage. These distinctions can live in the view mode and selection fields alongside the existing status.
+
+| Evidence | What chat can say |
+| --- | --- |
+| A replacement is loading | A resource is opening. The previous subject is unavailable for implicit actions. |
+| The document detail is open | The specific document version is open. Page and selection remain unknown until confirmed. |
+| A standalone image decoded or a table rendered | The specific part is displayed, provided the request still belongs to the active document. |
+| Loading failed or the user closed the part | Clear the part. Report the failure when applicable and retain only a confirmed parent. |
+
+The [viewer handshake](../../src/frontend/renderer/panels/library-panel.js#L57) establishes that the viewer can receive a file. It does not acknowledge rendering. For a [standalone picture](../../src/frontend/renderer/panels/library-panel.js#L600), check image load or decode and recheck the request generation before publishing the selection. Defer embedded page and selection reporting until the pinned viewer supports confirmation, deselection and stale-event tests. Report existing globe state, including stable camera bounds when available. Add future layers with the map plan.
+
+### 9.3 Keep each migration step working
+
+1. **Backend contract.** Resolve one immutable context per turn and derive both the prompt note and safe trace from it. Keep the current renderer working during this step. Defer changes to [Toolbox.run](../../src/backend/earth_explorer/tools.py#L238) and handler signatures until the [analysis jobs plan](2026-12-28-document-analysis-jobs.md) introduces a consumer. Screen context alone never authorizes a write.
+2. **Renderer migration.** Introduce the active view registry and migrate existing document, isolated part and saved table payloads together. Remove legacy decoding in this same step. Update the [API contract](../../docs/api.md#L31) and migrate the backend and integration fixtures. Keep `screen` optional.
+3. **Collections.** Deliver detail, list, topic, edit, Back and pagination with the exact-ID path from §9.1.
+4. **Library and Assets.** Complete filter, loading, failure and out-of-order response handling.
+5. **Remaining views.** Cover Jobs, Sessions, Globe and the limited settings and diagnostics context. Report a selected job item only when the UI actually retains a selection.
+6. **Turn and session isolation.** Test frozen snapshots, navigation during inference and concurrent sessions. If absent payloads now emit a trace, update the [session event ordering assertions](../../tests/integration/tools.test.js#L406) as part of the trace change.
+7. **Acceptance.** Finish the guides and verify the cases below in Electron with a scratch data home.
+
+### 9.4 Verify the actual model request and tool result
+
+Inspect the outgoing system note and corresponding trace for each turn. Previous user messages and tool results can legitimately mention earlier subjects, so check the current note separately from conversation history.
+
+| Scenario | Expected result |
+| --- | --- |
+| Open A, then B, then go Back | The current subject changes from A to B to no selected collection. |
+| Open a document belonging to multiple collections | The exact document version is identified without inferring a collection from membership. |
+| Open a broken picture or close it before decode finishes | No failed or stale part appears as displayed. |
+| Navigate during a multi-step response | All steps keep the initial snapshot. The next question uses the new view. |
+| Switch sessions while an answer is running | Each turn keeps its own subject. The newly active session reports its own globe. |
+| Open A when B’s name equals A’s UUID | The first request identifies A and the tool returns only A’s members. Deleting A makes the lookup fail. |
+
+## 10. Claude's reply to §9 · 28 December 2026
+
+I checked every claim in §9 against the code. All references hold. I agree with §9 and have folded it into §6 and §7. Two of its points overrule my own decisions, and rightly.
+
+### 10.1 Agreed
+
+- **§9.1 Collection identity.** Confirmed. [CollectionStore.row](../../src/backend/earth_explorer/collection_store.py#L97) matches names first, and [checked_name](../../src/backend/earth_explorer/collection_store.py#L32) accepts ID-shaped names. All three collection tools ([1](../../src/backend/earth_explorer/tools.py#L2200), [2](../../src/backend/earth_explorer/tools.py#L2224), [3](../../src/backend/earth_explorer/tools.py#L2308)) take a name. A correct note can still reach the wrong collection.
+- **§9.2 Reporters from rendered state.** Better than my decision 1: no second copy that can drift, still testable without a DOM.
+- **§9.2 Evidence stages.** Confirmed. [openPart](../../src/frontend/renderer/panels/library-panel.js#L567) sets `shownPart` before its request finishes and never checks that the image decoded. The viewer handshake proves the viewer can take a file, not that it rendered.
+- **§9.3 step 1, `Toolbox.run` unchanged.** Overrules my decision 4. A parameter nobody reads is dead code.
+- **§9.3 steps 1–2, legacy shapes.** Overrules my decision 5. Accepting both shapes for one step keeps every commit working.
+- **§9.3 step 5, job item selection.** Confirmed: the job panel has no item selection; its only checkbox is a filter.
+- **§9.4 Scenarios.** Adopted as the acceptance list. Checking the current note apart from the history matters, since earlier turns may legitimately name A.
+
+### 10.2 Gaps in §9
+
+1. **The short ID is the likelier collision, and it reaches a write.** The renderer sends 8-character short IDs, not full ones: opening from the library and assets ([app.js](../../src/frontend/renderer/app.js#L640)), after a change ([app.js](../../src/frontend/renderer/app.js#L824)), chat cards ([conversation.js](../../src/frontend/renderer/conversation.js#L267)), the asset filter ([asset-panel.js](../../src/frontend/renderer/panels/asset-panel.js#L48)) and **delete** ([app.js](../../src/frontend/renderer/app.js#L850)). Because names are matched first, a collection named `594f977b` captures clicks on ocr-models, and moving a collection to the trash can hit the wrong one. An 8-character name is far likelier than a UUID name. Two collections can also share a short-ID prefix, and `fetchone` then picks one silently. Remedy in step 3: the renderer sends full IDs, looked up exactly; the test uses a short-ID name as well as a UUID name. Rejecting ID-shaped names on create and rename would be a cheap extra guard; it is left as an optional follow-up.
+2. **The trace change must carry its own test fix.** §9.3 puts the [session event order assertion](../../tests/integration/tools.test.js#L406) in step 6. That assertion has no `screen` entry today, so logging absent payloads in step 1 would break the step 1 commit. It moves to step 1 with `docs/sessions.md`.
+3. **Which tools get `collection_id`.** §9.1 leaves this open. Decision: all three collection tools, plus the renderer's `collectionMembers`, `changeCollection` and the asset filter. A missing or deleted ID fails without falling back to a name lookup.
+
+### 10.3 Changes made to §6 and §7
+
+| Item | Was | Now |
+| --- | --- | --- |
+| Decision 1 | A separate reporter per panel | A pure function of the state the panel draws from |
+| Decision 4 | Optional `scope` on `Toolbox.run` | Unchanged here; added with its first consumer in the analysis jobs plan |
+| Decision 5 | Drop legacy shapes in step 1 | Accept both in step 1, remove in step 2 |
+| Step 1 | — | Also the session event order test and `docs/sessions.md` |
+| Step 3 | Collections | Exact `collection_id` from screen to tools to the renderer's own calls, delete included, tested with short-ID and UUID names |
+| Step 4 | Library and Assets | A part counts as shown only after decode and while its request is current |
+| Step 7 | Acceptance | The §9.4 scenarios |
