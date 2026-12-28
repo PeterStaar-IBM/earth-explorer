@@ -382,11 +382,26 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       });
     }
 
+    // A list as a table, with a header row: each row is a list of cells, each a text or nodes.
+    function foldTable(headings, rows, className) {
+      const cell = (tag, content) => create(tag, "", ...(Array.isArray(content) ? content : [content ?? ""]));
+      return create("table", `fold-table ${className}`,
+        create("thead", "", create("tr", "", ...headings.map((heading) => cell("th", heading)))),
+        create("tbody", "", ...rows));
+    }
+
+    // A cell with a text in at most two lines; the whole of it on hover.
+    function clamped(text, className = "") {
+      const cell = create("td", `fold-caption ${className}`, create("div", "", text ?? ""));
+      cell.title = text ?? "";
+      return cell;
+    }
+
+    // A row of the tables of a document: its number, page, size, caption and columns, and Save as table.
     function drawTable(asset, version, table) {
-      const row = create("div", "asset-version");
       const name = tableName(titleOf(asset, version), table);
-      const header = table.header.filter(Boolean).slice(0, 6).join(" · ");
-      const actions = create("span", "server-actions");
+      const header = table.header.filter(Boolean).slice(0, 8).join(" · ");
+      const actions = create("td", "fold-action");
       const save = button("Save as table", "text-button", () => {
         const input = create("input", "");
         input.type = "text";
@@ -420,12 +435,12 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         input.select();
       });
       actions.append(save);
-      row.append(
-        create("span", "", `Table ${table.table}`),
-        create("span", "model-detail", `${count(table.rows, "row")} · ${count(table.columns, "column")}${table.caption ? ` · ${table.caption}` : ""}${header ? ` · ${header}` : ""}`),
-        actions,
-      );
-      return row;
+      const caption = clamped(table.caption);
+      const columns = clamped(header, "model-detail");
+      return create("tr", "",
+        create("td", "fold-number", String(table.table)), create("td", "fold-number", table.page ? String(table.page) : ""),
+        create("td", "fold-size", `${table.rows.toLocaleString("en")} × ${table.columns.toLocaleString("en")}`),
+        caption, columns, actions);
     }
 
     // Details: a table of what the list doesn't show, to read.
@@ -495,16 +510,19 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       }
       box.dataset.drawn = opened?.reference ?? "";
       const reference = opened?.reference;
-      box.replaceChildren(...(facts.pictures ?? []).map(({ picture, page, caption }) => {
+      const rows = (facts.pictures ?? []).map(({ picture, page, caption, labels = [] }) => {
         const image = create("img", "");
         image.alt = caption ?? `Picture ${picture}`;
         image.loading = "lazy";
+        const thumbnail = create("td", "fold-thumbnail", image);
         call("picture", reference, picture).then(({ image: data }) => {
           image.src = data;
         }).catch(() => image.replaceWith(create("span", "model-detail", "No image")));
-        return create("figure", "document-picture", image,
-          create("figcaption", "", `Picture ${picture}${page ? `, page ${page}` : ""}${caption ? `: ${caption}` : ""}`));
-      }));
+        const text = clamped(caption);
+        return create("tr", "", create("td", "fold-number", String(picture)), create("td", "fold-number", page ? String(page) : ""),
+          thumbnail, text, create("td", "", ...labels.map((label) => create("span", "picture-label", label.replaceAll("_", " ")))));
+      });
+      box.replaceChildren(foldTable(["Picture", "Page", "", "Caption", "Classified as"], rows, "picture-rows"));
     }
 
     // Details, folded: where it came from, how it was made, its versions, sessions and collections, and the BibTeX.
@@ -566,7 +584,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         const tableFold = folds.find((each) => each.dataset.fold === "tables");
         tableFold.hidden = !tables.length;
         tableFold.textContent = count(tables.length, "table");
-        details.querySelector(".document-table-list").replaceChildren(...tables.map((table) => drawTable(asset, version, table)));
+        details.querySelector(".document-table-list").replaceChildren(foldTable(
+          ["Table", "Page", "Rows × columns", "Caption", "Columns", ""], tables.map((table) => drawTable(asset, version, table)),
+          "table-rows"));
         const pictureFold = folds.find((each) => each.dataset.fold === "pictures");
         pictureFold.hidden = !pictures.length;
         pictureFold.textContent = count(pictures.length, "picture");

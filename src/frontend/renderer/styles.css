@@ -1154,34 +1154,73 @@ body {
   color: var(--muted);
 }
 
-.document-pictures {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
-  gap: 0.8rem;
-  padding: 0.4rem 0;
-}
-
-.document-picture {
-  margin: 0;
-}
-
-.document-picture img {
-  display: block;
+/* The tables and the pictures of a document, as tables: a number, a page, a short caption, and what to do. */
+.fold-table {
   width: 100%;
-  height: 9rem;
-  object-fit: contain;
-  background: #fff;
-  border-radius: 6px;
+  border-collapse: collapse;
 }
 
-.document-picture figcaption {
-  margin-top: 0.3rem;
+.fold-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-0);
   color: var(--muted);
-  font-size: 0.78rem;
+  font-weight: normal;
+  text-align: left;
+  white-space: nowrap;
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.fold-table td {
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.fold-table .fold-number,
+.fold-table .fold-size {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+/* A caption in at most two lines: the whole of it on hover. */
+.fold-table .fold-caption > div {
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+
+.fold-table td.fold-action {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.fold-action input {
+  width: 16rem;
+  margin-right: 0.3rem;
+}
+
+.fold-thumbnail img {
+  display: block;
+  width: 7rem;
+  height: 4.5rem;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 4px;
+}
+
+.picture-label {
+  display: inline-block;
+  margin: 0 0.3rem 0.2rem 0;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  white-space: nowrap;
 }
 
 /* The authors in the metadata form: one row each. */
@@ -1613,9 +1652,6 @@ code.row-id {
   overflow-wrap: anywhere;
 }
 
-.document-table-list .asset-version input {
-  min-width: 16rem;
-}
 
 /* The DocLang viewer. */
 .document-viewer {
