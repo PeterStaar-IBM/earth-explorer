@@ -2347,3 +2347,11 @@ code.row-id {
 .job-card-links button:hover {
   text-decoration: underline;
 }
+
+/* Continue, under an answer that stopped at the most steps with tools. */
+.msg.continue-answer {
+  align-self: flex-start;
+  padding: 0;
+  background: none;
+  border: none;
+}

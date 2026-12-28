@@ -4,6 +4,8 @@ const STARTING_MESSAGE = "Starting the geocoding service…";
 const HOME_VIEW = { longitude: 0, latitude: 15, height: 22_000_000 };
 const MAX_CAMERA_HEIGHT = 50_000_000;
 const MAX_LOG_LINES = 300;
+// What Continue asks, after an answer stopped at the most steps with tools.
+const CONTINUE_TEXT = "Go on where you stopped.";
 const debugEl = document.getElementById("diagnostics-view");
 const fatalEl = document.getElementById("fatal-error");
 
@@ -400,6 +402,13 @@ async function boot() {
     const session = createConversation({
       ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
       onCollection: (wanted) => openCollection(wanted), onLibraryChanged: () => refreshLibrary(),
+      // An answer that stopped at the most steps with tools goes on, as if the user had asked it to.
+      onContinue: () => {
+        if (!chatInput.disabled) {
+          chatInput.value = CONTINUE_TEXT;
+          chatForm.requestSubmit();
+        }
+      },
       home: () => homeFolder, screen: whatIsOnScreen,
     });
     open.set(session.id, session);

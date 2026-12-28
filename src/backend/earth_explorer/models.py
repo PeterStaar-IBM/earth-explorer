@@ -51,7 +51,10 @@ KEEP_LOADED_MINUTES = 30
 # Ollama remembers the start that two different questions share, which is the prompt and the tools.
 WARM_UP_MESSAGES = ("Hi", "Are you ready?")
 # How often a model may use tools before it has to answer.
-MAX_STEPS = 10
+# The most requests to the model in one answer, each of which may call tools: tool_steps in models.yaml changes it.
+# When an answer reaches it, the chat says so and offers to go on with as many again.
+TOOL_STEPS = 100
+MOST_TOOL_STEPS = 1000
 
 SYSTEM_PROMPT = (
     "You are the guide in Earth Explorer, a desktop app with a 3D globe. "
@@ -255,6 +258,18 @@ def keep_loaded_minutes(document: dict[str, Any]) -> int:
     if type(minutes) is not int or not 1 <= minutes <= 1440:
         raise ModelError("keep_loaded_minutes must be a whole number from 1 to 1440.")
     return minutes
+
+
+def tool_steps(document: dict[str, Any]) -> int:
+    steps = document.get("tool_steps", TOOL_STEPS)
+    if type(steps) is not int or not 1 <= steps <= MOST_TOOL_STEPS:
+        raise ModelError(f"tool_steps must be a whole number from 1 to {MOST_TOOL_STEPS}.")
+    return steps
+
+
+def stopped_note(steps: int) -> str:
+    return (f"I stopped after {steps} {'step' if steps == 1 else 'steps'} with tools, before I was done. Click Continue to let me go on, or raise "
+            "tool_steps in models.yaml.")
 
 
 def belongs_to(name: Any, server: str) -> bool:
@@ -873,6 +888,7 @@ async def chat(
     global questions_asked
     conversation = check_messages(messages)
     server, model, level, tools, minutes = find_model(name, toolbox)
+    most_steps = tool_steps(read_document()[1])
     questions_asked += 1
     if not tools:
         # The session may have used tools before, with another model.
@@ -896,18 +912,22 @@ async def chat(
         yield {"trace": await load_model(client, server, model, minutes)}
         yield {"status": f"Waiting for {name}…"}
 
-    for step in range(1, MAX_STEPS + 1):
+    stopped = False
+    for step in range(1, most_steps + 1):
         turn = Turn()
         if replies_in_progress[server.url]:
             yield {"status": f"{name} is also answering in another session. Waiting for its turn…"}
         replies_in_progress[server.url] += 1
         try:
-            async for event in stream_turn(client, server, model, level, history, tools, step < MAX_STEPS, turn, step):
+            async for event in stream_turn(client, server, model, level, history, tools, step < most_steps, turn, step):
                 yield event
         finally:
             replies_in_progress[server.url] -= 1
-        if step == MAX_STEPS:
+        if step == most_steps and turn.calls:
+            # The last request asks for no tools, but some models (in Ollama) call one anyway: it is not run, and
+            # the user hears that the answer stopped, instead of an empty "Done.".
             turn.calls.clear()
+            stopped = True
         history.append(turn.message)
         if not turn.calls:
             break
@@ -929,7 +949,13 @@ async def chat(
             shown[id(message)] = "The app showed " + "; ".join(image["label"] for image in images) + \
                 ". Use the tool again to see it again."
 
-    if not history[-1]["content"]:
+    if stopped:
+        note = stopped_note(most_steps)
+        history[-1]["content"] = f"{history[-1]['content']}\n\n{note}".strip()
+        yield {"text": f"\n\n{note}" if history[-1]["content"] != note else note}
+        yield {"trace": trace_entry("stopped", steps=most_steps)}
+        yield {"stopped": {"steps": most_steps}}
+    elif not history[-1]["content"]:
         if len(history) == start + 1:
             raise ModelError("The model sent an empty reply.")
         history[-1]["content"] = "Done."

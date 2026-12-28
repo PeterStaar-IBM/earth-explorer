@@ -30,3 +30,7 @@ models:
 
 # How long Ollama keeps an unused model in memory, from 1 to 1440 minutes. The default is 30.
 # keep_loaded_minutes: 10
+
+# The most steps with tools in one answer, from 1 to 1000. The default is 100. An answer that reaches it says so,
+# with Continue to let it go on with as many steps again.
+# tool_steps: 200

@@ -2,7 +2,7 @@
 // Sessions that aren't on screen keep working, and are up to date when they are shown again.
 function createConversation({
   id, title = null, started = false, call, debug, onChange, onMap, onTable, onDocument, onChart, onCollection,
-  onLibraryChanged, home = () => "", screen = () => null,
+  onLibraryChanged, onContinue, home = () => "", screen = () => null,
 }) {
   const element = document.createElement("section");
   element.className = "chat-log";
@@ -98,6 +98,23 @@ function createConversation({
     }
     element.append(bubble);
     return bubble;
+  }
+
+  // An answer stopped at the most steps with tools: a button lets it go on, with as many steps again.
+  function addContinue(steps) {
+    const note = document.createElement("div");
+    note.className = "msg continue-answer";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "text-button";
+    button.textContent = "Continue";
+    button.title = `Let the model go on, with up to ${steps} more steps with tools`;
+    button.addEventListener("click", () => {
+      button.disabled = true;
+      onContinue?.();
+    });
+    note.append(button);
+    element.append(note);
   }
 
   function addMessage(text, role = "bot") {
@@ -462,6 +479,8 @@ function createConversation({
         setStatus(`Waiting for ${model}…`);
       } else if (event.chart) {
         updateChat(() => [...steps.values()].at(-1)?.addChart(event.chart));
+      } else if (event.stopped) {
+        updateChat(() => addContinue(event.stopped.steps));
       } else {
         // The main process saves this in the session log.
         changeMap(event);
@@ -517,6 +536,9 @@ function createConversation({
         steps.set(entry.id, addStep(entry));
       } else if (entry.type === "chart") {
         steps.get(entry.id)?.addChart(entry.chart);
+      } else if (entry.type === "stopped") {
+        bubble = null;
+        addContinue(entry.steps);
       } else if (entry.type === "tool_result") {
         steps.get(entry.id)?.finish(entry.summary, entry.ok, entry.output, true, entry.shown);
       } else if (entry.type === "tool") {
