@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
+const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -286,7 +286,10 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
     let query = "";
     // The first page of each row, loaded once the row comes near the screen (detail-view.js).
     const drawPicture = createThumbnails(element, call);
-    let latest = 0;
+    // What is drawn, for the chat, and which request may draw it: the list or one document (screen-context.js).
+    const state = screenContext.createViewState({ mode: "list" });
+    // The list as last drawn, with its filters, to show again after ← without loading it.
+    let listShown = { mode: "list", filters: {} };
     // The list behind an open document may be older than it: it is loaded again when you go back to it.
     let stale = true;
     // Only the members of a collection, when one is chosen: { id, name }.
@@ -304,13 +307,13 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
 
     // Loads the first page of the list, or does something that answers with it.
     async function update(method, ...args) {
-      const current = ++latest;
+      const current = state.begin({ mode: "list" });
       closeDocument();
       closeMenu();
       message.textContent = "Loading the library…";
       try {
         const page = await call(method, ...args);
-        if (current !== latest) {
+        if (!state.isLatest(current)) {
           return null;
         }
         stale = false;
@@ -334,25 +337,28 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
         message.textContent = page.assets.length ? "" : query ? `No documents match “${query}”.`
           : "No documents yet. Type /library add with a file, a folder or a web address in the chat, or drop files here.";
         summary.textContent = `${count(page.total, "document")} · ${formatSize(page.bytes)}`;
+        listShown = { mode: "list", filters: { collection_id: filtered?.id, search: query, model: made.model, pipeline: made.pipeline } };
+        state.drawn(current, listShown);
         return page;
       } catch (error) {
-        if (current === latest) {
+        if (state.isLatest(current)) {
           message.textContent = error.message;
+          state.failed(current);
         }
         return null;
       }
     }
 
     async function more(cursor) {
-      const current = ++latest;
+      const current = state.more();
       try {
         const page = await call("library", cursor, filtered?.id, query, made.model, made.pipeline);
-        if (current === latest) {
+        if (state.isLatest(current)) {
           cards.append(...page.assets.map(drawDocument));
           pager.update(page, false);
         }
       } catch (error) {
-        if (current === latest) {
+        if (state.isLatest(current)) {
           message.textContent = error.message;
         }
       }
@@ -549,13 +555,12 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
     // A picture or a table of the open document on its own, in place of the document: made from it when shown,
     // never saved. ← goes back to the document; the chat can ask about it (shown below).
     const part = element.querySelector("#document-part");
-    let shownPart = null;
-    let latestPart = 0;
+    // The part on its own, for the chat: only once it is drawn, and only while it belongs to the open document.
+    const partState = createPartState();
     part.querySelector("#close-part").addEventListener("click", () => closePart());
 
     function closePart() {
-      shownPart = null;
-      latestPart += 1;
+      partState.close();
       part.hidden = true;
       part.querySelector(".part-body").replaceChildren();
       if (opened) {
@@ -568,10 +573,9 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
       if (!opened) {
         return;
       }
-      const current = ++latestPart;
       const reference = opened.reference;
+      const current = partState.begin(reference);
       const title = titleOf(openAsset, openVersion);
-      shownPart = { [kind]: number };
       details.hidden = true;
       part.hidden = false;
       openDetail(element, closePart);
@@ -586,7 +590,7 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
       part.querySelector("#close-part").focus();
       try {
         const shown = kind === "picture" ? await call("picture", reference, number) : await call("tableRows", reference, number);
-        if (current !== latestPart) {
+        if (!partState.isLatest(current)) {
           return;
         }
         const page = shown.page;
@@ -605,6 +609,10 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
             ...((about.labels ?? []).length ? [create("p", "", "Classified as ",
               ...about.labels.map((label) => create("span", "picture-label", label.replaceAll("_", " "))))] : []),
           );
+          // Shown only once the image decoded: a broken one is not on screen.
+          await image.decode().catch(() => {
+            throw new Error(`Picture ${number} could not be shown.`);
+          });
         } else {
           const about = { table: number, caption: shown.caption, rows: shown.total_rows };
           actions.prepend(saveControl(openAsset, openVersion, about));
@@ -619,8 +627,9 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
             ...(more > 0 ? [create("p", "model-detail", `${count(more, "more row")}: Save as table to see them all.`)] : []),
           );
         }
+        partState.drawn(current, { [kind]: number }, opened?.reference);
       } catch (error) {
-        if (current === latestPart) {
+        if (partState.isLatest(current)) {
           body.replaceChildren(create("p", "model-detail", error.message));
         }
       }
@@ -698,10 +707,10 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
 
     async function openDocument(asset, version) {
       message.textContent = "Opening the document…";
-      const current = ++latest;
+      const current = state.begin({ mode: "document" });
       try {
         const { name, data, pages, tables, pictures } = await call("viewDocument", version.reference);
-        if (current !== latest) {
+        if (!state.isLatest(current)) {
           return;
         }
         message.textContent = "";
@@ -731,9 +740,12 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
         details.hidden = false;
         openDetail(element, backToList);
         back.focus();
+        // The document version is open. Which page the viewer shows, or what is selected in it, is not known here.
+        state.drawn(current, { document: version.reference });
       } catch (error) {
-        if (current === latest) {
+        if (state.isLatest(current)) {
           message.textContent = error.message;
+          state.failed(current);
         }
       }
     }
@@ -744,6 +756,7 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
       if (stale) {
         listDocuments();
       } else {
+        state.show(listShown);
         cards.querySelector("button")?.focus();
       }
     }
@@ -1038,18 +1051,19 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
     // Opens the document that a reference such as 3f0c1a2b_v1 means.
     // Opens the document that a reference means. It doesn't need the list.
     async function open(reference) {
-      const current = ++latest;
+      const current = state.begin({ mode: "document" });
       message.textContent = "Opening the document…";
       try {
         const { asset, version } = await call("documentByReference", reference);
-        if (current === latest) {
+        if (state.isLatest(current)) {
           stale = true;
           await openDocument(asset, version);
         }
       } catch (error) {
-        if (current === latest) {
+        if (state.isLatest(current)) {
           closeDocument();
           message.textContent = error.message;
+          state.failed(current);
         }
       }
     }
@@ -1135,14 +1149,21 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
     // shown on its own.
     return {
       load, open, refresh,
-      screen: () => libraryScreen({ document: opened?.reference, reading: show, part: opened ? shownPart : null }),
+      screen: () => libraryScreen({ ...state.now, reading: show, part: opened ? partState.part : null }),
     };
   }
 
-  // What the Library shows, for the chat, from the panel's own state: the open document version, how it is read,
-  // and a picture or table of it on its own ({ picture: 3 }). Null while no document is open (the list: step 4 of the
-  // plan of the chat's screen context).
-  function libraryScreen({ document, reading, part }) {
+  // What the Library shows, for the chat (screen-context.js), from the panel's own state: the list with the filters
+  // that were applied, or the open document version, how it is read, and a picture or table of it on its own
+  // ({ picture: 3 }) once that is drawn. While loading or after an error, only the mode and status.
+  function libraryScreen({ mode, status, filters = {}, document, reading, part }) {
+    if (status !== "ready") {
+      return { mode, status };
+    }
+    if (mode === "list") {
+      const applied = Object.entries(filters).filter(([, value]) => typeof value === "string" && value.trim());
+      return { mode, status, ...Object.fromEntries(applied) };
+    }
     if (!document) {
       return null;
     }
@@ -1154,15 +1175,40 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
     };
   }
 
+  // The picture or table of the open document shown on its own. A request names its document; only the latest one
+  // that is drawn while that document is still open counts. Closing, or a new request, clears it.
+  function createPartState() {
+    let latest = 0;
+    let shown = null;
+    return {
+      begin(document) {
+        latest += 1;
+        shown = null;
+        return { ticket: latest, document };
+      },
+      isLatest: (request) => request.ticket === latest,
+      drawn(request, part, openDocument) {
+        if (request.ticket === latest && request.document === openDocument) {
+          shown = part;
+        }
+      },
+      close() {
+        latest += 1;
+        shown = null;
+      },
+      get part() { return shown; },
+    };
+  }
+
   // The line above a list that /library --model or --pipeline filters, or "" for none.
   function madeLine({ model, pipeline } = {}) {
     const parts = [model && `the model ${model}`, pipeline && `the ${pipeline} pipeline`].filter(Boolean);
     return parts.length ? `Only the documents whose current version was made with ${parts.join(" and ")}` : "";
   }
 
-  return { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
+  return { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { libraryScreen, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
+  module.exports = { libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 }

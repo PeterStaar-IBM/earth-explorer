@@ -205,6 +205,18 @@ class ScreenContextTest(unittest.TestCase):
         self.assertEqual(self.resolve(ready("library", "document", document=shown,
                                             part={"kind": "picture", "number": 2})).outcome, "partial")
 
+    def test_a_document_in_several_collections_names_none(self):
+        # Membership alone never means a collection: only a Library list filtered by one does.
+        page, version = self.document("tarim")
+        ocr = self.collections.create("ocr-models")
+        oil = self.collections.create("Oil & Gas")
+        for made in (ocr, oil):
+            self.collections.add(made["id"], [page["id"]])
+        context = self.resolve(ready("library", "document", document=reference(page, version)))
+        for word in (ocr["id"], oil["id"], "ocr-models", "Oil", "collection"):
+            self.assertNotIn(word, context.note)
+        self.assertEqual(set(context.subject), {"document"})
+
     def test_a_saved_table_is_not_a_table_of_a_document(self):
         table, version = self.table("Basins")
         page, page_version = self.document("tarim")

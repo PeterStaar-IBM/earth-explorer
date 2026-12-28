@@ -8,6 +8,8 @@ const { libraryScreen } = require("../../src/frontend/renderer/panels/library-pa
 const { assetScreen } = require("../../src/frontend/renderer/panels/asset-panel.js");
 
 const renderer = path.join(__dirname, "..", "..", "src", "frontend", "renderer");
+const A = "594f977b-0f9f-4a60-954d-68551f7d2840";
+const B = "11111111-1111-4111-8111-111111111111";
 const every = (provider) => Object.fromEntries(SCREEN_VIEWS.map((view) => [view, provider]));
 
 test("every view in index.html has a provider, and only those", () => {
@@ -71,23 +73,91 @@ test("a provider that fails or reports too much sends nothing", () => {
   assert.match(problems[1], /reported \d+ characters/);
 });
 
+const { createViewState } = require("../../src/frontend/renderer/screen-context.js");
+const { createPartState } = require("../../src/frontend/renderer/panels/library-panel.js");
+
 test("the Library reports the open document version, how it is read, and a part on its own", () => {
-  assert.equal(libraryScreen({ document: null, reading: "pages", part: { picture: 3 } }), null);
-  assert.deepEqual(libraryScreen({ document: "3f0c1a2b_v2", reading: "text", part: null }),
+  const document = (fields) => libraryScreen({ mode: "document", status: "ready", document: "3f0c1a2b_v2", ...fields });
+  assert.equal(libraryScreen({ mode: "document", status: "ready", document: null, part: { picture: 3 } }), null);
+  assert.deepEqual(document({ reading: "text", part: null }),
     { mode: "document", status: "ready", document: "3f0c1a2b_v2", reading: "text" });
-  assert.deepEqual(libraryScreen({ document: "3f0c1a2b_v2", reading: "both", part: { picture: 3 } }).part,
-    { kind: "picture", number: 3, display: "standalone" });
-  assert.equal("reading" in libraryScreen({ document: "3f0c1a2b_v2", reading: "other", part: null }), false);
+  assert.deepEqual(document({ reading: "both", part: { picture: 3 } }).part, { kind: "picture", number: 3, display: "standalone" });
+  assert.equal("reading" in document({ reading: "other" }), false);
+  assert.deepEqual(libraryScreen({ mode: "document", status: "loading", document: "3f0c1a2b_v2", part: { picture: 3 } }),
+    { mode: "document", status: "loading" });
 });
 
-test("the Assets view reports the saved table that is open", () => {
-  assert.equal(assetScreen({ shown: null }), null);
-  assert.deepEqual(assetScreen({ shown: "0a1b2c3d_v4" }), { mode: "table", status: "ready", asset: "0a1b2c3d_v4" });
+test("the Library list reports the filters that were applied, and nothing else", () => {
+  assert.deepEqual(libraryScreen({ mode: "list", status: "ready", filters: { collection_id: A, search: "layout", model: undefined, pipeline: "" } }),
+    { mode: "list", status: "ready", collection_id: A, search: "layout" });
+  assert.deepEqual(libraryScreen({ mode: "list", status: "ready", filters: {} }), { mode: "list", status: "ready" });
+  assert.deepEqual(libraryScreen({ mode: "list", status: "error", filters: { collection_id: A } }), { mode: "list", status: "error" });
+});
+
+test("the Assets view reports its list and the saved table that is open", () => {
+  assert.deepEqual(assetScreen({ mode: "table", status: "ready", asset: "0a1b2c3d_v4" }), { mode: "table", status: "ready", asset: "0a1b2c3d_v4" });
+  assert.equal(assetScreen({ mode: "table", status: "ready" }), null);
+  assert.deepEqual(assetScreen({ mode: "list", status: "ready", filters: { collection_id: A } }), { mode: "list", status: "ready", collection_id: A });
+  assert.deepEqual(assetScreen({ mode: "list", status: "ready", filters: {} }), { mode: "list", status: "ready" });
+  assert.deepEqual(assetScreen({ mode: "table", status: "loading", asset: "0a1b2c3d_v4" }), { mode: "table", status: "loading" });
+});
+
+test("a view's state: only the latest request draws, more rows keep it, and ← shows the list at once", () => {
+  const state = createViewState({ mode: "list" });
+  const list = state.begin({ mode: "list" });
+  state.drawn(list, { mode: "list", filters: { collection_id: A } });
+  assert.deepEqual(state.now, { mode: "list", filters: { collection_id: A }, status: "ready" });
+  // Two documents opened quickly; the first answers last and changes nothing.
+  const first = state.begin({ mode: "document" });
+  assert.deepEqual(state.now, { mode: "document", status: "loading" });
+  const second = state.begin({ mode: "document" });
+  state.drawn(second, { document: "22222222_v3" });
+  state.drawn(first, { document: "11111111_v1" });
+  state.failed(first);
+  assert.deepEqual(state.now, { mode: "document", document: "22222222_v3", status: "ready" });
+  // A failed open: nothing is confirmed.
+  state.failed(state.begin({ mode: "document" }));
+  assert.deepEqual(state.now, { mode: "document", status: "error" });
+  // ← shows the list that was drawn, without a request; an open that was still on its way changes nothing.
+  const late = state.begin({ mode: "document" });
+  state.show({ mode: "list", filters: {} });
+  state.drawn(late, { document: "33333333_v1" });
+  assert.deepEqual(state.now, { mode: "list", filters: {}, status: "ready" });
+  // More rows of the list keep it; their failure changes nothing.
+  const more = state.more();
+  state.failed(more);
+  assert.equal(state.now.status, "ready");
+});
+
+test("a part on its own counts only once drawn, for the document that is still open", () => {
+  const parts = createPartState();
+  // A broken picture: never drawn, so never on screen.
+  parts.begin("3f0c1a2b_v2");
+  assert.equal(parts.part, null);
+  // Drawn: on screen.
+  const table = parts.begin("3f0c1a2b_v2");
+  parts.drawn(table, { table: 2 }, "3f0c1a2b_v2");
+  assert.deepEqual(parts.part, { table: 2 });
+  // Closed before the picture decoded: it never appears.
+  const picture = parts.begin("3f0c1a2b_v2");
+  assert.equal(parts.part, null);
+  parts.close();
+  parts.drawn(picture, { picture: 3 }, "3f0c1a2b_v2");
+  assert.equal(parts.part, null);
+  // Another document opened meanwhile: the part of the old one is not shown.
+  const old = parts.begin("3f0c1a2b_v2");
+  parts.drawn(old, { picture: 3 }, "99999999_v1");
+  assert.equal(parts.part, null);
+  // Two parts asked for: only the latest counts.
+  const one = parts.begin("3f0c1a2b_v2");
+  const two = parts.begin("3f0c1a2b_v2");
+  parts.drawn(two, { picture: 4 }, "3f0c1a2b_v2");
+  parts.drawn(one, { picture: 1 }, "3f0c1a2b_v2");
+  assert.deepEqual(parts.part, { picture: 4 });
+  assert.equal(parts.isLatest(one), false);
 });
 
 const { createCollectionState, collectionScreen } = require("../../src/frontend/renderer/panels/collection-panel.js");
-const A = "594f977b-0f9f-4a60-954d-68551f7d2840";
-const B = "11111111-1111-4111-8111-111111111111";
 
 test("Collections: the list, one collection, and Back", () => {
   const state = createCollectionState();

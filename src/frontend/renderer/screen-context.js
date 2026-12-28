@@ -45,7 +45,42 @@ const screenContext = (() => {
     };
   }
 
-  return { VERSION, SCREEN_VIEWS, createScreen };
+  // What a view has drawn, and which request may change it: only the latest. begin() starts a request that replaces
+  // what is shown (nothing is confirmed until drawn), more() one that adds rows to it (it stays), show() draws at once
+  // without a request, such as the list again after ←. An older answer that arrives later changes nothing.
+  function createViewState(fields = {}) {
+    let latest = 0;
+    let now = { ...fields, status: "loading" };
+    return {
+      begin(next) {
+        latest += 1;
+        now = { ...next, status: "loading" };
+        return latest;
+      },
+      more() {
+        latest += 1;
+        return latest;
+      },
+      isLatest: (ticket) => ticket === latest,
+      drawn(ticket, next = {}) {
+        if (ticket === latest) {
+          now = { ...now, ...next, status: "ready" };
+        }
+      },
+      failed(ticket) {
+        if (ticket === latest && now.status === "loading") {
+          now = { ...now, status: "error" };
+        }
+      },
+      show(next) {
+        latest += 1;
+        now = { ...next, status: "ready" };
+      },
+      get now() { return now; },
+    };
+  }
+
+  return { VERSION, SCREEN_VIEWS, createScreen, createViewState };
 })();
 
 if (typeof module !== "undefined") {

@@ -124,7 +124,7 @@ Each payload has `"v": 1`, `view`, `mode` and `status` (`loading`, `ready` or `e
 | `tools` | `list` | – |
 | `diagnostics` | `log` | – |
 
-A collection is found by its full ID only, never by a name. A document or table is the version named, never the latest in its place; a part counts only if that version has it, or else only the document is on screen. Texts are cut at 200 characters and quoted. Another field, a wrong type or another `v` gives no note. The note only says what "this" means; it never asks the model to change anything.
+The window reports a view only once its latest request is drawn (a picture once it decoded), and only `mode` and `status` while it loads or after an error. A list is not a selection: the Library list reports the filters applied, never its rows. A collection is found by its full ID only, never by a name. A document or table is the version named, never the latest in its place; a part counts only if that version has it, or else only the document is on screen. Texts are cut at 200 characters and quoted. Another field, a wrong type or another `v` gives no note. The note only says what "this" means; it never asks the model to change anything.
 
 ## IPC
 

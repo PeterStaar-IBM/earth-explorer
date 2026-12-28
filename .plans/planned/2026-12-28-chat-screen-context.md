@@ -170,6 +170,17 @@ Follow-ups outside this plan: the viewer selection event (upstream DocLang viewe
 
 **Limits, as built.** Clicking **Show more** in the list while a collection is opening drops that opening, as before this step; the view then reports a loading collection until the next navigation. A short ID that a person types still matches a name first. Not yet checked in Electron (step 7).
 
+### Step 4 · Library and Assets
+
+- **Shared state.** `screenContext.createViewState()` in `screen-context.js`: the same rules as the collection state of step 3 (`begin`, `more`, `drawn`, `failed`, each ignored when not the latest), plus `show()` to draw without a request, such as the list again after ←. Library and Assets use it in place of their `latest` counters, so the chat and the drawing follow the same request. The collection state of step 3 stays as it is.
+- **Library.** The list reports the filters that were applied when it was drawn: `collection_id`, `search`, `model`, `pipeline`; never its rows. Opening a document reports `loading` until `viewDocument` answers and the viewer is started, then the exact version and how it is read. ← shows the drawn list again at once, and makes an open still on its way count for nothing. A failed open reports `error`.
+- **Part on its own.** `createPartState()` in `library-panel.js`: a request names the document it is for, and the part counts only when that request is the latest and that document is still open. A picture counts once `image.decode()` succeeded; a broken one shows "Picture N could not be shown." and never counts. A table counts once its rows are drawn. Closing the part, or a newer request, clears it. Embedded page and selection in the viewer are not reported (follow-up, §6.2).
+- **Assets.** The list reports its `collection_id` filter (it has no text search). A table counts as soon as `openTable` draws it, from `open()` or from **Open** on one of its versions; its rows may still load, but the saved table and its version are known.
+- **Tests.** Frontend (5 new or rewritten): Library document and list reporters, Assets reporter, the view state (reversed answers, a failed open, ← while an open is on its way, more rows), the part state (broken picture, closed before decode, another document, two parts). Backend: a document in two collections names neither. `npm test`: 76 of 76.
+- **Docs.** `docs/api.md`: when the window reports, and that a list is not a selection.
+
+**Limits, as built.** `image.decode()` and the panels' drawing are not run by a test: the states that they call are. A quiet refresh of an open list reports `loading` until it is drawn again. Not yet checked in Electron (step 7).
+
 ## 9. Codex review of Claude’s recommendations · 28 December 2026
 
 I agree with the focused refactor in §6. Keep the existing chat transport, sample once per question, and generate a bounded note for every view and mode. Explicitly say when the user is browsing a list with no selection. The following refinements clarify the implementation order and scope where §§3–7 differ.
