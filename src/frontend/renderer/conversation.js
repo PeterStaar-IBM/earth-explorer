@@ -556,3 +556,7 @@ function createConversation({
 
   return conversation;
 }
+
+if (typeof module !== "undefined") {
+  module.exports = { createConversation };
+}

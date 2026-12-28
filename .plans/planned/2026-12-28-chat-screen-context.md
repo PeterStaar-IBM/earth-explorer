@@ -193,6 +193,17 @@ Follow-ups outside this plan: the viewer selection event (upstream DocLang viewe
 
 **Limits, as built.** The globe reports what the session's map record holds, which follows the map events; a layer that fails to draw is not known to it. No selected marker and no camera bounds: the app keeps neither as state today. The Models, Services and Tools views report `ready` while their list loads. Not yet checked in Electron (step 7).
 
+### Step 6 · Turn and session isolation
+
+No code changes to the behaviour: these tests confirm what steps 1–5 built. `conversation.js` now exports `createConversation` for Node, as the other scripts do.
+
+- **Renderer** (new `tests/frontend/conversation-screen.test.js`, with a small fake DOM). `ask` takes the screen exactly once, before the request; the user going Back while the model works does not change the question that was sent, and the next question takes the list. Two conversations answering at once, with a session switch to the globe in between, send their own screen each.
+- **Registry.** After a session switch the globe reports the map of the session that is now active, not the previous one.
+- **Backend through the real API** (`documents.test.js`; the fake model can now wait before it answers). A collection renamed between the two model steps of one answer: both requests carry the same note with the old name, and the tool result of the second step shows the new name. Two answers at once for two collections: four requests, each with only its own collection.
+- `npm test`: 82 of 82 (and 18 in `screen-context.test.js` after the globe test).
+
+**Not covered.** Two sessions asking at the same instant through the real window: only one session is on screen, so only it can ask. That the two answers in the backend test overlap in time is likely (each waits 200 ms) but not asserted.
+
 ## 9. Codex review of Claude’s recommendations · 28 December 2026
 
 I agree with the focused refactor in §6. Keep the existing chat transport, sample once per question, and generate a bounded note for every view and mode. Explicitly say when the user is browsing a list with no selection. The following refinements clarify the implementation order and scope where §§3–7 differ.

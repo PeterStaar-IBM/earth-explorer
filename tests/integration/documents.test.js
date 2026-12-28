@@ -81,6 +81,8 @@ test("Wikidata queries, web search and web pages become tables and documents", {
       const chat = JSON.parse(body);
       chats.push(chat);
       const step = script.shift() ?? { content: "Finished" };
+      // A model that takes its time, so that the test can act while it works.
+      if (step.delay) await new Promise((resolve) => setTimeout(resolve, step.delay));
       const calls = step.calls?.map(([name, args], index) => ({
         index, id: `call${chats.length}${index}`, function: { name, arguments: JSON.stringify(args) },
       }));
@@ -283,6 +285,33 @@ test("Wikidata queries, web search and web pages become tables and documents", {
   await backend.changeCollection({ action: "delete", collection: ocr.id });
   assert.deepEqual((await backend.collections()).collections.map(({ id }) => id).sort(), [oil.id, decoy.id].sort());
   assert.match(await told(ready("collections", "detail", { collection_id: ocr.id })), /no longer in the library/);
+
+  // One answer keeps the screen of its question in every step, even when the catalogue changes meanwhile; the tool
+  // results tell the model what changed (step 6).
+  const noteOf = (chat) => chat.messages[0].content;
+  let start = chats.length;
+  script = [{ calls: [["list_collections", {}]], delay: 300 }];
+  const renaming = backend.chat("Test", [{ role: "user", content: "what is in this collection?" }], () => {}, null, undefined,
+    ready("collections", "detail", { collection_id: oil.id }));
+  while (chats.length === start) await new Promise((resolve) => setTimeout(resolve, 10));
+  await backend.changeCollection({ action: "rename", collection: oil.id, name: "Oil and gas" });
+  await renaming;
+  const steps = chats.slice(start);
+  assert.equal(steps.length, 2);
+  assert.equal(noteOf(steps[1]), noteOf(steps[0]));
+  assert.match(noteOf(steps[1]), /collection "Oil & Gas papers and reports"/);
+  assert.match(steps[1].messages.find(({ role }) => role === "tool").content, /"name": ?"Oil and gas"/);
+
+  // Two sessions answer at once, each with its own screen, in each of its steps.
+  start = chats.length;
+  script = [{ calls: [["list_collections", {}]], delay: 200 }, { calls: [["list_collections", {}]], delay: 200 }];
+  await Promise.all([oil, decoy].map((collection) => backend.chat("Test", [{ role: "user", content: "this one?" }],
+    () => {}, null, undefined, ready("collections", "detail", { collection_id: collection.id }))));
+  const notes = chats.slice(start).map(noteOf);
+  assert.equal(notes.length, 4);
+  assert.equal(notes.filter((note) => note.includes(oil.id)).length, 2);
+  assert.equal(notes.filter((note) => note.includes(`collection_id ${decoy.id}`)).length, 2);
+  assert.ok(notes.every((note) => !(note.includes(oil.id) && note.includes(`collection_id ${decoy.id}`))));
   // /services checks a search with "earth".
   assert.deepEqual(searches.filter((query) => query !== "earth"), ["geologic time scale", "ages"]);
 });

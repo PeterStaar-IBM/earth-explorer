@@ -273,3 +273,19 @@ test("Globe: the place and the tables whose results are shown", () => {
   assert.deepEqual(globeScreen({ assets: many }).assets, many.slice(-20));
   assert.equal(globeScreen({ place: { name: "Tarim Basin" } }).place, "Tarim Basin");
 });
+
+test("switching sessions shows the globe, and it reports the map of the session that is now active", () => {
+  const sessions = {
+    a: { id: "a", map: { place: { display_name: "Lyon" }, assets: ["0a1b2c3d_v1"] } },
+    b: { id: "b", map: { place: null, assets: [] } },
+  };
+  let active = sessions.a;
+  let view = "library";
+  const snapshot = createScreen({
+    activeView: () => view, providers: { ...every(() => null), globe: () => globeScreen(active?.map) },
+  });
+  view = "globe";
+  assert.deepEqual(snapshot(), { v: VERSION, view: "globe", mode: "map", status: "ready", place: "Lyon", assets: ["0a1b2c3d_v1"] });
+  active = sessions.b;
+  assert.deepEqual(snapshot(), { v: VERSION, view: "globe", mode: "map", status: "ready" });
+});
