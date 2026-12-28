@@ -463,7 +463,7 @@ CI on `62d0418` and `1b13712` failed for these reasons; it had not been looked a
 - **Python tests:** 221 tests pass, 1 skipped, with the groups `pdf` and `vlm`. With the default groups only, as CI has: 221 pass, 5 skipped.
 - **npm tests:** 63 pass, the integration tests included.
 - **Documentation site:** the strict build passes.
-- **CI** on `6713b2b`: see the pull request.
+- **CI** on `b7f9591` (with `6713b2b`): Desktop checks and Documentation site pass.
 - **The pull request description** lists the changes and the three pull requests it depends on.
 
 ### 8.6 Depends on three pull requests not merged yet
@@ -501,3 +501,35 @@ The README says so above Quick start. Once each is merged, move its pin to a rel
 - **The three pull requests of §8.6**, and then their pins and the README warning.
 - **Merge pull request #3:** your decision.
 - The Astra reviews in `.plans/planned/` stay untracked.
+
+### 8.10 Implementation review
+
+Four findings to address before merging. All paths below are relative to `src/backend/earth_explorer/` unless stated otherwise.
+
+1. **High — A dry run can send filenames to the default chat server.** `Jobs.scan()` schedules naming even for `--dry-run` and jobs awaiting Start. The request includes every supplied root’s basename and up to 40 filenames. With a remote default chat model, even `--via app --dry-run` can disclose those names before approval. Use the local name for dry runs and defer remote naming until Start. See `jobs.py:337` and `job_names.py:75`.
+
+2. **High — The OpenAPI fallback can approve an explicitly unsupported preset.** When `/v1/capabilities` returns 404, `model_field()` checks that `vlm_pipeline_preset` exists but ignores its allowed values. A server advertising only preset A passes the check for preset B, so the app uploads the document before discovering the rejection. Resolve the field’s schema and check any declared preset list before upload. Add a fake-server test that asserts zero uploads for an excluded preset. See `serve_client.py:127` and `tests/backend/test_docling_serve.py:79` from the project root.
+
+3. **Medium — A broken MLX installation can bypass the approved transformers fallback.** The post-install subprocess calls `installed_version()`, which checks module discovery and distribution metadata. An installed `mlx_vlm` with a broken native dependency can pass both checks. The job then clears `model_install`, and the actual import fails during conversion, after the fallback decision. Import the engine in the subprocess and check its exit status. The current test uses the same probe to determine its expected result. See `vlm_models.py:265`, `library_add.py:1084` and `tests/backend/test_vlm_models.py:22` from the project root.
+
+4. **Medium — A resumed Serve task can lose its preset on resubmission.** When a saved task exists, the client skips `model_field()`. If Serve returns `TaskGone`, the retry uploads using the default field name, even if the server previously advertised a different one. A server that ignores unknown fields could run its default model while the catalogue records the requested preset. Recheck capabilities before each fresh upload, including after `TaskGone`. See `library_add.py:1175`.
+
+This review covered source code and tests. The reviewer did not run the suites or the outstanding step 9 app checks listed in §8.9.
+
+### 8.11 Results of Claude's review of §8.10
+
+Checked against commit `b7f9591`, by reading the code and with a regression test for each finding that failed before its fix. Fixed in `24218cd`. The tests ran with the groups `pdf` and `vlm`, and in a virtual environment of the default groups only, as CI has.
+
+| # | Review | Claude | Result | Decision | Regression test | Fix |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | High | High | Confirmed: `scan()` calls `name_later()` for every job, a dry run and a job waiting for Start included, and `ask_model()` sends the given names and up to 40 file names to the default chat server wherever it is. Reproduced: a dry run asked the model; with the check taken out, the names went to `https://models.example.com` | Fix now, stricter than the review asks: a dry run is never named by a model; and the names go only to a model on this computer (`services.on_this_computer`), also after Start, as nothing in the overview asks to send them elsewhere. A model elsewhere gives the plain name | `test_no_file_name_goes_to_a_model_for_a_dry_run_or_to_one_elsewhere`, `test_a_dry_run_is_named_without_a_model`; `test_a_job_gets_a_name_for_people_when_its_scan_ends` updated | `jobs.name_later` passes `dry_run`; `job_names.name_for` and `ask_model` check it and the server's place. The guide, `database.md` and `code.md` say so |
+| 2 | High | High | Confirmed and reproduced: a server without `/v1/capabilities` whose form lists only `granite_docling_v2_500m` was approved for `granite_docling_v2_2b` (the item was planned) | Fix now: when the form's field lists values, the preset must be among them. A plain string is still taken; the server then refuses an unknown preset at the upload with 422, which the item reports | `test_an_older_server_that_lists_its_presets_in_its_form`: refused and nothing sent; taken when listed. The fake server can describe its presets as an enum behind `$ref` and `anyOf` | `serve_client.enum_values` follows `$ref`, `anyOf`, `oneOf` and `allOf`; `model_field` checks it. `services.md` says so |
+| 3 | Medium | Medium | Confirmed: `--version` was documented as "the version that imports", but only looked for the modules and the metadata. The job's own check before installing used the same probe in its process. Reproduced at the job: an `mlx-vlm` that is there but does not import was trusted, nothing was installed, and the fallback was dropped | Fix now: an engine is ready when its packages and the PDF backend import in a new process | `test_the_check_after_the_installation_imports_the_engine` (a fake `mlx_vlm` with its metadata, that imports and then raises); `test_an_engine_that_is_there_but_does_not_import_is_installed_first` (the job installs, then falls back to transformers). The installation test no longer uses the probe it tests to decide its expectation | `vlm_models.imported_version` and `checked_version`; `install()` and the job's check before installing use `checked_version`. On this Mac: `mlx` 0.8.6 and `transformers` 5.27.1 import |
+| 4 | Medium | Medium | Confirmed and reproduced: with a saved task the field check is skipped; after `TaskGone`, the file went again with the default field, so a server that names it otherwise got no preset (`asked` was `[None]`) and would run its default model | Fix now: the check runs before each upload, also the one after `TaskGone` | `test_a_forgotten_task_is_sent_again_with_the_field_that_the_server_names_now`. The fake server reads the preset only from the field it names | The check moved into the upload loop of `library_add`. `services.md` says so |
+
+**Also found:**
+
+- `test_jobs.JobsTest.test_lists_in_pages` fails about 2 times in 20 (`hide_finished()` returns 2, not 1), before these fixes too (checked 20 runs on `b7f9591` and 20 after). It is not caused by this work, and is left for now.
+- CI on `b7f9591` passes (Desktop checks and Documentation site), with the fixes of §8.4.
+
+**State after the fixes:** 227 Python tests pass, 1 skipped with the groups, 5 skipped with the default groups only; 63 npm tests pass; the strict build of the documentation site passes.
