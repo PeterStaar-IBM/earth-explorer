@@ -289,3 +289,22 @@ test("switching sessions shows the globe, and it reports the map of the session 
   active = sessions.b;
   assert.deepEqual(snapshot(), { v: VERSION, view: "globe", mode: "map", status: "ready" });
 });
+
+test("the Library reports how a document is read: text for one without page images (§11 R5)", () => {
+  const document = (fields) => libraryScreen({ mode: "document", status: "ready", document: "3f0c1a2b_v2", ...fields });
+  assert.equal(document({ reading: "both", pages: 12 }).reading, "both");
+  assert.equal(document({ reading: "pages", pages: 0 }).reading, "text");
+  assert.equal(document({ reading: "pages", pages: null }).reading, "text");
+  // While the page count is not known, the choice is reported as it is.
+  assert.equal(document({ reading: "pages" }).reading, "pages");
+});
+
+test("the globe reports the selected result by its name and place (§11 R6)", () => {
+  const chosen = globeScreen({ assets: [] }, { name: "Rig 3", lat: 5.51234, lon: 6.0 });
+  assert.deepEqual(chosen.marker, { name: "Rig 3", lat: 5.51234, lon: 6.0 });
+  for (const wrong of [null, { name: "", lat: 1, lon: 1 }, { name: "x", lat: Number.NaN, lon: 1 }, { name: "x", lat: 91, lon: 1 },
+    { name: "x", lat: 1 }]) {
+    assert.equal("marker" in globeScreen({}, wrong), false, JSON.stringify(wrong));
+  }
+  assert.equal(globeScreen({}, { name: "y".repeat(500), lat: 0, lon: 0 }).marker.name.length, 200);
+});

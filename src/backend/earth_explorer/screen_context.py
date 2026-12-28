@@ -106,6 +106,18 @@ def part(value: Any) -> dict[str, Any]:
             "display": one_of("standalone")(value.get("display", "standalone"))}
 
 
+def marker(value: Any) -> dict[str, Any]:
+    """A result selected on the globe: its name and where it is."""
+    if not isinstance(value, dict) or set(value) != {"name", "lat", "lon"}:
+        raise Invalid("marker has other fields than name, lat and lon")
+    lat, lon = value["lat"], value["lon"]
+    if any(type(number) not in (int, float) or number != number for number in (lat, lon)):
+        raise Invalid("a coordinate is not a number")
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise Invalid("a coordinate is out of range")
+    return {"name": text(value["name"]), "lat": round(float(lat), 5), "lon": round(float(lon), 5)}
+
+
 def asset_references(value: Any) -> list[str]:
     if not isinstance(value, list) or len(value) > MAX_ASSETS:
         raise Invalid("assets is not a short list")
@@ -114,7 +126,7 @@ def asset_references(value: Any) -> list[str]:
 
 # The fields of each view and mode, and which of them a ready view must have.
 FIELDS: dict[tuple[str, str], dict[str, Callable[[Any], Any]]] = {
-    ("globe", "map"): {"place": text, "assets": asset_references},
+    ("globe", "map"): {"place": text, "assets": asset_references, "marker": marker},
     ("collections", "list"): {"topic": text},
     ("collections", "detail"): {"collection_id": collection_id},
     ("collections", "edit"): {"collection_id": collection_id},
@@ -308,6 +320,13 @@ def has_part(box: Any, asset: dict[str, Any], version: dict[str, Any], kind: str
     return any(item["picture"] == number for item in pictures)
 
 
+READING = {
+    "pages": "The user sees its pages, as images of the original.",
+    "text": "The user sees its converted text, not the original pages.",
+    "both": "The user sees its pages and its converted text side by side.",
+}
+
+
 def library_document(box: Any, clean: dict[str, Any]) -> ScreenContext:
     found = box.assets.resolve(clean["document"], UNSTRUCTURED)
     if not found:
@@ -321,7 +340,11 @@ def library_document(box: Any, clean: dict[str, Any]) -> ScreenContext:
             "read_document.")
     shown_part = clean.get("part")
     if not shown_part:
-        return made(clean, RESOLVED, note, document=document)
+        # How it is read, so that the original pages and the converted text can be told apart (Codex's review, R5).
+        reading = clean.get("reading")
+        if reading:
+            note += " " + READING[reading]
+        return made(clean, RESOLVED, note, document=document, reading=reading)
     kind, number = shown_part["kind"], shown_part["number"]
     if not has_part(box, asset, version, kind, number):
         return made(clean, PARTIAL, note, f"{kind} not found", document=document)
@@ -390,7 +413,13 @@ def globe_map(box: Any, clean: dict[str, Any]) -> ScreenContext:
     if shown:
         words.append("with results from " + ", ".join(f"{quoted(title)} (asset_id {table})" for table, title in shown))
     detail = f", {' and '.join(words)}" if words else ""
-    return made(clean, RESOLVED, f"the user sees the globe{detail}.", assets=[table for table, _ in shown] or None)
+    note = f"the user sees the globe{detail}."
+    chosen = clean.get("marker")
+    if chosen:
+        note += (f" The user selected the result {quoted(chosen['name'])} at {chosen['lat']:.3f}, {chosen['lon']:.3f}: "
+                 "\"this one\" or \"it\" without another name mean that result.")
+    return made(clean, RESOLVED, note, assets=[table for table, _ in shown] or None,
+                marker=f"{chosen['lat']:.5f}, {chosen['lon']:.5f}" if chosen else None)
 
 
 def sessions_list(_box: Any, clean: dict[str, Any]) -> ScreenContext:

@@ -1149,14 +1149,14 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
     // shown on its own.
     return {
       load, open, refresh,
-      screen: () => libraryScreen({ ...state.now, reading: show, part: opened ? partState.part : null }),
+      screen: () => libraryScreen({ ...state.now, reading: show, pages: opened?.pages, part: opened ? partState.part : null }),
     };
   }
 
   // What the Library shows, for the chat (screen-context.js), from the panel's own state: the list with the filters
   // that were applied, or the open document version, how it is read, and a picture or table of it on its own
   // ({ picture: 3 }) once that is drawn. While loading or after an error, only the mode and status.
-  function libraryScreen({ mode, status, filters = {}, document, reading, part }) {
+  function libraryScreen({ mode, status, filters = {}, document, reading, pages, part }) {
     if (status !== "ready") {
       return { mode, status };
     }
@@ -1168,9 +1168,11 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
       return null;
     }
     const [kind, number] = Object.entries(part ?? {})[0] ?? [];
+    // A document without page images shows only its text, whatever the choice says (Codex's review, R5).
+    const effective = pages === 0 || pages === null ? "text" : reading;
     return {
       mode: "document", status: "ready", document,
-      ...(["pages", "text", "both"].includes(reading) ? { reading } : {}),
+      ...(["pages", "text", "both"].includes(effective) ? { reading: effective } : {}),
       ...(kind ? { part: { kind, number, display: "standalone" } } : {}),
     };
   }

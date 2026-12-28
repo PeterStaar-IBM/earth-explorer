@@ -659,7 +659,7 @@ async function boot() {
       collections: () => collectionPanel.screen(),
       jobs: () => jobPanel.screen(),
       sessions: () => sessionPanel.screen(active?.id),
-      globe: () => screenContext.globeScreen(active?.map),
+      globe: () => screenContext.globeScreen(active?.map, results.selected),
       models: () => panel.screen(),
       services: () => servicePanel.screen(),
       tools: () => toolPanel.screen(),

@@ -208,7 +208,7 @@ class ScreenContextTest(unittest.TestCase):
         shown = reference(page, version)
         context = self.resolve(ready("library", "document", document=shown, reading="text"))
         self.assertIn(f"reading the document \"Tarim\" (document_id {shown})", context.note)
-        self.assertEqual(dict(context.subject), {"document": shown})
+        self.assertEqual(dict(context.subject), {"document": shown, "reading": "text"})
         table = self.resolve(ready("library", "document", document=shown, part={"kind": "table", "number": 2}))
         self.assertIn("looking at table 2 of this document", table.note)
         self.assertEqual(table.subject["part"], "table 2")
@@ -235,6 +235,23 @@ class ScreenContextTest(unittest.TestCase):
         for word in (ocr["id"], oil["id"], "ocr-models", "Oil", "collection"):
             self.assertNotIn(word, context.note)
         self.assertEqual(set(context.subject), {"document"})
+
+    def test_how_a_document_is_read(self):
+        # Codex's review R5: pages, text or both reach the note and the log; a part on its own is the subject instead.
+        page, version = self.document("tarim", tables=1)
+        shown = reference(page, version)
+        notes = {}
+        for reading, words in (("pages", "images of the original"), ("text", "converted text, not the original"),
+                               ("both", "side by side")):
+            context = self.resolve(ready("library", "document", document=shown, reading=reading))
+            self.assertIn(words, context.note)
+            self.assertEqual(context.subject["reading"], reading)
+            notes[reading] = context.note
+        self.assertEqual(len(set(notes.values())), 3)
+        self.assertNotIn("The user sees its", self.resolve(ready("library", "document", document=shown)).note)
+        table = self.resolve(ready("library", "document", document=shown, reading="both", part={"kind": "table", "number": 1}))
+        self.assertNotIn("side by side", table.note)
+        self.assertIn("looking at table 1", table.note)
 
     def test_a_saved_table_is_not_a_table_of_a_document(self):
         table, version = self.table("Basins")
@@ -265,6 +282,19 @@ class ScreenContextTest(unittest.TestCase):
         self.assertIn(f"\"Wells\" (asset_id {shown})", context.note)
         self.assertEqual(context.subject["assets"], [shown])
         self.assertNotIn("ffffffff", context.note)
+
+    def test_a_selected_result_on_the_globe(self):
+        # Codex's review R6: the result that is selected is "this one".
+        context = self.resolve(ready("globe", "map", marker={"name": "Rig 3", "lat": 5.51234, "lon": 6}))
+        self.assertIn("selected the result \"Rig 3\" at 5.512, 6.000", context.note)
+        self.assertEqual(context.subject["marker"], "5.51234, 6.00000")
+        for wrong in ({"name": "x", "lat": 91, "lon": 0}, {"name": "x", "lat": True, "lon": 0}, {"name": "x", "lat": 0},
+                      {"name": "", "lat": 0, "lon": 0}, {"name": "x", "lat": float("nan"), "lon": 0},
+                      {"name": "x", "lat": 0, "lon": 0, "url": SENTINEL}):
+            with self.subTest(marker=wrong):
+                failed = self.resolve(ready("globe", "map", marker=wrong))
+                self.assertEqual(failed.outcome, "invalid")
+                self.assertNotIn(SENTINEL, json.dumps(failed.trace()))
 
     def test_another_session_is_not_this_conversation(self):
         context = self.resolve(ready("sessions", "detail", session="2026-12-17_06-11-31.jsonl"))

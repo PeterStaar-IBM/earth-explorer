@@ -392,4 +392,11 @@ I checked all eight findings against the code; all hold. Two correct my notes in
 - **R4.** The continuation note of `list_assets` for a collection says `collection_id <UUID>` with the cursor, and the tool's description says to pass it. Test `test_more_members_of_a_collection_keep_the_collection`: 42 members and 3 other documents, opened by ID and by name; following the note gives the last 2, every member once, nothing else.
 - **Tests and docs.** The collision tests now give older collections their ID-shaped names in the catalogue directly, as the store refuses them; the integration test checks that the API refuses one. With `collection_store.py` and `tools.py` set back to before this fix, the R1 and R4 tests fail (C's ID instead of A's; a note without the collection), and pass with it. `docs/api.md` and `docs/commands.md` describe the name rule and the answers. `npm test`: 83 of 83.
 
-**Not done yet.** R5 (reading mode in the note), R6 (the selected marker; the globe's display versus its record), R7 (one request state for all panels, and the **Show more** race), R8 (a recorded run in Electron).
+**Not done yet.** R7 (one request state for all panels, and the **Show more** race), R8 (a recorded run in Electron). R5 and part of R6 follow.
+
+### 12.1 R5 and R6 (the selected marker)
+
+- **R5.** The note says how the open document is read: its pages as images of the original, its converted text, or both side by side; the log's subject has `reading`. A part on its own stays the subject, without the sentence. `libraryScreen` reports `text` for a document without page images (`pages` 0 or none), whatever the choice says. Tests: the three notes differ, no sentence without `reading` or with a part, and the text fallback.
+- **R6, selected marker.** `results.js` exposes `selected` (name, latitude, longitude) read-only; showing other results, clearing the map and a session switch already deselect. `globeScreen(map, selected)` sends it as `marker` when its name and coordinates are usable; the backend checks it (exactly name, lat and lon, numbers in range), and the note says the user selected that result, which "this one" or "it" then mean. Tests on both sides, with wrong markers rejected and a sentinel never logged.
+- **R6, not done.** Whether the globe's record matches what actually drew, and camera bounds: with the map plan. The marker's clearing on a session switch is the existing behaviour of `results.js`, not covered by a test here.
+- `docs/api.md` names `marker` and what `reading` does. `npm test`: 85 of 85.

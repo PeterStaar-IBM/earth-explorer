@@ -84,15 +84,19 @@ const screenContext = (() => {
   const MAX_ASSETS = 20;
 
   // What the globe shows, for the chat, from the session's map (session-restore.js): the highlighted place by its
-  // name, and the tables whose results are on it, the latest 20. Not the camera, nor a marker that was clicked.
-  function globeScreen(map) {
+  // name, the tables whose results are on it (the latest 20), and the result that is selected. Not the camera.
+  function globeScreen(map, selected = null) {
     const name = map?.place?.display_name ?? map?.place?.name;
     const assets = [...new Set((map?.assets ?? []).filter((item) => typeof item === "string" && REFERENCE.test(item)))]
       .slice(-MAX_ASSETS);
+    const { name: title, lat, lon } = selected ?? {};
+    const chosen = typeof title === "string" && title.trim() && [lat, lon].every(Number.isFinite)
+      && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
     return {
       mode: "map", status: "ready",
       ...(typeof name === "string" && name.trim() ? { place: name } : {}),
       ...(assets.length ? { assets } : {}),
+      ...(chosen ? { marker: { name: title.slice(0, 200), lat, lon } } : {}),
     };
   }
 

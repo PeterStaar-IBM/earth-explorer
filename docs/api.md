@@ -109,11 +109,11 @@ Each payload has `"v": 1`, `view`, `mode` and `status` (`loading`, `ready` or `e
 
 | `view` | `mode` | Fields (**required**) |
 | --- | --- | --- |
-| `globe` | `map` | `place` (the highlighted place), `assets` (the tables whose results are shown, at most 20) |
+| `globe` | `map` | `place` (the highlighted place), `assets` (the tables whose results are shown, at most 20), `marker` (the selected result: `{"name", "lat", "lon"}`) |
 | `collections` | `list` | `topic` |
 | `collections` | `detail`, `edit` | **`collection_id`**: the full UUID |
 | `library` | `list` | `collection_id`, `search`, `model`, `pipeline` |
-| `library` | `document` | **`document`** (`3f0c1a2b_v1`), `reading` (`pages`, `text` or `both`), `part` (`{"kind": "picture" or "table", "number": 3, "display": "standalone"}`) |
+| `library` | `document` | **`document`** (`3f0c1a2b_v1`), `reading` (`pages`, `text` or `both`: told to the model; `text` for a document without page images), `part` (`{"kind": "picture" or "table", "number": 3, "display": "standalone"}`) |
 | `assets` | `list` | `collection_id`, `search` |
 | `assets` | `table` | **`asset`** (`3f0c1a2b_v1`) |
 | `jobs` | `list` | `kind` |
