@@ -168,7 +168,7 @@ test("Wikidata queries, web search and web pages become tables and documents", {
   const [page] = await ask([["read_webpage", { url: `${host}/moved` }]]);
   assert.equal(page.title, "Ages of the Earth - Test");
   assert.deepEqual(page.outline, ["Periods"]);
-  assert.deepEqual(page.tables, [{ table: 1, rows: 3, columns: 2, caption: null, header: ["Period", "Start, million years ago"] }]);
+  assert.deepEqual(page.tables, [{ table: 1, page: null, rows: 3, columns: 2, caption: null, header: ["Period", "Start, million years ago"] }]);
   assert.match(page.start, /^# Ages of the Earth\nThe Jurassic came after the Triassic\.\n\n## Periods\n\nPeriod \| Start/);
   assert.doesNotMatch(page.start, /Main page|Footer|alert|\[3\]|edit/);
   const document = page.document_id;

@@ -410,7 +410,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   ]);
   const first = (type) => steps.find((entry) => entry.type === type);
   assert.match(first("system").prompt, /Earth Explorer/);
-  assert.equal(first("system").tools.length, 20);
+  assert.equal(first("system").tools.length, 24);
   assert.deepEqual([first("thinking").text, first("answer").text], ["Where?", "Searching."]);
   assert.deepEqual(first("tool_call").arguments, { title: "Wells", tags, areas: ["Delta State"] });
   assert.match(first("api_request").parameters.data, /petroleum_well/);
@@ -446,19 +446,25 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.deepEqual(wrong.results.map(({ error }) => typeof error), Array(4).fill("string"));
   assert.equal(wrong.messages.at(-1).content, "Finished");
 
-  // A model that never stops searching has to answer in the end.
+  // A model that never stops searching stops at tool_steps, and says so: the chat offers Continue.
+  const modelsFile = path.join(directory, "config", "models.yaml");
+  const models = readFileSync(modelsFile, "utf8");
+  writeFileSync(modelsFile, `tool_steps: 10\n${models}`);
   chats.length = 0;
   const endless = await ask(Array.from({ length: 20 }, () => ({ content: "", calls: [["clear_map", {}]] })));
   assert.equal(chats.length, 10);
   assert.equal(chats.at(-1).tool_choice, "none");
   assert.deepEqual([endless.messages.at(-1).role, endless.messages.at(-1).tool_calls], ["assistant", undefined]);
+  assert.match(endless.messages.at(-1).content, /^I stopped after 10 steps with tools, before I was done\. Click Continue/);
+  assert.deepEqual(endless.events.filter((event) => event.stopped), [{ stopped: { steps: 10 } }]);
+  writeFileSync(modelsFile, models);
 
   // Switches decide which tools a model gets.
   const names = async () => {
     await ask([]);
     return (chats.at(-1).tools ?? []).map((tool) => tool.function.name);
   };
-  assert.equal((await names()).length, 20);
+  assert.equal((await names()).length, 24);
   const { services } = await backend.saveService("overpass", { enabled: false });
   assert.equal(services.find(({ id }) => id === "overpass").status, "Off");
   assert.ok(!(await names()).includes("find_features"));
@@ -467,7 +473,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.ok(!(await names()).includes("clear_map"));
   await backend.saveService("overpass", { enabled: true });
   await backend.saveTool("clear_map", true);
-  assert.equal((await names()).length, 20);
+  assert.equal((await names()).length, 24);
   assert.match(readFileSync(file, "utf8"), /^# Mine/);
 
   await assert.rejects(backend.saveService("overpass", { url: "nope" }), /starts with http/);
