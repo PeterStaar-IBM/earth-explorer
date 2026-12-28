@@ -1,6 +1,6 @@
 # Choose Docling's model for PDFs and images
 
-27 December 2026 · Plan, version 3 · **Planned**
+27 December 2026 · Plan, version 3 · **Implemented**, steps 0 to 8, with the changes of the review in the app (27–28 December 2026); step 9 open. See [§8 Post-implementation](#8-post-implementation), ready for review
 
 - **Version 2** added what was asked on 27 December 2026: the app finds out whether it can use MLX on a Mac and installs `mlx-vlm` itself, and each converted version records how it was made.
 - **Version 3** takes in Astra's review of version 2 (§7). It also uses two facts found since:
@@ -271,7 +271,7 @@ Each conversion records **what made it**, in `conversions` (migration `0012_mode
 
 ## 4. Steps
 
-Done so far: steps 0 to 8 (27 December 2026).
+Done so far: steps 0 to 8 (27 December 2026). What was built, and what followed, is in §8.
 
 0. **Done:** the lock (commits `0506d79` and `62d1353`).
    - `transformers` 5.27.1, without the cap of `gliner2`;
@@ -386,3 +386,118 @@ Astra's review, as appended to version 2, with how version 3 takes each point.
 | 8 | **Use the shared catalogue writer.** `write_document_facts()` and the version readers. Backfill through `document_versions`. Leave ambiguous pipelines unknown. Test through the shown version details. | Taken (§3.6). The conversions on Docling Serve stay unknown. It is step 2, so that every conversion is recorded before the first VLM one. |
 | — | **Recommendations on §5.** Keep the model choice explicit, keep linking known content, defer API presets. | Taken (§6). |
 | — | **Numbering.** The second §3.5, and the step of the Serve checks. | Done: the sections are §3.1 to §3.8, and §3.4's checks are in step 7. |
+
+---
+
+## 8. Post-implementation
+
+28 December 2026. Pull request [#3](https://github.com/PeterStaar-IBM/earth-explorer/pull/3), branch `fix/pdf-document-ingestion`, not merged yet. It holds a fix from before this plan, the plan's steps 0 to 8, and the changes you asked for after looking at the app (§8.2, §8.3). **Ready for review.**
+
+**The way of working, for every step and change:**
+
+1. Build it, with tests for the new parts.
+2. Run the Python tests and the frontend tests. Since §8.4, also all of `npm test` (with the integration tests) and the Python tests in a virtual environment of the default groups only, as CI has.
+3. Check it in the real app on a copy of the data home in the scratchpad, driven through the Chrome debugging port, with screenshots. Your catalogue was only read, never written.
+4. Update `docs/` in the same commit.
+5. Commit and push to the pull request, without the Astra reviews or `.references/`.
+
+### 8.1 How each step was executed
+
+| Step | Commits | What was done | How it was checked |
+| --- | --- | --- | --- |
+| **Before the plan** | `8414f96` | A log line of `docling_ibm_models` on the worker's stdout was read as the answer to a PDF, and every later file got the answer of the file before it ("The file changed since the scan"). The worker keeps stdout for answers; each request has a number that its answer repeats | `test_converter`, `test_library_add`, `test_docling_serve` |
+| **0. The lock** | `0506d79`, `62d1353` | The NER scripts (GLiNER2, NuExtract 2.0, gpt-oss) removed, and with them the cap `transformers<5`: the lock has `transformers` 5.27.1. Docling's processing stays. Docling and docling-core at the heads of their pull-request branches (§8.6) | The tests, and a conversion in the app |
+| **1. Linking before converting** | `5f2a6e3` | Known content is linked without asking for a converter | `test_pdfs` |
+| **2. Records** | `6751e0d` | Migration `0012_conversion_records`: each version records its pipeline, model, repository, revision and engine; old rows filled through `document_versions` | `test_store`, `test_pdfs`, `test_library_more`, `test_docling_serve`, `library-panel.test.js` |
+| **3. Presets, engines and setup** | `bef18af` | `vlm_models.py`, the group `vlm`, `npm run setup -- --vlm <preset>` | `test_vlm_models` |
+| **4. The worker** | `1efa72b` | The VLM pipeline in the worker, with the engine chosen by the app, limits that follow the weights, and the worker ended when the models change. The Granite Docling v2 models are the default and what the tests use. Measured rates in §4, step 4 | `test_converter`, `test_pdfs`, `test_vlm_models`; a real conversion with `granite_docling_v2_500m` |
+| **5. Jobs** | `660fc45` | Migration `0013_model_choice`: `--model` in the job's options, its choice at the scan, the installation as the job's first step | `test_vlm_jobs`; a real job with MLX (§4, step 5) |
+| **6. Reconvert** | `a99b47e` | What the same model already made is skipped, unless `--again` | `test_vlm_jobs` |
+| **7. Docling Serve** | `a2423af` | The VLM pipeline and preset sent to a server known to take them (`/v1/capabilities`, else `/openapi.json`); records marked `request` | `test_docling_serve` with a fake server; Docling Serve 1.43.0 |
+| **8. Commands and display** | `c33cb96`, `de800a9` | `--model` and `--again` in the commands, the suggestions after `--model`, the models in `/services`, the filters of `/library` | `commands.test.js`, `library-panel.test.js`, `test_vlm_jobs`, `test_vlm_models` |
+
+### 8.2 After the review in the app: views and jobs
+
+| Commit | What you asked | What was done | How it was checked |
+| --- | --- | --- | --- |
+| `8036aff` | A cleaner job view | Progress in pages when every file has them, else in files; one bar and one line; the overview folds away after Start; one quiet row per file | `job-card.test.js`, `test_vlm_jobs`, `test_library_more`; in the app |
+| `f0fa227` | No repeated headers, one way back, reuse the Library's code | `detail-view.js`: rows, the ⋯ menu, first-page pictures, and a bar with ← on the left. ←, Escape, ⌘[, Alt+← and the mouse's back button | `detail-view.test.js`; in the app |
+| `eccc149` | No line when an engine is installed; the job's number | A row starts with `#3`. Migration `0014_installed_message` removes the old line | `test_vlm_jobs` |
+| `aca0c68`, `87617a3`, `d80b165` | Assets, Sessions, Models, Services and Tools as the Library | One row per table, session, model, service or tool, with its page | In the app |
+| `ec60a85` | Details and IDs everywhere | A folded Details below every detail, and the ID first in every row | In the app |
+| `97bc40d`, `3f48cac` | "I want that every job gets a UUID" | Migration `0015_job_ids`: a UUID for every job, with triggers so that no insert lacks one and none changes | `test_jobs`, `test_docling_serve` |
+| `db1763a` | Job commands by UUID, names for people, Details as a table | Commands take a number, a UUID or its first 8 characters. Migration `0016_job_names`: the chat model names a job from the folder and up to 40 file names. Details only to read | `test_jobs`, `test_vlm_jobs`, `commands.test.js` |
+
+### 8.3 After the review in the app: the chat and the documents
+
+| Commit | What you asked | What was done | How it was checked |
+| --- | --- | --- | --- |
+| `331f70c` | Session 21505aa8: the model could not use a job's UUID | `identify`, `list_jobs` by number or UUID, `propose_collection_change` (the chat shows Add or Remove and Cancel) | `test_jobs`, `test_collections` |
+| `70cca70` | "Can the model also start, stop and retry jobs by UUID?" | `propose_job_action`: the chat shows a button and Cancel; nothing changes without the click | `test_jobs` |
+| `5b311b2`, `f69c58b` | The session's UUID and the model's facts in the header; no "Try:" line | "Session 21505aa8-…" and "Using … · 56.8B nvfp4 (MLX) · context 1M · temperature 1 · thinking: medium"; the empty box says "Type / for commands" | `test_model_facts`, `detail-view.test.js`; in the app |
+| `358d5de` | "The model can add and edit metadata, never the content" | `edit_document_metadata`, for up to 50 documents. Migration `0017_document_metadata`; every change kept in `metadata_changes` with the value before and after | `test_document_metadata`, `test_store`, `test_collections` |
+| `5d7c8c1` | Rename and metadata editing in the Library | Edit in the bar, and Rename… and Edit details… in the ⋯ menu, through `POST /api/library/metadata` | `test_document_metadata`, `library-panel.test.js` |
+| `fcae54e`, `e73d07f` | A long message does not wrap; the fields should be those of BibTeX; then "the Enter does not send it" | The message box is a textarea; Enter sends, also with the suggestions open; Shift+Enter starts a line. The fields are those of a BibTeX entry, and Details shows the entry. The geology fields are no longer offered; their values stay, unseen | `test_document_metadata`, `library-panel.test.js`; in the app |
+| `13ffc6c` | The document view: metadata by default, no file name, Both for PDFs; session d4d32c01: the model's edit did not show; affiliations and references | The metadata below the bar. An open document is drawn again when the model edits it (it was saved before; the view did not follow). References, up to 1000 | `test_document_metadata`, `library-panel.test.js`; in the app, with the model |
+| `9f8b38d` | Four folds next to each other; Edit beside Metadata; authors as in PubMed | ▸ Metadata [Edit], ▸ N tables, ▸ N pictures, ▸ Details. Authors as objects: last and first name, ORCID, their own affiliations, equal contribution, corresponding; helpers for the list of names and of affiliations | `test_document_metadata`, `library-panel.test.js`; in the app: the model filled the authors of a paper with their own affiliations |
+| `814fa74` | Tables and pictures as clean tables | Tables: number, page, rows × columns, caption, columns, Save as table. Pictures: number, page, thumbnail, caption, the classifier's labels | In the app |
+| `8469721`, `2d57bed` | A thumbnail should show the picture; then: "a derived document view", not a viewer over the whole app, that the chat can ask about | A table or picture opens on its own in place of the document, made from it when opened and never saved: ←, Show in the document, Save as table. The chat is told which one is open; "this picture" means it | `test_library_more`; in the app: "What does this picture show?" made the model read picture 2 and describe it correctly |
+| `f0fd86b`, `9ce0d56` | Show in the document should select it, as a click; a picture centred and not too small | The viewer goes to the page and selects the table or picture; the list folds. A picture is centred, at least 40rem wide or the room there is, its shape kept | In the app: table 4 on page 18, picture 5 on page 30, a logo enlarged |
+| `1b13712` | Session 5d07f180: "the metadata is not updated" | Cause: the model reached the 10 steps of an answer while reading; its last call was dropped and the app said "Done.". Now 100 steps (`tool_steps` in `models.yaml`, 1 to 1000); an answer that reaches them says so, with **Continue** | `test_tool_steps` (5 tests); in the app with `tool_steps: 1` |
+| `62d0418`, `adaf90a` | A `reveal` message in the viewer instead of running code in it; then the `"null"` origin in the same pull request | [doclang-project/viewer#62](https://github.com/doclang-project/viewer/pull/62), cloned in `.references/viewer`: `doclang-viewer:reveal {kind, number, page}`, answered with `revealed {ok}`, API version 2; and answers to a host with the origin `"null"`. The app posts `reveal`; the code that ran in the viewer's frame and the fetch script's patch are gone | In the app: a table, a picture, and a page link from Text only, with the viewer exactly as fetched |
+| `d803915` | A warning in the README about the pull requests not merged yet | A warning above Quick start with the three pull requests, what each brings and where each is pinned (§8.6) | — |
+
+### 8.4 Found while writing this section
+
+The checks of this section found two problems in what was pushed before. Both are fixed.
+
+| Commit | Problem | Fix |
+| --- | --- | --- |
+| `4d1bf89` | Only the frontend tests in `tests/frontend` were run, not all of `npm test`. Three integration tests were older than the branch's changes: 24 tools instead of 20, a page for each table, and the end of an answer at the most steps | The expectations updated; the test of the most steps now sets `tool_steps: 10` and checks the note and the `stopped` event |
+| `6713b2b` | CI installs no optional group, and the Python tests failed there (4 failures, 3 errors) since the VLM steps. One is a bug in the app: `vlm_models` compared versions with `packaging`, which only the groups bring, so `--model` and `/api/vlm-models` failed on a plain install. Also, without `pypdfium2` the pages of a PDF are not counted, and the overview then left out what the job installs first | Versions compared without `packaging` (with a test). The overview says what is installed also without pages. Two tests follow the environment: progress in pages is skipped without `pypdfium2`, and the installation check expects "not importable" where a new process can't import `transformers`. Checked in a virtual environment of the default groups only, and with the groups |
+
+CI on `62d0418` and `1b13712` failed for these reasons; it had not been looked at after each push.
+
+### 8.5 State at the end
+
+- **Python tests:** 221 tests pass, 1 skipped, with the groups `pdf` and `vlm`. With the default groups only, as CI has: 221 pass, 5 skipped.
+- **npm tests:** 63 pass, the integration tests included.
+- **Documentation site:** the strict build passes.
+- **CI** on `6713b2b`: see the pull request.
+- **The pull request description** lists the changes and the three pull requests it depends on.
+
+### 8.6 Depends on three pull requests not merged yet
+
+The README says so above Quick start. Once each is merged, move its pin to a release or to the merge commit, and take its line out of the README.
+
+| Pull request | What Earth Explorer needs from it | Pinned in |
+| --- | --- | --- |
+| [docling-project/docling#6042](https://github.com/docling-project/docling/pull/6042) | Flat documents, with the same inline content and section levels in all backends | `src/backend/pyproject.toml`: `docling` and `docling-slim`, branch `fix/flat-document-structure` |
+| [docling-project/docling-core#1184](https://github.com/docling-project/docling-core/pull/1184) | Notes and paragraphs kept in place when a document is flattened | `src/backend/pyproject.toml`: `docling-core`, branch `fix/flatten-keep-heading-notes` |
+| [doclang-project/viewer#62](https://github.com/doclang-project/viewer/pull/62) | `reveal`, and answers to a host whose origin is `"null"` | `src/scripts/fetch-doclang-viewer.sh`: `COMMIT`, at `dcd665b` of branch `host-reveal` |
+
+### 8.7 Changes from the plan
+
+| The plan | As built | Why |
+| --- | --- | --- |
+| Step 9: check in the app the installation by a job, Docling Serve, and reconversion with another model and engine | Not done as a whole (§8.9). Parts were checked in steps 4, 5 and 7 | The review in the app turned to the views, the chat and the documents |
+| The plan was about Docling's models only | The same pull request also holds §8.2 and §8.3 | Your requests while reviewing |
+| The viewer was used as fetched, with a patch for the `"null"` origin | The viewer has a pull request of its own, and the patch is gone | Your request |
+| An answer had at most 10 steps | 100, set with `tool_steps`, with Continue | Session 5d07f180 |
+
+### 8.8 Limitations, as built
+
+- **A plain install** (without `--pdf` or `--vlm`) counts no pages: the overview of a job with `--model` has no time, and its progress counts files until the job installs the group `vlm`.
+- **Show in the document** needs version 2 of the viewer's API. With an older viewer it does nothing, without an error.
+- **The numbers of tables and pictures** in the viewer are those of the `<table>` and `<picture>` elements of the markup, in document order. They matched `read_document`'s numbers in the documents checked, but nothing compares them.
+- **Continue** asks the model to go on in a new answer: the call that was dropped at the last step is not run, and the model decides again what to do.
+- **The model's metadata edits** are applied at once and logged in `metadata_changes`; there is no undo in the app, only Edit.
+- The geology fields (regions, countries, basins, fields, formations, ages) and the old affiliations field stay in the catalogue, unseen.
+
+### 8.9 Left open
+
+- **Step 9 of this plan** in the app: a job that installs the group `vlm` itself on a Mac without `mlx-vlm` (`expansn101` with `granite_docling_v2_2b`), the same on Docling Serve, and a reconversion with another model and with the other engine.
+- **Sign-off:** none of the commits of this branch has a `Signed-off-by` line, unlike those on `main`. Adding them means rewriting the branch and pushing it with force: your decision.
+- **The three pull requests of §8.6**, and then their pins and the README warning.
+- **Merge pull request #3:** your decision.
+- The Astra reviews in `.plans/planned/` stay untracked.
