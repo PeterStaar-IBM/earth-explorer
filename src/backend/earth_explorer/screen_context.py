@@ -34,8 +34,10 @@ SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
 
 # What the session log says when no note could be made. Fixed texts: what was rejected is never logged.
-ABSENT, INVALID, UNSUPPORTED, MISSING, PARTIAL, RESOLVED = (
-    "absent", "invalid", "unsupported", "missing", "partial", "resolved")
+ABSENT, INVALID, UNSUPPORTED, MISSING, PARTIAL, RESOLVED, FAILED = (
+    "absent", "invalid", "unsupported", "missing", "partial", "resolved", "failed")
+# What a name from the library becomes when nothing of it can be shown, such as one of only invisible characters.
+NO_NAME = "(a name that can't be shown)"
 
 
 class Invalid(Exception):
@@ -204,13 +206,22 @@ def resolve(box: Any, screen: Any) -> ScreenContext:
         return ScreenContext(INVALID, reason=str(error))
     except LookupError as error:
         return ScreenContext(UNSUPPORTED, reason=str(error))
-    return describe(box, clean)
+    try:
+        return describe(box, clean)
+    except Exception as error:  # noqa: BLE001 (the question goes on without a note: Codex's review, R3)
+        # Only the kind of error is logged: its text could hold a name or a path.
+        return ScreenContext(FAILED, clean["view"], clean["mode"], clean["status"],
+                             reason=f"the screen could not be described ({type(error).__name__})")
 
 
 # The notes. Names come from the library or from the window: quoted with json.dumps, so they read as data.
 
-def quoted(value: str) -> str:
-    return json.dumps(text(value), ensure_ascii=False)
+def quoted(value: Any) -> str:
+    """A name in quotes, as data. Never fails: a name with nothing to show becomes NO_NAME."""
+    try:
+        return json.dumps(text(value), ensure_ascii=False)
+    except Invalid:
+        return NO_NAME
 
 
 def plural(number: int, word: str) -> str:

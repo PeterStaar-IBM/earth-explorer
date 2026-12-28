@@ -252,11 +252,13 @@ test("Wikidata queries, web search and web pages become tables and documents", {
     assert.doesNotMatch(await told(screen), /On screen now/);
   }
 
-  // Two collections, and one named after the first one's UUID. The open collection is "this collection", by its
-  // whole ID, in the very first request; after Back, no collection is named (plan of the chat's screen context, step 3).
+  // Three collections. The open collection is "this collection", by its whole ID, in the very first request; after
+  // Back, no collection is named (plan of the chat's screen context, step 3). A name like an ID is refused (§11 R2);
+  // test_collections.py covers older collections that have one.
   const ocr = await backend.changeCollection({ action: "new", name: "ocr-models" });
   const oil = await backend.changeCollection({ action: "new", name: "Oil & Gas papers and reports" });
-  const decoy = await backend.changeCollection({ action: "new", name: ocr.id });
+  await assert.rejects(backend.changeCollection({ action: "new", name: ocr.id }), /named like an ID/);
+  const decoy = await backend.changeCollection({ action: "new", name: "Decoy" });
   await backend.changeCollection({ action: "add", collection: ocr.id, ids: [shown] });
   await backend.changeCollection({ action: "add", collection: decoy.id, ids: [ages.asset_id] });
   await backend.changeCollection({ action: "add", collection: oil.id, ids: [ages.asset_id] });
@@ -281,7 +283,7 @@ test("Wikidata queries, web search and web pages become tables and documents", {
   for (const id of [ocr.id, oil.id, decoy.id]) {
     assert.equal(listed.includes(id), false);
   }
-  // Moved to the trash by its whole ID: ocr-models goes, the collection named after it stays.
+  // Moved to the trash by its whole ID: ocr-models goes, the others stay.
   await backend.changeCollection({ action: "delete", collection: ocr.id });
   assert.deepEqual((await backend.collections()).collections.map(({ id }) => id).sort(), [oil.id, decoy.id].sort());
   assert.match(await told(ready("collections", "detail", { collection_id: ocr.id })), /no longer in the library/);

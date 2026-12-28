@@ -81,7 +81,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 ### Collections
 
-A collection is named by its whole id, its name (case not counted) or the first 8 characters of its id. A whole id is always found exactly, never as a name, and the window always sends it; a name comes before the first 8 characters.
+A collection is named by its whole id, its name (case not counted) or the first 8 characters of its id. A whole id is always found exactly, never as a name, and the window always sends it, also for a collection chosen by its name in **Add to collection…**; a name comes before the first 8 characters. `new` and `rename` refuse a name that looks like an id. Each change answers with the collection that it changed, read by its whole id.
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |

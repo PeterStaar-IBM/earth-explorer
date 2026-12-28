@@ -30,6 +30,9 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList, creat
   }
 
   // The collections of a card, and a button to add it to one more. onOpen(collection) shows a collection.
+  // A name as the backend compares names: case and repeated spaces not counted.
+  const nameKey = (name) => String(name).split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+
   function collectionChips(asset, { call, onOpen, onChanged, onError }) {
     const line = create("p", "model-detail collection-chips");
     const chips = asset.collections.map((collection) =>
@@ -43,10 +46,14 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList, creat
       const names = create("datalist", "");
       names.id = `collections-for-${asset.id}`;
       input.setAttribute("list", names.id);
+      // The suggested collections by name, so that the one chosen is sent by its whole ID: a typed name could also
+      // be read as an ID (plan of the chat's screen context, §11 R2).
+      const known = new Map();
       const save = button("Add", "", async () => {
         save.disabled = true;
         try {
-          await call("changeCollection", { action: "add", collection: input.value, ids: [asset.id] });
+          const target = known.get(nameKey(input.value)) ?? input.value;
+          await call("changeCollection", { action: "add", collection: target, ids: [asset.id] });
           onChanged();
         } catch (error) {
           onError(error);
@@ -68,6 +75,9 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList, creat
       input.focus();
       try {
         const { collections } = await call("collections");
+        for (const { id, name } of collections) {
+          known.set(nameKey(name), id);
+        }
         names.replaceChildren(...collections.map(({ name }) => Object.assign(document.createElement("option"), { value: name })));
       } catch {
         // The names are only a help: a name can still be typed.

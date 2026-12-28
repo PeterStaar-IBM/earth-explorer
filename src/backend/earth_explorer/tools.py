@@ -1547,8 +1547,10 @@ async def list_assets(box: Toolbox, arguments: dict[str, Any], _notify: Notify) 
     if chosen:
         content["collection"] = {"collection_id": chosen["id"], "name": chosen["name"], "description": chosen["description"],
                                  "topics": chosen["topics"]}
+    # A cursor belongs to its list: the next page of a collection needs the same collection (Codex's review, R4).
+    scope = f", collection_id {chosen['id']}" if chosen else ""
     notes = [
-        f"There are more {name}: call list_assets with kind {name} and cursor {page['next_cursor']}."
+        f"There are more {name}: call list_assets with kind {name}{scope} and cursor {page['next_cursor']}."
         for name, page in found.items() if page["has_more"]
     ]
     if notes:
@@ -2218,7 +2220,8 @@ TOOLS = {tool.name: tool for tool in (
         "list_assets", "List assets", "Lists the saved tables and documents, also those of other sessions.",
         "List the saved tables with their asset_id and columns, and the documents with their document_id, including "
         "those from other sessions, 40 of each at a time, latest first. With collection_id or collection, only the "
-        "members of that collection. When there are more, the note gives a cursor: call again with that cursor and its kind. "
+        "members of that collection. When there are more, the note gives a cursor: call again with that cursor, its kind "
+        "and the same collection_id, as the note says. "
         "Use it when the user refers to a table that this conversation doesn't mention.",
         {
             "collection": {"type": "string", "description": "The name of a collection, from list_collections"},

@@ -156,8 +156,12 @@ class ScreenContextTest(unittest.TestCase):
     def test_a_collection_is_found_by_its_id_never_by_a_name_like_it(self):
         # Review §9.1 and §10.2: B is named after A's UUID and another after A's short ID; the screen means A.
         a = self.collections.create("Alpha")
-        b = self.collections.create(a["id"])
-        self.collections.create(a["id"][:8])
+        b = self.collections.create("Bravo")
+        c = self.collections.create("Charlie")
+        # Names that the app refuses now (Codex's review, R2), as older data can have them.
+        for older, name in ((b, a["id"]), (c, a["id"][:8])):
+            self.assets.catalogue.write(lambda db, older=older, name=name: db.execute(
+                "UPDATE collections SET name = ?, name_key = ? WHERE collection_id = ?", (name, name, older["id"])))
         context = self.resolve(ready("collections", "detail", collection_id=a["id"]))
         self.assertIn("\"Alpha\"", context.note)
         self.assertEqual(context.subject["collection_id"], a["id"])
@@ -171,6 +175,21 @@ class ScreenContextTest(unittest.TestCase):
         self.assertIn("no longer in the library", gone.note)
         self.assertNotIn(b["id"], gone.note)
         self.assertEqual(dict(gone.subject), {})
+
+    def test_a_name_with_nothing_to_show_does_not_stop_the_question(self):
+        # Codex's review R3: a name of only a zero-width space is accepted by the store; the note still comes.
+        made = self.collections.create("\u200b")
+        context = self.resolve(ready("collections", "detail", collection_id=made["id"]))
+        self.assertEqual(context.outcome, "resolved")
+        self.assertIn(f"collection {screen_context.NO_NAME} (collection_id {made['id']}", context.note)
+        self.assertNotIn("\u200b", context.note)
+        # Anything else that fails while the screen is described: no note, and only the kind of error is logged.
+        broken = SimpleNamespace(**{**vars(self.box), "collections": SimpleNamespace(
+            live=mock.Mock(side_effect=RuntimeError(SENTINEL)))})
+        failed = screen_context.resolve(broken, ready("collections", "detail", collection_id=made["id"]))
+        self.assertEqual((failed.outcome, failed.note), ("failed", ""))
+        self.assertEqual(failed.trace()["reason"], "the screen could not be described (RuntimeError)")
+        self.assertNotIn(SENTINEL, json.dumps(failed.trace()))
 
     # Library and Assets
 

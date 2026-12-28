@@ -30,7 +30,7 @@ Each line is one JSON object with `time` (UTC, ISO 8601) and `type`:
 | `user` | What you typed, in `text` |
 | `system` | The system prompt and the tools that the model gets. Saved when a model is chosen or the app starts, and again only when they change |
 | `model_load`, `warm_up` | Ollama loaded the model, and the model read the prompt before the first question |
-| `screen` | What was open left of the chat when you asked, once for each question: `outcome` (`absent`, `invalid`, `unsupported`, `missing`, `partial` or `resolved`), and when known `view`, `mode`, `status`, the references that were found in `subject`, and the `note` that the model got. A payload that was rejected is never saved, only a fixed `reason` |
+| `screen` | What was open left of the chat when you asked, once for each question: `outcome` (`absent`, `invalid`, `unsupported`, `missing`, `partial`, `resolved`, or `failed` when it could not be described: the question goes on without a note), and when known `view`, `mode`, `status`, the references that were found in `subject`, and the `note` that the model got. A payload that was rejected is never saved, only a fixed `reason` |
 | `model_request` | A request to the model. The complete request is in `data` |
 | `thinking`, `answer` | What the model thought and wrote, as separate entries in the order they arrived |
 | `model_response` | The end of the model's reply: the reason, the duration and, if the server says so, the tokens used |

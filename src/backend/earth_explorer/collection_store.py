@@ -35,6 +35,10 @@ def checked_name(name: Any) -> str:
     name = " ".join(name.split())
     if len(name) > MAX_NAME:
         raise AppError(f"The name of a collection has at most {MAX_NAME} characters.")
+    # A name that looks like an ID would hide a collection, or be hidden by one (plan of the chat's screen context,
+    # §11 R2). Older collections with such a name stay: they can be opened by their ID and renamed.
+    if SHORT_ID.fullmatch(name.lower()) or FULL_ID.fullmatch(name.lower()):
+        raise AppError("A collection can't be named like an ID, such as 594f977b. Choose a name with words.")
     return name
 
 
@@ -278,7 +282,7 @@ class CollectionStore:
         name, description, topics = checked_name(name), checked_description(description), checked_topics(topics)
         with self.lock:
             collection_id = self.new(name, description, topics)
-        return self.read(collection_id[:8])
+        return self.read(collection_id)
 
     def write_topics(self, db: sqlite3.Connection, collection_id: str, topics: list[str]) -> None:
         db.execute("DELETE FROM collection_topics WHERE collection_id = ?", (collection_id,))
@@ -291,7 +295,9 @@ class CollectionStore:
         with self.catalogue.reading() as db:
             row = self.row(db, wanted)
             collection = self.described(db, row)
-        new_name = checked_name(name) if name is not None else row["name"]
+        # The name as it is (the edit form sends it back) is kept as it is, also an older one that looks like an ID.
+        unchanged = name is None or (isinstance(name, str) and " ".join(name.split()) == row["name"])
+        new_name = row["name"] if unchanged else checked_name(name)
         new_description = checked_description(description) if description is not None else row["description"]
         new_topics = checked_topics(topics) if topics is not None else collection["topics"]
         if (new_name, new_description, new_topics) == (row["name"], row["description"], collection["topics"]):
@@ -310,7 +316,7 @@ class CollectionStore:
         with self.lock:
             self.save_description(row["collection_id"], row["description_asset"], new_name, new_description, new_topics,
                                   change)
-        return self.read(row["collection_id"][:8])
+        return self.read(row["collection_id"])
 
     def rename(self, wanted: Any, name: Any) -> dict[str, Any]:
         return self.describe(wanted, name=name)
@@ -353,7 +359,7 @@ class CollectionStore:
                 return collection["collection_id"], added
 
             collection_id, _ = self.catalogue.write(change)
-        return self.read(collection_id[:8])
+        return self.read(collection_id)
 
     def remove(self, wanted: Any, ids: Any) -> dict[str, Any]:
         """Takes documents or tables out of a collection. Nothing is deleted."""
@@ -367,4 +373,4 @@ class CollectionStore:
             pages.raise_revision(db, "assets")
             return collection["collection_id"]
 
-        return self.read(self.catalogue.write(change)[:8])
+        return self.read(self.catalogue.write(change))
