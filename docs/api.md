@@ -63,6 +63,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, and its tables |
 | `POST /api/library/thumbnail` | `{"reference": …}` | `{"image"}`: a WebP picture of the first page image, at most 96 × 128 pixels, as a `data:` address; `null` for a document without page images. It is kept in `thumbnails/<id>_v<n>.webp` (an empty file for none), as a version never changes |
 | `POST /api/library/picture` | `{"reference": …, "number": …}` | `{"page", "caption", "width", "height", "image"}`: a picture of the document as `read_document` gives it to a model, at most 1,600 pixels, as a `data:` address. The chat shows it when the model looked at it |
+| `POST /api/library/table-rows` | `{"reference": …, "table": <number>}` | A table of the document to show: its rows (the first is the header, at most 2000 more), caption and page. Nothing is saved |
 | `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
 | `POST /api/library/metadata` | `{"document": …, "set": {<field>: <value>}, "remove": [<field>]}` | Sets or removes the title and metadata of a document (`document_metadata.py`), as the user. Never its content. Answers with the document, as `GET /api/assets/by-reference/{reference}` |
 | `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page. Refused while a job writes to the document |
@@ -128,6 +129,7 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `backend:viewDocument` | `viewDocument(reference)` | `POST /api/library/view` |
 | `backend:thumbnail` | `thumbnail(reference)` | `POST /api/library/thumbnail` |
 | `backend:picture` | `picture(reference, number)` | `POST /api/library/picture` |
+| `backend:tableRows` | `tableRows(reference, table)` | `POST /api/library/table-rows` |
 | `backend:documentTable` | `documentTable(reference, table, title)` | `POST /api/library/table` |
 | `assets:list` | `assets(cursor, collection)` | `GET /api/assets`, with the sessions that use each table |
 | `assets:byReference` | `assetByReference(reference)` | `GET /api/assets/by-reference/{reference}` |

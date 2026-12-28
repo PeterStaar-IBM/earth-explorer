@@ -232,6 +232,7 @@ function startBackend(root, home = dataHome(root)) {
     viewDocument: (reference) => request("/api/library/view", { reference }),
     thumbnail: (reference) => request("/api/library/thumbnail", { reference }),
     picture: (reference, number) => request("/api/library/picture", { reference, number }),
+    tableRows: (reference, table) => request("/api/library/table-rows", { reference, table }),
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
     deleteDocument: (id, version) => request("/api/library/delete", { id, version }),
     editMetadata: (document, set, remove) => request("/api/library/metadata", { document, set, remove }),

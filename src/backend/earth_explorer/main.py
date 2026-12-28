@@ -349,6 +349,29 @@ async def document_picture(request: Request, payload: dict[str, Any]) -> dict[st
     return {"result": await asyncio.to_thread(request.app.state.toolbox.library.picture, path, number)}
 
 
+@app.post("/api/library/table-rows")
+async def document_table_rows(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """A table of a document, to show: its rows (the first one is its header), caption and page. Nothing is saved."""
+    asset, version = found_document(request, payload.get("reference"))
+    number = payload.get("table")
+    if type(number) is not int:
+        raise AppError("Give the number of a table.")
+    path = request.app.state.assets.document_path(asset, version)
+    library = request.app.state.toolbox.library
+
+    def read() -> dict[str, Any]:
+        rows = library.table(path, number)
+        about = library.tables(path)[number - 1]
+        return {"table": number, "page": about["page"], "caption": about["caption"], "rows": rows[:MAX_SHOWN_ROWS + 1],
+                "total_rows": max(0, len(rows) - 1)}
+
+    return {"result": await asyncio.to_thread(read)}
+
+
+# The rows of a table of a document that the Library shows; all of them are in Save as table.
+MAX_SHOWN_ROWS = 2000
+
+
 @app.post("/api/library/table")
 async def document_table(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     asset, version = found_document(request, payload.get("reference"))

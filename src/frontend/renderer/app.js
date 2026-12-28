@@ -643,7 +643,7 @@ async function boot() {
   // The document or table that is open left of the chat, so that the model knows what "this document" means.
   function whatIsOnScreen() {
     if (!libraryView.classList.contains("hidden-view") && libraryPanel.shown) {
-      return { document: libraryPanel.shown };
+      return { document: libraryPanel.shown, ...libraryPanel.part };
     }
     if (!assetsView.classList.contains("hidden-view") && assetPanel.shown) {
       return { table: assetPanel.shown };

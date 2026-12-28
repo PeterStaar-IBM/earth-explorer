@@ -355,6 +355,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     }
 
     function closeDocument() {
+      closePart();
       details.hidden = true;
       list.hidden = false;
       closeDetail(element);
@@ -398,15 +399,11 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     }
 
     // A row of the tables of a document: its number, page, size, caption and columns, and Save as table.
-    function drawTable(asset, version, table) {
-      const name = tableName(titleOf(asset, version), table);
-      const header = table.header.filter(Boolean).slice(0, 8).join(" · ");
-      const actions = create("td", "fold-action");
+    // Save as table, which asks for a name in its place: the table of the document becomes a table of its own.
+    function saveControl(asset, version, table) {
+      const actions = create("span", "save-control");
       const save = button("Save as table", "text-button", () => {
-        const input = create("input", "");
-        input.type = "text";
-        input.value = name;
-        input.maxLength = 200;
+        const input = Object.assign(create("input", ""), { type: "text", value: tableName(titleOf(asset, version), table), maxLength: 200 });
         input.setAttribute("aria-label", "Name of the table");
         const confirm = button("Save", "", async () => {
           confirm.disabled = true;
@@ -435,12 +432,29 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         input.select();
       });
       actions.append(save);
-      const caption = clamped(table.caption);
-      const columns = clamped(header, "model-detail");
-      return create("tr", "",
-        create("td", "fold-number", String(table.table)), create("td", "fold-number", pageLink(table.page)),
+      return actions;
+    }
+
+    // A row of a list that opens a table or a picture on its own; its links and buttons do what they say.
+    function openingRow(row, open) {
+      row.classList.add("opening-row");
+      row.addEventListener("click", (event) => {
+        if (!event.target.closest("button, a, input")) {
+          open();
+        }
+      });
+      return row;
+    }
+
+    function drawTable(asset, version, table) {
+      const header = table.header.filter(Boolean).slice(0, 8).join(" · ");
+      const number = button(String(table.table), "text-button page-link", () => openPart("table", table.table));
+      number.title = "Show the table";
+      return openingRow(create("tr", "",
+        create("td", "fold-number", number), create("td", "fold-number", pageLink(table.page)),
         create("td", "fold-size", `${table.rows.toLocaleString("en")} × ${table.columns.toLocaleString("en")}`),
-        caption, columns, actions);
+        clamped(table.caption), clamped(header, "model-detail"),
+        create("td", "fold-action", saveControl(asset, version, table))), () => openPart("table", table.table));
     }
 
     // Details: a table of what the list doesn't show, to read.
@@ -525,32 +539,82 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     // A page number that goes to that page in the viewer.
     const pageLink = (page) => (page ? button(String(page), "text-button page-link", () => goToPage(page)) : "");
 
-    // A picture, large, with its caption: Escape, a click outside it or Close closes it.
-    function showPicture({ picture, page, caption, labels = [] }, source) {
-      const dialog = create("dialog", "picture-dialog");
-      const close = () => dialog.close();
-      const image = create("img", "");
-      image.src = source;
-      image.alt = caption ?? `Picture ${picture}`;
-      dialog.append(
-        image,
-        create("p", "", `Picture ${picture}${page ? `, page ${page}` : ""}${labels.length ? ` · ${labels.join(", ").replaceAll("_", " ")}` : ""}`),
-        ...(caption ? [create("p", "model-detail", caption)] : []),
-        create("div", "form-actions",
-          ...(page && opened?.pages ? [button(`Go to page ${page}`, "secondary", () => {
-            close();
-            goToPage(page);
-          })] : []),
-          button("Close", "", close)),
-      );
-      dialog.addEventListener("click", (event) => {
-        if (event.target === dialog) {
-          close();
+    // A picture or a table of the open document on its own, in place of the document: made from it when shown,
+    // never saved. ← goes back to the document; the chat can ask about it (shown below).
+    const part = element.querySelector("#document-part");
+    let shownPart = null;
+    let latestPart = 0;
+    part.querySelector("#close-part").addEventListener("click", () => closePart());
+
+    function closePart() {
+      shownPart = null;
+      latestPart += 1;
+      part.hidden = true;
+      part.querySelector(".part-body").replaceChildren();
+      if (opened) {
+        details.hidden = false;
+        openDetail(element, backToList);
+      }
+    }
+
+    async function openPart(kind, number) {
+      if (!opened) {
+        return;
+      }
+      const current = ++latestPart;
+      const reference = opened.reference;
+      const title = titleOf(openAsset, openVersion);
+      shownPart = { [kind]: number };
+      details.hidden = true;
+      part.hidden = false;
+      openDetail(element, closePart);
+      const heading = part.querySelector("h3");
+      heading.textContent = `${kind === "picture" ? "Picture" : "Table"} ${number}`;
+      const origin = part.querySelector(".detail-origin");
+      origin.textContent = `of ${title}`;
+      const body = part.querySelector(".part-body");
+      const actions = part.querySelector(".part-actions");
+      body.replaceChildren(create("p", "model-detail", "Loading…"));
+      actions.replaceChildren();
+      part.querySelector("#close-part").focus();
+      try {
+        const shown = kind === "picture" ? await call("picture", reference, number) : await call("tableRows", reference, number);
+        if (current !== latestPart) {
+          return;
         }
-      });
-      dialog.addEventListener("close", () => dialog.remove());
-      element.append(dialog);
-      dialog.showModal();
+        const page = shown.page;
+        origin.textContent = [`of ${title}`, page ? `page ${page}` : null].filter(Boolean).join(" · ");
+        actions.replaceChildren(...(page && opened.pages ? [button("Show in the document", "text-button", () => {
+          closePart();
+          goToPage(page);
+        })] : []));
+        if (kind === "picture") {
+          const about = (facts.pictures ?? []).find((item) => item.picture === number) ?? {};
+          const image = Object.assign(create("img", ""), { src: shown.image, alt: shown.caption || `Picture ${number}` });
+          body.replaceChildren(
+            create("figure", "part-picture", image, ...(shown.caption ? [create("figcaption", "", shown.caption)] : [])),
+            ...((about.labels ?? []).length ? [create("p", "", "Classified as ",
+              ...about.labels.map((label) => create("span", "picture-label", label.replaceAll("_", " "))))] : []),
+          );
+        } else {
+          const about = { table: number, caption: shown.caption, rows: shown.total_rows };
+          actions.prepend(saveControl(openAsset, openVersion, about));
+          const [header = [], ...rows] = shown.rows;
+          const more = shown.total_rows - rows.length;
+          body.replaceChildren(
+            ...(shown.caption ? [create("p", "part-caption", shown.caption)] : []),
+            create("div", "part-table",
+              create("table", "fold-table data-rows",
+                create("thead", "", create("tr", "", ...header.map((cell) => create("th", "", cell)))),
+                create("tbody", "", ...rows.map((row) => create("tr", "", ...row.map((cell) => create("td", "", cell))))))),
+            ...(more > 0 ? [create("p", "model-detail", `${count(more, "more row")}: Save as table to see them all.`)] : []),
+          );
+        }
+      } catch (error) {
+        if (current === latestPart) {
+          body.replaceChildren(create("p", "model-detail", error.message));
+        }
+      }
     }
 
     // The pictures of the open document, drawn the first time they are shown: each with its number, page and caption.
@@ -566,16 +630,17 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         const image = create("img", "");
         image.alt = caption ?? `Picture ${picture}`;
         image.loading = "lazy";
-        // The thumbnail shows the picture large.
+        // The thumbnail, and the row, show the picture on its own.
         const open = Object.assign(create("button", "picture-open", image), { type: "button", title: "Show the picture" });
-        open.addEventListener("click", () => image.src && showPicture(item, image.src));
+        open.addEventListener("click", () => openPart("picture", picture));
         const thumbnail = create("td", "fold-thumbnail", open);
         call("picture", reference, picture).then(({ image: data }) => {
           image.src = data;
         }).catch(() => image.replaceWith(create("span", "model-detail", "No image")));
         const text = clamped(caption);
-        return create("tr", "", create("td", "fold-number", String(picture)), create("td", "fold-number", pageLink(page)),
-          thumbnail, text, create("td", "", ...labels.map((label) => create("span", "picture-label", label.replaceAll("_", " ")))));
+        return openingRow(create("tr", "", create("td", "fold-number", String(picture)), create("td", "fold-number", pageLink(page)),
+          thumbnail, text, create("td", "", ...labels.map((label) => create("span", "picture-label", label.replaceAll("_", " "))))),
+          () => openPart("picture", picture));
       });
       box.replaceChildren(foldTable(["Picture", "Page", "", "Caption", "Classified as"], rows, "picture-rows"));
     }
@@ -632,6 +697,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         }
         message.textContent = "";
         // The open version's own title: an older version can differ from the document now.
+        closePart();
         facts = { pages, tables: tables.length, pictures };
         fold(null);
         panel("metadata").replaceChildren();
@@ -1057,7 +1123,12 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     }
 
     // The reference of the open document, for the chat, or null.
-    return { load, open, refresh, get shown() { return opened?.reference ?? null; } };
+    // What the chat is told is on screen: the open document, and a picture or a table of it shown on its own.
+    return {
+      load, open, refresh,
+      get shown() { return opened?.reference ?? null; },
+      get part() { return opened && shownPart ? shownPart : null; },
+    };
   }
 
   // The line above a list that /library --model or --pipeline filters, or "" for none.

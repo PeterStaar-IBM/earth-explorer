@@ -172,6 +172,19 @@
             <div class="fold-panel document-about" data-panel="details" hidden></div>
             <iframe class="document-viewer" title="DocLang viewer"></iframe>
           </div>
+          <!-- A picture or a table of the open document, on its own: made from the document when it is shown, never
+               saved. The chat can ask about it. -->
+          <div id="document-part" hidden>
+            <div class="detail-bar">
+              <button id="close-part" type="button" class="detail-back" aria-label="Back to the document" title="Back to the document">←</button>
+              <div class="detail-heading">
+                <h3></h3>
+                <p class="model-detail detail-origin"></p>
+              </div>
+              <span class="part-actions"></span>
+            </div>
+            <div class="part-body"></div>
+          </div>
         </section>
 
         <section id="assets-view" class="view page hidden-view" aria-label="Assets">

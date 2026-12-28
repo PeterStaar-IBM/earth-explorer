@@ -98,11 +98,18 @@ def screen_note(toolbox: Toolbox, screen: Any) -> str:
     if found := toolbox.assets.resolve(screen.get("document"), "unstructured"):
         asset, version = found
         pages = f", {version['pages']} pages" if version.get("pages") else ""
-        return (
+        note = (
             f"On screen now, the user is reading the document {json.dumps(version_title(asset, version), ensure_ascii=False)} "
             f"(document_id {reference(asset, version)}{pages}). \"This document\", \"the current document\" or "
             "\"it\" without another name mean this one: read it with read_document."
         )
+        # A picture or a table of it, shown on its own.
+        for part in ("picture", "table"):
+            number = screen.get(part)
+            if type(number) is int and number > 0:
+                note += (f" The user is looking at {part} {number} of this document, on its own: \"this {part}\" or "
+                         f"\"it\" mean that one. Look at it with read_document and {part} {number}.")
+        return note
     if found := toolbox.assets.resolve(screen.get("table")):
         asset, version = found
         return (
