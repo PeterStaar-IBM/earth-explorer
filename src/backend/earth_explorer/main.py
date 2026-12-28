@@ -309,7 +309,7 @@ async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, 
         name = re.sub(r"[^\w .-]+", "_", asset["title"]).strip()[:100] or "document"
         return {
             "name": f"{name}.dclx", "pages": pages, "data": base64.b64encode(data).decode(),
-            "tables": box.library.tables(path),
+            "tables": box.library.tables(path), "pictures": box.library.pictures(path),
         }
 
     return {"result": await asyncio.to_thread(read)}

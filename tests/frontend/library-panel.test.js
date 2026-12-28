@@ -53,12 +53,16 @@ test("the metadata form sends only what changed, and an empty field removes it",
   assert.deepEqual(metadataChanges(current, { title: " ", year: "around 2006" }),
     { set: { year: "around 2006" }, remove: ["title"] });
   assert.deepEqual(metadataChanges({}, { title: "" }), { set: {}, remove: [] });
+  // References come one on each line, since a reference often has semicolons.
+  assert.deepEqual(metadataChanges({}, { references: "Smith, A.; Jones, B., 2001. Oman.\n\n Lee, C., 2003. Tarim. " }),
+    { set: { references: ["Smith, A.; Jones, B., 2001. Oman.", "Lee, C., 2003. Tarim."] }, remove: [] });
 });
 
 test("a BibTeX entry comes from the title and the metadata", () => {
   assert.equal(bibtex("Lekhwair Field, Mender-Lekhwair Arch", {
     entry_type: "article", authors: ["A. Smith", "Jones, B."], year: 2006, journal: "GeoArabia", volume: "11",
     pages: "45 - 78", doi: "10.2113/geoarabia_11", keywords: ["carbonates", "Oman"], note: "Fields & basins",
+    affiliations: ["Sultan Qaboos University"], references: ["Lee, C., 2003. Tarim."],
   }), [
     "@article{smith2006lekhwair,",
     "  title    = {Lekhwair Field, Mender-Lekhwair Arch},",

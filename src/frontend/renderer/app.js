@@ -399,7 +399,8 @@ async function boot() {
   function addSession(options) {
     const session = createConversation({
       ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
-      onCollection: (wanted) => openCollection(wanted), home: () => homeFolder, screen: whatIsOnScreen,
+      onCollection: (wanted) => openCollection(wanted), onLibraryChanged: () => refreshLibrary(),
+      home: () => homeFolder, screen: whatIsOnScreen,
     });
     open.set(session.id, session);
     chats.append(session.element);

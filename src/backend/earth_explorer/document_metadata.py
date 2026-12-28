@@ -25,6 +25,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "entry_type": (CHOICE, "The kind of document, as a BibTeX entry type: " + ", ".join(ENTRY_TYPES)),
     "subtitle": (TEXT, "A subtitle"),
     "authors": (LIST, "The authors, such as ['A. Smith', 'B. Jones']"),
+    "affiliations": (LIST, "The institutions of the authors, such as ['Sultan Qaboos University, Muscat, Oman']"),
     "editors": (LIST, "The editors, of a book or proceedings"),
     "year": (YEAR, "The year of publication, such as 2006"),
     "month": (TEXT, "The month of publication, such as March"),
@@ -48,10 +49,14 @@ FIELDS: dict[str, tuple[str, str]] = {
     "keywords": (LIST, "Keywords, such as ['fractured carbonate', 'Kharaib Formation']"),
     "language": (TEXT, "The language, such as English"),
     "note": (TEXT, "Anything else a reference needs, such as 'In Arabic'"),
+    "references": (LIST, "The works that the document cites, from its list of references, each as it is written "
+                         "there, such as 'Smith, A., 2001. Carbonate reservoirs of Oman. GeoArabia 6, 45-78.'"),
 }
 LONGEST = {"title": 300, "subtitle": 300, "booktitle": 300, "url": 1000, "summary": 2000, "note": 500}
 LONGEST_TEXT = 200
 MOST_ITEMS = 50
+# A list of references is longer, and so is each item.
+LIST_LIMITS = {"references": (1000, 1000), "affiliations": (50, 300)}
 MOST_DOCUMENTS = 50
 SHORT_ID = re.compile(r"[0-9a-f]{8}")
 FULL_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -77,8 +82,9 @@ def checked(field: Any, value: Any) -> Any:
         if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
             raise AppError(f"{field} is a list of texts.")
         items = list(dict.fromkeys(" ".join(item.split()) for item in items if item.strip()))
-        if not items or len(items) > MOST_ITEMS or any(len(item) > LONGEST_TEXT for item in items):
-            raise AppError(f"{field} has 1 to {MOST_ITEMS} items of at most {LONGEST_TEXT} characters.")
+        most, longest = LIST_LIMITS.get(field, (MOST_ITEMS, LONGEST_TEXT))
+        if not items or len(items) > most or any(len(item) > longest for item in items):
+            raise AppError(f"{field} has 1 to {most} items of at most {longest} characters.")
         return items
     if not isinstance(value, str) or not value.strip():
         raise AppError(f"{field} is a text.")

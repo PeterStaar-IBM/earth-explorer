@@ -1525,7 +1525,7 @@ async def list_assets(box: Toolbox, arguments: dict[str, Any], _notify: Notify) 
             "url": asset["origin"].get("url"), "tables": asset["versions"][-1].get("tables"),
             "saved": age_text(asset["versions"][-1]["created"]),
             **({"collections": [item["name"] for item in asset["collections"]]} if asset["collections"] else {}),
-            **({"metadata": asset["metadata"]} if asset.get("metadata") else {}),
+            **({"metadata": metadata_for_model(asset["metadata"])} if asset.get("metadata") else {}),
         } for asset in found["documents"]["assets"]]
     if chosen:
         content["collection"] = {"name": chosen["name"], "description": chosen["description"], "topics": chosen["topics"]}
@@ -1767,7 +1767,7 @@ def asset_found(box: Toolbox, asset_id: str, version: int | None) -> dict[str, A
                 "use": "describe_table or query_table"}
     return {"kind": "document", "document_id": reference_text, "title": asset["title"],
             **({"collections": [item["name"] for item in asset["collections"]]} if asset["collections"] else {}),
-            **({"metadata": asset["metadata"]} if asset.get("metadata") else {}),
+            **({"metadata": metadata_for_model(asset["metadata"])} if asset.get("metadata") else {}),
             "use": "read_document; edit_document_metadata to change its title or metadata"}
 
 
@@ -1817,6 +1817,14 @@ async def edit_document_metadata(box: Toolbox, arguments: dict[str, Any], _notif
     summary = f"Changed {count} {'document' if count == 1 else 'documents'}" if count else "Nothing changed"
     return {"documents": done, "note": "Only the title and metadata changed, never the content. The library shows "
                                       "them at once."}, summary + (f", {len(failed)} failed" if failed else "")
+
+
+def metadata_for_model(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The metadata of a document in a list: a list of references, which can be long, as its count."""
+    if "references" not in metadata:
+        return metadata
+    return {**{field: value for field, value in metadata.items() if field != "references"},
+            "references": f"{len(metadata['references'])} references"}
 
 
 # The JSON schema of each kind of metadata field.
@@ -2233,7 +2241,8 @@ TOOLS = {tool.name: tool for tool in (
         ". It never changes the content: the text, pages, pictures and tables stay as the converter made them, and "
         "removing the title gives back the one it read. Use it when the user asks to give documents a title or "
         "metadata, after reading what the document says with read_document: write only what the document shows. "
-        "Up to 50 documents at a time; list_assets shows their metadata.",
+        "Up to 50 documents at a time; list_assets shows their metadata. affiliations and references come from the "
+        "document itself: references from its list of references, often on its last pages.",
         {
             "documents": {
                 "type": "array", "description": "The documents and what to change in each",

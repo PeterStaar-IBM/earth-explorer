@@ -127,19 +127,20 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
   };
 
   // The metadata of a document (document_metadata.py, in the same order): its field, its name, and its kind: a
-  // text, a long text, a year, a list, written with semicolons, or a choice. What a BibTeX entry needs.
+  // text, a long text, a year, a list, written with semicolons, a list with one item on each line, or a choice. What
+  // a BibTeX entry needs, and the affiliations and references.
   const ENTRY_TYPES = ["article", "book", "inbook", "incollection", "inproceedings", "proceedings", "phdthesis",
     "mastersthesis", "techreport", "manual", "unpublished", "misc"];
   const METADATA_FIELDS = [
     ["title", "Title", "text"], ["entry_type", "Type", "choice"], ["subtitle", "Subtitle", "text"],
-    ["authors", "Authors", "list"], ["editors", "Editors", "list"], ["year", "Year", "year"], ["month", "Month", "text"],
+    ["authors", "Authors", "list"], ["affiliations", "Affiliations", "list"], ["editors", "Editors", "list"], ["year", "Year", "year"], ["month", "Month", "text"],
     ["journal", "Journal", "text"], ["booktitle", "Book or proceedings", "text"], ["publisher", "Publisher", "text"],
     ["address", "Place", "text"], ["volume", "Volume", "text"], ["number", "Number", "text"],
     ["pages", "Page range", "text"], ["edition", "Edition", "text"], ["series", "Series", "text"],
     ["institution", "Institution", "text"], ["school", "University", "text"], ["organization", "Organization", "text"],
     ["doi", "DOI", "text"], ["url", "URL", "text"], ["isbn", "ISBN", "text"], ["issn", "ISSN", "text"],
     ["summary", "Summary", "long"], ["keywords", "Keywords", "list"], ["language", "Language", "text"],
-    ["note", "Note", "long"],
+    ["note", "Note", "long"], ["references", "References", "lines"],
   ];
 
   // A BibTeX entry of a document from its title and metadata. The key is the first author's last name, the year
@@ -176,7 +177,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         continue;
       }
       const text = written[field].trim();
-      const value = !text ? null : kind === "list" ? text.split(";").map((item) => item.trim()).filter(Boolean)
+      const value = !text ? null
+        : kind === "list" || kind === "lines" ? text.split(kind === "list" ? ";" : "\n").map((item) => item.trim()).filter(Boolean)
         : kind === "year" ? Number(text) : text;
       const had = current[field] ?? null;
       if (value === null) {
@@ -203,6 +205,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     const editButton = details.querySelector("#edit-document");
     // The open document, and what the viewer shows of it: its pages, its text or both.
     let opened = null;
+    // The pages, tables and pictures of the open version, for the bar and Details.
+    let facts = {};
     let show = "pages";
     const showGroup = details.querySelector(".document-show");
     const showButtons = [...showGroup.querySelectorAll("button")];
@@ -313,24 +317,6 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       });
     }
 
-    // The address of a web page, as a link. A file shows its name only: the app doesn't show paths.
-    // Where a version came from: an older version can have another address or file than the first one.
-    function sourceLink(asset, version = null) {
-      const url = version?.url ?? asset.origin?.url;
-      const path = version?.path ?? asset.origin?.path;
-      if (path) {
-        return create("span", "", path.slice(path.lastIndexOf("/") + 1));
-      }
-      if (!url) {
-        return create("span", "", "");
-      }
-      const link = create("a", "source-link", url);
-      link.href = url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      return link;
-    }
-
     function drawTable(asset, version, table) {
       const row = create("div", "asset-version");
       const name = tableName(titleOf(asset, version), table);
@@ -383,23 +369,49 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
 
     const METADATA_NAMES = Object.fromEntries(METADATA_FIELDS.map(([field, name]) => [field, name]));
 
-    function aboutDocument(asset, version) {
+    // What the document is: its metadata (the BibTeX fields, its affiliations and references), always shown below
+    // the bar, as names and values. The title is in the bar.
+    function drawReference(asset) {
+      const box = details.querySelector(".document-reference");
+      const metadata = asset.metadata ?? {};
+      const table = create("dl", "detail-table");
+      for (const [field, name, kind] of METADATA_FIELDS) {
+        const value = metadata[field];
+        if (field === "title" || value === undefined || value === null) {
+          continue;
+        }
+        let shown;
+        if (field === "references") {
+          const list = create("ol", "reference-list", ...value.map((item) => create("li", "", item)));
+          shown = create("details", "", create("summary", "", count(value.length, "reference")), list);
+        } else if (field === "doi" || field === "url") {
+          shown = Object.assign(create("a", "source-link", value), {
+            href: field === "doi" ? `https://doi.org/${value.replace(/^https?:\/\/(dx\.)?doi\.org\//, "")}` : value,
+            target: "_blank", rel: "noopener noreferrer",
+          });
+        } else {
+          shown = Array.isArray(value) ? value.join(field === "affiliations" ? "; " : ", ") : String(value);
+        }
+        table.append(create("dt", "", name), create("dd", kind === "long" ? "long-value" : "", shown));
+      }
+      box.replaceChildren(table.children.length ? table : create("p", "model-detail",
+        "No authors, year or other details yet: click Edit, or ask the model to read the first page and fill them in."));
+    }
+
+    // Details, folded: where it came from, how it was made, its versions, sessions and collections, and the BibTeX.
+    function aboutDocument(asset, version, facts = {}) {
       const made = madeWith(version.conversion);
       const source = version.url ?? asset.origin?.url ?? (version.path ?? asset.origin?.path ?? "").split("/").at(-1);
       const versionLine = (each) => [`Version ${each.number}`, dateTime(each.created),
         each.pages ? count(each.pages, "page") : null, formatSize(each.bytes)].filter(Boolean).join(" · ");
       return [
         ["ID", idValue(asset.id)],
-        ["Title", titleOf(asset, version)],
         ["Title in the file", asset.title_set && version.title !== asset.title ? version.title : null],
-        // The metadata that the user or a model gave (document_metadata.py), in its order.
-        ...Object.entries(asset.metadata ?? {}).map(([field, value]) => [METADATA_NAMES[field] ?? field,
-          Array.isArray(value) ? value.join(", ") : String(value)]),
-        ["BibTeX", create("pre", "bibtex", bibtex(titleOf(asset, version), asset.metadata))],
         ["Source", source],
         ["Format", (version.format ?? "").toUpperCase()],
         ["Pages", version.pages ? version.pages.toLocaleString("en") : null],
         ["Tables", version.tables ? version.tables.toLocaleString("en") : null],
+        ["Pictures", facts.pictures ? facts.pictures.toLocaleString("en") : null],
         ["Size", formatSize(version.bytes)],
         ["Read", dateTime(version.created)],
         ["Converted with", made.text],
@@ -407,36 +419,51 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         ["Versions", [...asset.versions].reverse().map(versionLine)],
         ["Used in", asset.sessions.map((session) => session.summary ?? session.started)],
         ["Collections", asset.collections.map((collection) => collection.name).join(", ")],
+        ["BibTeX", create("pre", "bibtex", bibtex(titleOf(asset, version), asset.metadata))],
       ];
+    }
+
+    // The bar, the metadata and Details of the open document. The name of its file is in Details.
+    function drawAbout(asset, version, facts) {
+      const title = titleOf(asset, version);
+      const heading = details.querySelector("h3");
+      heading.textContent = title;
+      heading.title = title;
+      details.querySelector(".detail-origin").textContent = [`read ${dateTime(version.created)}`,
+        `version ${version.number}`, formatSize(version.bytes), facts.pages ? count(facts.pages, "page") : null,
+        facts.tables ? count(facts.tables, "table") : null, facts.pictures ? count(facts.pictures, "picture") : null,
+      ].filter(Boolean).join(" · ");
+      drawReference(asset);
+      const about = details.querySelector(".document-about");
+      const wasOpen = about.open;
+      detailsBox({ box: about, rows: aboutDocument(asset, version, facts) });
+      about.open = wasOpen;
+      openAsset = asset;
+      openVersion = version;
     }
 
     async function openDocument(asset, version) {
       message.textContent = "Opening the document…";
       const current = ++latest;
       try {
-        const { name, data, pages, tables } = await call("viewDocument", version.reference);
+        const { name, data, pages, tables, pictures } = await call("viewDocument", version.reference);
         if (current !== latest) {
           return;
         }
         message.textContent = "";
-        // The open version's own title and source: an older version can differ from the document now.
-        details.querySelector("h3").textContent = titleOf(asset, version);
-        details.querySelector(".detail-origin").replaceChildren(
-          sourceLink(asset, version), ` · read ${dateTime(version.created)} · version ${version.number} · ${formatSize(version.bytes)}`,
-          pages ? ` · ${count(pages, "page")}` : "",
-        );
-        // Details, folded: the ID, where it came from, how it was made, its versions, sessions and collections.
-        detailsBox({ box: details.querySelector(".document-about"), rows: aboutDocument(asset, version) });
-        openAsset = asset;
-        openVersion = version;
+        // The open version's own title: an older version can differ from the document now.
+        facts = { pages, tables: tables.length, pictures };
+        details.querySelector(".document-about").open = false;
+        drawAbout(asset, version, facts);
         details.querySelector(".metadata-form")?.remove();
         const tableBox = details.querySelector(".document-tables");
         tableBox.hidden = !tables.length;
         tableBox.querySelector("summary").textContent = `${count(tables.length, "table")}: save one as a table to query it, chart it or edit it`;
         tableBox.querySelector(".document-table-list").replaceChildren(...tables.map((table) => drawTable(asset, version, table)));
-        // Each document opens on its pages. One without page images has only its text, so there is no choice.
+        // A PDF opens on its pages and its text side by side, another document on its pages. One without page
+        // images has only its text, so there is no choice.
         opened = { name, data, pages, reference: version.reference };
-        show = "pages";
+        show = pages && (version.format ?? "").toLowerCase() === "pdf" ? "both" : "pages";
         showGroup.hidden = !pages;
         startViewer();
         list.hidden = true;
@@ -469,14 +496,18 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       const inputs = {};
       const labels = METADATA_FIELDS.map(([field, name, kind]) => {
         const value = current[field];
-        const input = create(kind === "long" ? "textarea" : kind === "choice" ? "select" : "input", "");
+        const input = create(kind === "long" || kind === "lines" ? "textarea" : kind === "choice" ? "select" : "input", "");
         if (kind === "choice") {
           input.append(create("option", "", ""), ...ENTRY_TYPES.map((type) => create("option", "", type)));
         }
-        Object.assign(input, { name: field, value: Array.isArray(value) ? value.join("; ") : value ?? "" });
+        Object.assign(input, { name: field, value: Array.isArray(value) ? value.join(kind === "lines" ? "\n" : "; ") : value ?? "" });
         // As long as document_metadata.py takes them.
-        const longest = { summary: 2000, note: 500, url: 1000 }[field] ?? (kind === "list" ? 5000 : 300);
-        if (kind === "long") {
+        const longest = { summary: 2000, note: 500, url: 1000, references: 1000000 }[field] ?? (kind === "list" ? 5000 : 300);
+        if (kind === "lines") {
+          input.rows = 6;
+          input.maxLength = longest;
+          input.placeholder = "One on each line";
+        } else if (kind === "long") {
           input.rows = field === "summary" ? 3 : 2;
           input.maxLength = longest;
         } else if (kind !== "choice") {
@@ -494,7 +525,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
           input.placeholder = version.title ? `Empty: “${version.title}”, from the file` : "Empty: the title in the file";
         }
         inputs[field] = input;
-        return create("label", kind === "long" || field === "title" ? "wide" : "", `${name} `, input);
+        return create("label", ["long", "lines"].includes(kind) || field === "title" ? "wide" : "", `${name} `, input);
       });
       const save = Object.assign(create("button", "", "Save"), { type: "submit" });
       const status = create("p", "model-detail", "Only the title and these details change, never the content. "
@@ -519,10 +550,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
           stale = true;
           form.remove();
           const shown = changed.asset.versions.find((each) => each.number === version.number) ?? changed.version;
-          details.querySelector("h3").textContent = titleOf(changed.asset, shown);
-          detailsBox({ box: details.querySelector(".document-about"), rows: aboutDocument(changed.asset, shown) });
-          details.querySelector(".document-about").open = true;
-          openAsset = changed.asset;
+          drawAbout(changed.asset, shown, facts);
           message.textContent = "Saved.";
         } catch (error) {
           status.textContent = error.message;
@@ -780,9 +808,24 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     function refresh() {
       if (!details.hidden) {
         stale = true;
-        return Promise.resolve();
+        return redrawOpen();
       }
       return listDocuments();
+    }
+
+    // The title, metadata and Details of the open document again, as the catalogue has them now, such as after a
+    // model changed them. The viewer stays as it is: the content never changes here.
+    async function redrawOpen() {
+      if (!openAsset || !openVersion || details.hidden) {
+        return;
+      }
+      const reference = opened?.reference;
+      const { asset } = await call("documentByReference", reference);
+      if (opened?.reference !== reference) {
+        return;
+      }
+      const version = asset.versions.find((each) => each.number === openVersion.number) ?? openVersion;
+      drawAbout(asset, version, facts);
     }
 
     // The reference of the open document, for the chat, or null.

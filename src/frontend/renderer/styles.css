@@ -1064,6 +1064,32 @@ body {
   cursor: pointer;
 }
 
+/* The metadata of an open document, always shown below its bar. A long summary scrolls in a few lines. */
+.document-reference {
+  font-size: 0.86rem;
+}
+
+.document-reference > p {
+  margin: 0.2rem 0 0.4rem;
+}
+
+.document-reference .long-value {
+  max-height: 6.2em;
+  overflow-y: auto;
+}
+
+.document-reference summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.reference-list {
+  margin: 0.3rem 0 0;
+  padding-left: 1.6rem;
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
 /* Details as a table of names and values: the names in one narrow column, the values beside them. */
 .detail-table {
   display: grid;

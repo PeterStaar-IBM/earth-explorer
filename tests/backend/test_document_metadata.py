@@ -124,6 +124,18 @@ class DocumentMetadataTest(unittest.TestCase):
         with self.assets.catalogue.reading() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM document_metadata WHERE field = 'basins'").fetchone()[0], 1)
 
+    def test_affiliations_and_a_long_list_of_references(self):
+        asset, version = self.document("references")
+        cited = [f"Author {n}, A., {1950 + n % 70}. A paper about carbonates; part {n}. GeoArabia {n}, 1-20." for n in range(300)]
+        self.edit({"document": reference(asset, version), "set": {
+            "affiliations": ["Sultan Qaboos University, Muscat, Oman"], "references": cited}})
+        self.assertEqual(self.assets.read(asset["id"])["metadata"]["references"], cited)
+        # A list shows the model how many there are, not each one.
+        listed, _ = asyncio.run(tools.list_assets(self.box, {"kind": "documents"}, lambda _: None))
+        self.assertEqual(listed["documents"][0]["metadata"]["references"], "300 references")
+        with self.assertRaises(tools.ToolError):
+            self.edit({"document": asset["id"], "set": {"references": ["x" * 1001]}})
+
     def test_the_user_edits_too(self):
         asset, _ = self.document("dalia")
         changed = document_metadata.change(self.assets.catalogue, asset["id"], {"title": "Dalia Field"}, [], set_by="user")

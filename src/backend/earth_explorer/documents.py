@@ -329,6 +329,10 @@ class Library:
             })
         return found
 
+    def pictures(self, path: Path) -> int:
+        """How many pictures with an image the document has, as read_document numbers them."""
+        return sum(1 for picture in self.document(path).pictures if has_image(picture))
+
     def table(self, path: Path, number: int) -> list[list[str]]:
         """The rows of a table, the first one being its header."""
         document = self.document(path)
