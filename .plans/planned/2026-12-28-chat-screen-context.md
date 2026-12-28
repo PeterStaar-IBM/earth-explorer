@@ -200,9 +200,31 @@ No code changes to the behaviour: these tests confirm what steps 1–5 built. `c
 - **Renderer** (new `tests/frontend/conversation-screen.test.js`, with a small fake DOM). `ask` takes the screen exactly once, before the request; the user going Back while the model works does not change the question that was sent, and the next question takes the list. Two conversations answering at once, with a session switch to the globe in between, send their own screen each.
 - **Registry.** After a session switch the globe reports the map of the session that is now active, not the previous one.
 - **Backend through the real API** (`documents.test.js`; the fake model can now wait before it answers). A collection renamed between the two model steps of one answer: both requests carry the same note with the old name, and the tool result of the second step shows the new name. Two answers at once for two collections: four requests, each with only its own collection.
-- `npm test`: 82 of 82 (and 18 in `screen-context.test.js` after the globe test).
+- `npm test`: 83 of 83.
 
 **Not covered.** Two sessions asking at the same instant through the real window: only one session is on screen, so only it can ask. That the two answers in the backend test overlap in time is likely (each waits 200 ms) but not asserted.
+
+### Step 7 · Acceptance
+
+Tested by the user in the app on 28 December 2026, and reported as working. Claude did not run the app or inspect its requests; the scenarios of §9.4 are covered by the automated tests of steps 3 and 6, not by a recorded run in Electron.
+
+### State at the end
+
+**Commits** on `feat/screen-chat-context`: `dad2e2a` (step 1), `055378e` (step 2), `962160f` (step 3), `5b4a287` (step 4), `cf5c3f4` (step 5), `b2cf47f` (step 6). `npm test`: 83 of 83.
+
+**Changes from the plan.**
+- The contract gained `sessions/detail.current` and `tools/detail` (step 5).
+- `CollectionStore.row` treats a whole UUID as an ID only, for every route and tool (step 3), beyond the `collection_id` argument that §9.1 asked for.
+- Panels report through small state objects (`createViewState`, `createCollectionState`, `createPartState`) instead of separate reporter copies, so the chat and the drawing follow the same request (§9.2).
+- `models.screen_note` stays as a one-line wrapper; nothing in the app needs it besides one test.
+- Step 1 missed `docs/code.md` for `screen_context.py`; step 2 fixed it.
+
+**Left open.**
+- The viewer's selection event (page, figure or table selected in the DocLang viewer): an upstream change to the viewer, then a commit bump (§6.2).
+- Map layers, a selected marker and camera bounds on the globe: with the map plan.
+- `scope` on `Toolbox.run`: with its first consumer, the analysis jobs plan.
+- Optionally refusing collection names that look like IDs (§10.2).
+- **Show more** in the collections list while a collection opens drops that opening (as before); a quiet refresh of a list reports `loading`; Models, Services and Tools report `ready` while loading.
 
 ## 9. Codex review of Claude’s recommendations · 28 December 2026
 
