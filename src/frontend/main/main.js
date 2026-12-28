@@ -166,6 +166,18 @@ function registerHandlers(backend) {
   handle("library:vlmModels", () => backend.vlmModels());
   handle("library:add", ([url]) => backend.addDocument(url));
   handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
+  // The DocLang viewer in the Library goes to a page, such as the page of a picture. The viewer takes no message
+  // for that, so its own goToPage() runs in its frame: only a whole page number goes in.
+  handle("viewer:goToPage", async ([page], contents) => {
+    if (!Number.isInteger(page) || page < 1) {
+      throw new Error("Give a page number.");
+    }
+    const frame = contents.mainFrame.framesInSubtree.find((each) => each.url.startsWith("doclang-viewer://viewer/"));
+    if (!frame) {
+      throw new Error("No document is open.");
+    }
+    return frame.executeJavaScript(`typeof goToPage === "function" && state ? (goToPage(${page}), true) : false`);
+  });
   handle("library:metadata", ([document, set, remove]) => backend.editMetadata(document, set, remove));
   // Files and folders: the backend resolves and checks each path itself.
   handle("library:addFiles", ([body]) => {

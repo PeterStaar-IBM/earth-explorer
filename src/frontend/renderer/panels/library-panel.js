@@ -438,7 +438,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       const caption = clamped(table.caption);
       const columns = clamped(header, "model-detail");
       return create("tr", "",
-        create("td", "fold-number", String(table.table)), create("td", "fold-number", table.page ? String(table.page) : ""),
+        create("td", "fold-number", String(table.table)), create("td", "fold-number", pageLink(table.page)),
         create("td", "fold-size", `${table.rows.toLocaleString("en")} × ${table.columns.toLocaleString("en")}`),
         caption, columns, actions);
     }
@@ -502,6 +502,57 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         "No authors, year or other metadata yet: click Edit, or ask the model to read the first page and fill them in."));
     }
 
+    // The viewer goes to a page of the open document. Showing only the text, it shows the pages too first, and waits
+    // for the viewer to have the document again.
+    async function goToPage(page) {
+      if (!opened?.pages) {
+        return;
+      }
+      if (show === "text") {
+        show = "both";
+        startViewer();
+      }
+      const reference = opened.reference;
+      for (let tries = 0; tries < 30 && opened?.reference === reference; tries += 1) {
+        if (await call("goToPage", page).catch(() => false)) {
+          frame.focus();
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
+
+    // A page number that goes to that page in the viewer.
+    const pageLink = (page) => (page ? button(String(page), "text-button page-link", () => goToPage(page)) : "");
+
+    // A picture, large, with its caption: Escape, a click outside it or Close closes it.
+    function showPicture({ picture, page, caption, labels = [] }, source) {
+      const dialog = create("dialog", "picture-dialog");
+      const close = () => dialog.close();
+      const image = create("img", "");
+      image.src = source;
+      image.alt = caption ?? `Picture ${picture}`;
+      dialog.append(
+        image,
+        create("p", "", `Picture ${picture}${page ? `, page ${page}` : ""}${labels.length ? ` · ${labels.join(", ").replaceAll("_", " ")}` : ""}`),
+        ...(caption ? [create("p", "model-detail", caption)] : []),
+        create("div", "form-actions",
+          ...(page && opened?.pages ? [button(`Go to page ${page}`, "secondary", () => {
+            close();
+            goToPage(page);
+          })] : []),
+          button("Close", "", close)),
+      );
+      dialog.addEventListener("click", (event) => {
+        if (event.target === dialog) {
+          close();
+        }
+      });
+      dialog.addEventListener("close", () => dialog.remove());
+      element.append(dialog);
+      dialog.showModal();
+    }
+
     // The pictures of the open document, drawn the first time they are shown: each with its number, page and caption.
     function drawPictures() {
       const box = panel("pictures");
@@ -510,16 +561,20 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       }
       box.dataset.drawn = opened?.reference ?? "";
       const reference = opened?.reference;
-      const rows = (facts.pictures ?? []).map(({ picture, page, caption, labels = [] }) => {
+      const rows = (facts.pictures ?? []).map((item) => {
+        const { picture, page, caption, labels = [] } = item;
         const image = create("img", "");
         image.alt = caption ?? `Picture ${picture}`;
         image.loading = "lazy";
-        const thumbnail = create("td", "fold-thumbnail", image);
+        // The thumbnail shows the picture large.
+        const open = Object.assign(create("button", "picture-open", image), { type: "button", title: "Show the picture" });
+        open.addEventListener("click", () => image.src && showPicture(item, image.src));
+        const thumbnail = create("td", "fold-thumbnail", open);
         call("picture", reference, picture).then(({ image: data }) => {
           image.src = data;
         }).catch(() => image.replaceWith(create("span", "model-detail", "No image")));
         const text = clamped(caption);
-        return create("tr", "", create("td", "fold-number", String(picture)), create("td", "fold-number", page ? String(page) : ""),
+        return create("tr", "", create("td", "fold-number", String(picture)), create("td", "fold-number", pageLink(page)),
           thumbnail, text, create("td", "", ...labels.map((label) => create("span", "picture-label", label.replaceAll("_", " ")))));
       });
       box.replaceChildren(foldTable(["Picture", "Page", "", "Caption", "Classified as"], rows, "picture-rows"));

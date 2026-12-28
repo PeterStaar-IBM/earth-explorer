@@ -45,6 +45,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   deleteDocument: (id, version) => ipcRenderer.invoke("library:delete", id, version),
   // The title and metadata of a document, never its content: { field: value } to set, [field] to remove.
   editMetadata: (document, set, remove) => ipcRenderer.invoke("library:metadata", document, set, remove),
+  goToPage: (page) => ipcRenderer.invoke("viewer:goToPage", page),
   // Background work: jobs of all kinds, each with an overview that waits for Start.
   jobs: (kind, cursor, hidden) => ipcRenderer.invoke("backend:jobs", kind, cursor, hidden),
   job: (number) => ipcRenderer.invoke("backend:job", number),
