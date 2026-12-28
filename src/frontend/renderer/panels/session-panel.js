@@ -48,7 +48,8 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
   const title = details.querySelector("h3");
   const timeline = details.querySelector(".timeline");
   const expand = details.querySelector("#expand-session");
-  let latest = 0;
+  // What is drawn, for the chat, and which request may draw it (screen-context.js).
+  const state = screenContext.createViewState({ mode: "list" });
   const back = details.querySelector("#close-session");
   const pager = createListPager(rows, { onMore: (cursor) => more(cursor), onRefresh: () => load() });
   // The menu of a row (detail-view.js).
@@ -136,11 +137,11 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
   }
 
   async function show(session, button) {
-    const current = ++latest;
+    const current = state.begin({ mode: "detail" });
     message.textContent = "";
     try {
       const entries = await call("session", session.file);
-      if (current !== latest) {
+      if (!state.isLatest(current)) {
         return;
       }
       opened = { session, button };
@@ -154,9 +155,11 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
       openDetail(element, () => back.click());
       element.scrollTop = 0;
       back.focus();
+      state.drawn(current, { session: session.id ?? session.file });
     } catch (error) {
-      if (current === latest) {
+      if (state.isLatest(current)) {
         message.textContent = error.message;
+        state.failed(current);
       }
     }
   }
@@ -170,6 +173,7 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
 
   back.addEventListener("click", () => {
     close();
+    state.show({ mode: "list" });
     opened?.button.focus();
   });
   expand.addEventListener("click", () => {
@@ -183,43 +187,62 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
 
   // The first page of the sessions.
   async function load() {
-    const current = ++latest;
+    const current = state.begin({ mode: "list" });
     close();
     message.textContent = "Loading the sessions…";
     try {
       const page = await call("sessions");
-      if (current !== latest) {
+      if (!state.isLatest(current)) {
         return;
       }
       rows.replaceChildren(...page.sessions.map(drawRow));
       pager.update(page, true);
       message.textContent = page.sessions.length ? "" : "No sessions yet.";
       file.textContent = `${page.total.toLocaleString("en")} session${page.total === 1 ? "" : "s"}. Saved in ${page.directory}`;
+      state.drawn(current);
     } catch (error) {
-      if (current === latest) {
+      if (state.isLatest(current)) {
         message.textContent = error.message;
+        state.failed(current);
       }
     }
   }
 
   async function more(cursor) {
-    const current = ++latest;
+    const current = state.more();
     try {
       const page = await call("sessions", cursor);
-      if (current === latest) {
+      if (state.isLatest(current)) {
         rows.append(...page.sessions.map(drawRow));
         pager.update(page, false);
       }
     } catch (error) {
-      if (current === latest) {
+      if (state.isLatest(current)) {
         message.textContent = error.message;
       }
     }
   }
 
-  return { load };
+  // asking: the session whose question this is, so that its own log is not taken for another session.
+  return { load, screen: (asking) => sessionScreen(state.now, asking) };
+}
+
+// What the Sessions view shows, for the chat (screen-context.js): the list, or one session by its ID, marked when it
+// is the session that asks. Never its messages. While loading or after an error, only the mode and status.
+function sessionScreen({ mode, status, session }, asking = null) {
+  if (status !== "ready") {
+    return { mode, status };
+  }
+  if (mode === "list") {
+    return { mode, status };
+  }
+  // An ID as the backend takes it (a UUID, or the file name of an older session); anything else is not sent.
+  if (typeof session !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$/.test(session)) {
+    return null;
+  }
+  return { mode, status, session, ...(session === asking ? { current: true } : {}) };
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { describeEntry };
+  module.exports = { describeEntry, sessionScreen };
 }

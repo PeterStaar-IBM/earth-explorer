@@ -40,9 +40,10 @@ function restoreTurns(entries) {
   return turns.slice(-MAX_TURNS);
 }
 
-const EMPTY_MAP = { sets: [], place: null, circles: [] };
+const EMPTY_MAP = { sets: [], place: null, circles: [], assets: [] };
 
-// What is on the map after an event: the results, the highlighted place and the circles.
+// What is on the map after an event: the results, the highlighted place, the circles, and the references of the
+// tables whose results are shown (for the chat, screen-context.js).
 function changedMap(map, { place, markers, circle }) {
   if (place) {
     return { ...map, place };
@@ -50,10 +51,12 @@ function changedMap(map, { place, markers, circle }) {
   if (markers) {
     // Circles that were drawn before the results belong to them, unless the results have their own.
     const own = markers.circles ?? [];
+    const assets = markers.assets ?? [];
     return {
       sets: markers.keep ? [...map.sets, ...markers.sets] : markers.sets,
       place: markers.place ?? null,
       circles: own.length && !markers.keep ? own : [...map.circles, ...own],
+      assets: markers.keep ? [...(map.assets ?? []), ...assets] : assets,
     };
   }
   if (circle) {

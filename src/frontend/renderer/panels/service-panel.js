@@ -1,5 +1,5 @@
 // The Services and Tools views: what the app can use, with a switch for each.
-const { createServicePanel, createToolPanel } = (() => {
+const { createServicePanel, createToolPanel, settingsScreen } = (() => {
   function create(tag, className, text) {
     const node = document.createElement(tag);
     node.className = className;
@@ -107,10 +107,19 @@ const { createServicePanel, createToolPanel } = (() => {
       }
     }
 
-    return { load: () => {
-      close();
-      return update(method);
-    } };
+    return {
+      load: () => {
+        close();
+        return update(method);
+      },
+      // For the chat (screen-context.js): the list, or the page of one service or tool by its public ID.
+      screen: () => settingsScreen(opened),
+    };
+  }
+
+  // The list, or the item whose page is open: its ID only, never its address, key or a form value.
+  function settingsScreen(opened) {
+    return opened ? { mode: "detail", status: "ready", name: String(opened) } : { mode: "list", status: "ready" };
   }
 
   // The presets of /library add --model that can run on this computer, with their engine.
@@ -282,5 +291,10 @@ const { createServicePanel, createToolPanel } = (() => {
       idOf: (tool) => tool.name, title: (tool) => tool.title, label: "All tools",
       row: toolRow,
     }),
+    settingsScreen,
   };
 })();
+
+if (typeof module !== "undefined") {
+  module.exports = { settingsScreen };
+}

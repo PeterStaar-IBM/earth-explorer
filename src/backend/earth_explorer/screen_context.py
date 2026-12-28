@@ -83,6 +83,12 @@ def session_id(value: Any) -> str:
     return value
 
 
+def boolean(value: Any) -> bool:
+    if type(value) is not bool:
+        raise Invalid("a flag is not true or false")
+    return value
+
+
 def one_of(*allowed: str) -> Callable[[Any], str]:
     def check(value: Any) -> str:
         if value not in allowed:
@@ -117,18 +123,20 @@ FIELDS: dict[tuple[str, str], dict[str, Callable[[Any], Any]]] = {
     ("jobs", "list"): {"kind": text},
     ("jobs", "detail"): {"job": positive, "revision": revision, "items": one_of("all", "failed")},
     ("sessions", "list"): {},
-    ("sessions", "detail"): {"session": session_id},
+    ("sessions", "detail"): {"session": session_id, "current": boolean},
     ("models", "list"): {},
     ("models", "detail"): {"name": text},
     ("services", "list"): {},
     ("services", "detail"): {"name": text},
     ("tools", "list"): {},
+    ("tools", "detail"): {"name": text},
     ("diagnostics", "log"): {},
 }
 REQUIRED = {
     ("collections", "detail"): {"collection_id"}, ("collections", "edit"): {"collection_id"},
     ("library", "document"): {"document"}, ("assets", "table"): {"asset"}, ("jobs", "detail"): {"job"},
     ("sessions", "detail"): {"session"}, ("models", "detail"): {"name"}, ("services", "detail"): {"name"},
+    ("tools", "detail"): {"name"},
 }
 VIEW_NAMES = {
     "globe": "globe", "collections": "Collections", "library": "Library", "assets": "Assets", "jobs": "Jobs",
@@ -379,6 +387,9 @@ def sessions_list(_box: Any, clean: dict[str, Any]) -> ScreenContext:
 
 
 def sessions_detail(_box: Any, clean: dict[str, Any]) -> ScreenContext:
+    if clean.get("current"):
+        return made(clean, RESOLVED, "the user is looking at the saved log of this conversation.",
+                    session=clean["session"])
     return made(clean, RESOLVED, "the user is looking at another saved session, not this conversation. Its messages "
                 "are not part of this conversation.", session=clean["session"])
 
@@ -412,6 +423,7 @@ DESCRIBERS: dict[tuple[str, str], Callable[[Any, dict[str, Any]], ScreenContext]
     ("services", "list"): settings("Services"),
     ("services", "detail"): settings("Services"),
     ("tools", "list"): settings("Tools"),
+    ("tools", "detail"): settings("Tools"),
     ("diagnostics", "log"): diagnostics_log,
 }
 assert set(DESCRIBERS) == set(FIELDS)

@@ -216,5 +216,17 @@ function createModelPanel({ element, call, onUse, onChange }) {
       data.active = value;
       render();
     },
+    // For the chat (screen-context.js): the list, or the saved server whose form is open.
+    screen: () => modelScreen(editing),
   };
+}
+
+// The list, or the saved server being edited, by its name only: never its address, key or what the form holds now.
+// A new server that is not saved yet is not named.
+function modelScreen(editing) {
+  return editing?.name ? { mode: "detail", status: "ready", name: String(editing.name) } : { mode: "list", status: "ready" };
+}
+
+if (typeof module !== "undefined") {
+  module.exports = { modelScreen };
 }

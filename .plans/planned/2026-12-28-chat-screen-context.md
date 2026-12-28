@@ -181,6 +181,18 @@ Follow-ups outside this plan: the viewer selection event (upstream DocLang viewe
 
 **Limits, as built.** `image.decode()` and the panels' drawing are not run by a test: the states that they call are. A quiet refresh of an open list reports `loading` until it is drawn again. Not yet checked in Electron (step 7).
 
+### Step 5 · Remaining views
+
+- **Jobs.** The panel's `drawing` counter is replaced by the shared view state. The list reports its kind filter; a job reports its number, the revision of the overview that was drawn and whether only failed items are listed. Polling a running job and **Show more** keep the job reported and take the new revision. Items are never reported as a selection: the panel has none.
+- **Sessions.** Same view state. The list, or the session that is open by its ID; ← shows the list at once. `current: true` when the open session is the one that asks, so its own log is not called "another session". The backend contract gains this flag (a change to §3's table). An ID that the backend would not take is not sent.
+- **Globe.** The session's map record (`session-restore.js`) now keeps the `assets` of each `markers` event: added with `keep`, replaced without, kept when a place is shown, cleared with the map. `screenContext.globeScreen(map)` reports the highlighted place by name and the latest 20 distinct result tables. Restored sessions get them from the saved `markers` data.
+- **Settings and diagnostics.** Services and Tools report the open page's ID (`settingsScreen`); Models the saved server whose form is open, by name only (`modelScreen`), never a new server's draft, its address or key. Diagnostics reports the view only. The backend contract gains `tools/detail`.
+- **All ten views** now have a provider in `app.js`; the placeholder `nothing` is gone.
+- **Tests.** Frontend (4 new): jobs (with a refresh that changes the revision), sessions (the asking one, an ID that is not sent), settings with a sentinel key and address that never reach the snapshot, globe. `session-restore.test.js`: the map keeps result tables. The coverage test reads provider keys at line starts only. Backend (1 new, 1 extended): settings entries, extra fields such as `api_key` rejected, `current`. `npm test`: 80 of 80.
+- **Docs.** `docs/api.md`: the globe, sessions and settings rows.
+
+**Limits, as built.** The globe reports what the session's map record holds, which follows the map events; a layer that fails to draw is not known to it. No selected marker and no camera bounds: the app keeps neither as state today. The Models, Services and Tools views report `ready` while their list loads. Not yet checked in Electron (step 7).
+
 ## 9. Codex review of Claude’s recommendations · 28 December 2026
 
 I agree with the focused refactor in §6. Keep the existing chat transport, sample once per question, and generate a bounded note for every view and mode. Explicitly say when the user is browsing a list with no selection. The following refinements clarify the implementation order and scope where §§3–7 differ.

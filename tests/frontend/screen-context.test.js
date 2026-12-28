@@ -22,7 +22,7 @@ test("every view in index.html has a provider, and only those", () => {
   const block = app.match(/providers: \{([\s\S]*?)\n {4}\},/);
   assert.ok(block, "app.js no longer lists its providers in one object: update this test");
   const code = block[1].replace(/\/\/.*$/gm, "");
-  const named = [...code.matchAll(/(?:^|,)\s*([a-z]+):/gm)].map((match) => match[1]);
+  const named = [...code.matchAll(/^\s*([a-z]+):/gm)].map((match) => match[1]);
   assert.deepEqual([...named].sort(), [...SCREEN_VIEWS].sort());
   assert.ok(html.indexOf("screen-context.js") < html.indexOf("boot.js"));
 });
@@ -218,4 +218,58 @@ test("Collections: what the chat is told, from the state", () => {
   assert.equal(collectionScreen({ mode: "detail", status: "ready", shown: null, topic: null, editing: false }), null);
   assert.deepEqual(collectionScreen({ mode: "list", status: "error", shown: null, topic: "ocr", editing: false }),
     { mode: "list", status: "error" });
+});
+
+const { jobScreen } = require("../../src/frontend/renderer/panels/job-panel.js");
+const { sessionScreen } = require("../../src/frontend/renderer/panels/session-panel.js");
+const { settingsScreen } = require("../../src/frontend/renderer/panels/service-panel.js");
+const { modelScreen } = require("../../src/frontend/renderer/panels/model-panel.js");
+const { globeScreen } = require("../../src/frontend/renderer/screen-context.js");
+const SENTINEL = "SENTINEL-sk-do-not-send";
+
+test("Jobs: the list with its kind, or one job with the revision on screen", () => {
+  assert.deepEqual(jobScreen({ mode: "list", status: "ready", kind: "library_add" }), { mode: "list", status: "ready", kind: "library_add" });
+  assert.deepEqual(jobScreen({ mode: "list", status: "ready", kind: null }), { mode: "list", status: "ready" });
+  assert.deepEqual(jobScreen({ mode: "detail", status: "ready", job: 7, revision: 4, items: "failed" }),
+    { mode: "detail", status: "ready", job: 7, revision: 4, items: "failed" });
+  assert.equal(jobScreen({ mode: "detail", status: "ready", job: "7" }), null);
+  assert.deepEqual(jobScreen({ mode: "detail", status: "loading", job: 7 }), { mode: "detail", status: "loading" });
+  // A refresh of a running job keeps it, and takes the new revision.
+  const state = createViewState({ mode: "list" });
+  state.drawn(state.begin({ mode: "detail" }), { job: 7, revision: 4, items: "all" });
+  const poll = state.more();
+  assert.equal(jobScreen(state.now).job, 7);
+  state.drawn(poll, { job: 7, revision: 5, items: "all" });
+  assert.equal(jobScreen(state.now).revision, 5);
+});
+
+test("Sessions: another session, or the log of the one that asks; never its messages", () => {
+  const id = "71b936b4-5794-4f02-ab38-3ffb7fd51da9";
+  assert.deepEqual(sessionScreen({ mode: "detail", status: "ready", session: id }, "other"), { mode: "detail", status: "ready", session: id });
+  assert.deepEqual(sessionScreen({ mode: "detail", status: "ready", session: id }, id), { mode: "detail", status: "ready", session: id, current: true });
+  assert.deepEqual(sessionScreen({ mode: "detail", status: "ready", session: "2026-12-17_06-11-31.jsonl" }, id).session, "2026-12-17_06-11-31.jsonl");
+  assert.equal(sessionScreen({ mode: "detail", status: "ready", session: "/Users/me/x.jsonl" }, id), null);
+  assert.deepEqual(sessionScreen({ mode: "list", status: "ready" }), { mode: "list", status: "ready" });
+});
+
+test("Settings: an entry by its name only, never an address, key or draft", () => {
+  assert.deepEqual(settingsScreen("nominatim"), { mode: "detail", status: "ready", name: "nominatim" });
+  assert.deepEqual(settingsScreen(null), { mode: "list", status: "ready" });
+  const server = { name: "Local", url: `http://127.0.0.1:11434/${SENTINEL}`, key: SENTINEL, api_key: SENTINEL };
+  assert.deepEqual(modelScreen(server), { mode: "detail", status: "ready", name: "Local" });
+  assert.deepEqual(modelScreen(null), { mode: "list", status: "ready" });
+  // Through the snapshot that is sent: the key and the address never appear.
+  const snapshot = createScreen({ activeView: () => "models", providers: { ...every(() => null), models: () => modelScreen(server) } });
+  assert.equal(JSON.stringify(snapshot()).includes(SENTINEL), false);
+});
+
+test("Globe: the place and the tables whose results are shown", () => {
+  assert.deepEqual(globeScreen(null), { mode: "map", status: "ready" });
+  const map = { place: { display_name: "Delta State, Nigeria", lat: 5.5 }, sets: [{ items: [{ name: SENTINEL }] }],
+    assets: ["0a1b2c3d_v1", "nope", "0a1b2c3d_v1", "1b2c3d4e_v2"] };
+  assert.deepEqual(globeScreen(map), { mode: "map", status: "ready", place: "Delta State, Nigeria", assets: ["0a1b2c3d_v1", "1b2c3d4e_v2"] });
+  assert.equal(JSON.stringify(globeScreen(map)).includes(SENTINEL), false);
+  const many = Array.from({ length: 30 }, (_, index) => `${String(index).padStart(8, "0")}_v1`);
+  assert.deepEqual(globeScreen({ assets: many }).assets, many.slice(-20));
+  assert.equal(globeScreen({ place: { name: "Tarim Basin" } }).place, "Tarim Basin");
 });
