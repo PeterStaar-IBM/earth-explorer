@@ -545,6 +545,8 @@ class LibraryAdd:
         # The installation of the group vlm, once at a time; and why it failed, by (options table, job), until Retry.
         self.installing = threading.Lock()
         self.install_failed: dict[tuple[str, int], str] = {}
+        # The jobs whose engine imported in a new process: checked once for each job.
+        self.engine_checked: set[tuple[str, int]] = set()
         self.kind = Kind(
             KIND, "Add to the library", ("file", "files"), self.plan, self.run, lane=self.lane, overview=self.overview,
             stop=self.stop, worker=self.worker_of, dry_run=self.dry_run, describe_items=self.describe_items,
@@ -558,6 +560,7 @@ class LibraryAdd:
         """Retry may resend a reviewed upload, and tries again an installation that failed."""
         approve_resend(f"{kind}_items", db, job_no)
         self.install_failed.pop((f"{kind}_options", job_no), None)
+        self.engine_checked.discard((f"{kind}_options", job_no))
 
     def close(self) -> None:
         self.worker.close()
@@ -1047,7 +1050,7 @@ class LibraryAdd:
             options = db.execute(f"SELECT * FROM {options_table} WHERE job_no = ?", (item.job_no,)).fetchone()
         if not options["model"]:
             return None
-        if options["model_install"]:
+        if options["model_engine"]:
             options = self.install_engine(jobs, item, options_table)
         model = saved_choice(options)
         if not model:
@@ -1058,7 +1061,11 @@ class LibraryAdd:
     def install_engine(self, jobs: Jobs, item: Item, table: str) -> sqlite3.Row:
         """Installs the group vlm once for the job, before its first conversion with the model (plan of Docling's
         models, §3.2), while no conversion runs. If MLX can't be installed, the transformers weights of the scan stand
-        in; else the items with the model need review. Returns the options as they are then."""
+        in; else the items with the model need review. Returns the options as they are then.
+
+        An engine that the scan found installed is checked once for the job too: it must import in a new process, as
+        the worker will import it. One that doesn't is installed as if the scan had found none (implementation review
+        3)."""
         key = table, item.job_no
 
         def read() -> sqlite3.Row:
@@ -1067,12 +1074,16 @@ class LibraryAdd:
 
         with self.installing:
             options = read()
-            if not options["model_install"]:
-                return options
             engine, needed = options["model_engine"], options["model_needs"]
+            if not engine or key in self.engine_checked:
+                return options
             why = self.install_failed.get(key)
             # What imports in a new process, as the worker will: a package that is there can still fail to import.
-            if why is None and not vlm_models.version_at_least(vlm_models.checked_version(engine), needed):
+            ready = why is None and vlm_models.version_at_least(vlm_models.checked_version(engine), needed)
+            if ready and not options["model_install"]:
+                self.engine_checked.add(key)
+                return options
+            if why is None and not ready:
                 if item.stopped.is_set():
                     raise ItemFailed("Stopped.", "stopped")
                 jobs.catalogue.write(lambda db: change_job(
@@ -1083,10 +1094,11 @@ class LibraryAdd:
                     why = vlm_models.install(engine, needed)
             name = vlm_models.DISTRIBUTIONS[engine]
             if why is None:
+                self.engine_checked.add(key)
                 values: dict[str, Any] = {"model_install": 0}
                 # Done: "Installing …" goes away, as a success needs no line of its own.
                 message = None
-            elif options["model_fallback_repo"]:
+            elif options["model_fallback_repo"] and engine == "mlx":
                 values = {"model_install": 0, "model_engine": "transformers", "model_repo": options["model_fallback_repo"],
                           "model_revision": options["model_fallback_revision"], "model_needs": None}
                 message = f"{name} could not be installed, so {options['model']} runs with transformers, slower. {why}"

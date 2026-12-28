@@ -226,6 +226,31 @@ class VlmJobTest(unittest.TestCase):
         self.assertEqual(job["state"], "done")
         self.assertIn(("report.pdf", "pdf", TRANSFORMERS.request()), self.worker.calls)
 
+    def test_an_engine_that_was_there_at_the_scan_but_does_not_import_is_checked_at_start(self):
+        # Implementation review 3, the other way in: the scan found mlx-vlm and planned no installation; at Start it
+        # does not import. The job checks once before its first conversion with the model, installs, and falls back.
+        names = self.files()
+        self.installed["mlx"] = "0.8.6"
+        self.choice = Choice(**{**MLX.as_dict(), "install": False, "fallback": TRANSFORMERS})
+        job_no = self.add(*names, model="granite_docling_v2_2b")
+        self.assertEqual(self.options(job_no)["model_install"], 0)
+        self.imports["mlx"] = False
+        self.install_answer = "mlx-vlm is not importable after the installation, and 0.8.6 is needed."
+        job = self.start(job_no)
+        self.assertEqual((job["state"], self.installs), ("done", 1))
+        self.assertIn(("report.pdf", "pdf", TRANSFORMERS.request()), self.worker.calls)
+        self.assertNotIn(("report.pdf", "pdf", MLX.request()), self.worker.calls)
+
+    def test_an_engine_that_imports_is_checked_once_and_not_installed(self):
+        names = self.files()
+        self.installed["mlx"] = "0.8.6"
+        self.choice = Choice(**{**MLX.as_dict(), "install": False, "fallback": TRANSFORMERS})
+        checks = []
+        vlm_models.checked_version.side_effect = lambda engine: checks.append(engine) or self.installed[engine]
+        job = self.start(self.add(*names, model="granite_docling_v2_2b"))
+        self.assertEqual((job["state"], self.installs, checks), ("done", 0, ["mlx"]))
+        self.assertIn(("report.pdf", "pdf", MLX.request()), self.worker.calls)
+
     def test_without_a_fallback_the_pdfs_need_review_and_retry_installs_again(self):
         samples.pdf(self.papers / "report.pdf")
         samples.scanned_pdf(self.papers / "scan.pdf")
