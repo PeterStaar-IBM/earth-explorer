@@ -4,8 +4,6 @@ are Docling's own."""
 
 import json
 import os
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,13 +15,6 @@ from earth_explorer.vlm_models import Choice, Unavailable, choose
 V2 = "ibm-granite/granite-docling-v2-2b"
 COMMIT = "1a542535" + "0" * 32
 OTHER = "9" * 40
-
-
-def importable_in_a_new_process(engine):
-    """The version that install() finds after uv, in a new process: this one has the tests' fakes."""
-    found = subprocess.run([sys.executable, "-m", "earth_explorer.vlm_models", "--version", engine],
-                           capture_output=True, text=True, timeout=120, cwd=vlm_models.PROJECT)
-    return found.stdout.strip() or None
 
 
 class VlmModelsTest(unittest.TestCase):
@@ -176,7 +167,7 @@ class VlmModelsTest(unittest.TestCase):
                              "uv could not install it: error: Failed to fetch: no network")
             (self.cache / "fail").rename(self.cache / "works")
             # The check finds the version that a new process imports (none in a plain install, without the group vlm).
-            if importable_in_a_new_process("transformers"):
+            if vlm_models.checked_version("transformers"):
                 self.assertIsNone(vlm_models.install("transformers", "5.0"))
             else:
                 self.assertEqual(vlm_models.install("transformers", "5.0"),
@@ -187,6 +178,20 @@ class VlmModelsTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"UV": "", "PATH": ""}):
             self.assertEqual(vlm_models.install("transformers", None), "uv is not on PATH.")
 
+
+    def test_the_check_after_the_installation_imports_the_engine(self):
+        # Implementation review 3: an engine whose module is there, with its metadata, but that fails to import
+        # (such as a broken native library) is not ready.
+        packages = self.cache / "site"
+        for name in ("docling_parse", "pypdfium2", "mlx_vlm"):
+            (packages / name).mkdir(parents=True)
+            (packages / name / "__init__.py").write_text("")
+        (packages / "mlx_vlm-0.8.6.dist-info").mkdir()
+        (packages / "mlx_vlm-0.8.6.dist-info" / "METADATA").write_text("Metadata-Version: 2.1\nName: mlx-vlm\nVersion: 0.8.6\n")
+        with mock.patch.dict(os.environ, {"PYTHONPATH": str(packages)}):
+            self.assertEqual(vlm_models.checked_version("mlx"), "0.8.6")
+            (packages / "mlx_vlm" / "__init__.py").write_text("raise ImportError('libmlx.dylib not found')\n")
+            self.assertIsNone(vlm_models.checked_version("mlx"))
 
     def test_what_can_run_here_for_services_and_the_completion(self):
         ids = ("smoldocling", "granite_docling_v2_2b", "glm_ocr", "granite_docling_v2_500m", "dots_ocr")

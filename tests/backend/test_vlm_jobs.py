@@ -8,11 +8,13 @@ import shutil
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
+import httpx
 import samples
 from earth_explorer import job_names, library_add, paths, pdf_models, vlm_models
 from earth_explorer.assets import AssetStore
@@ -83,6 +85,10 @@ class VlmJobTest(unittest.TestCase):
         self.install_answer: str | None = None
         self.installs = 0
         self.patch(vlm_models, "installed_version", side_effect=lambda engine: self.installed[engine])
+        # What imports in a new process; installed_version only finds the files.
+        self.imports: dict[str, bool] = {}
+        self.patch(vlm_models, "checked_version",
+                   side_effect=lambda engine: self.installed[engine] if self.imports.get(engine, True) else None)
         self.patch(vlm_models, "install", side_effect=self.fake_install)
         self.assets = AssetStore()
         self.addCleanup(self.assets.close)
@@ -206,6 +212,19 @@ class VlmJobTest(unittest.TestCase):
         self.assertIn("could not be installed, so granite_docling_v2_2b runs with transformers", job["message"])
         self.assertIn(("report.pdf", "pdf", TRANSFORMERS.request()), self.worker.calls)
         self.assertIn(("pdf", "vlm", "granite_docling_v2_2b", "transformers", "2" * 40), self.records())
+
+    def test_an_engine_that_is_there_but_does_not_import_is_installed_first(self):
+        # Implementation review 3: mlx-vlm 0.8.6 is found, but it does not import (a broken native library): the job
+        # installs it, and when it still does not import, the approved transformers fallback runs.
+        names = self.files()
+        self.installed["mlx"] = "0.8.6"
+        self.imports["mlx"] = False
+        # As install() answers when its check in a new process still can't import it.
+        self.install_answer = "mlx-vlm is not importable after the installation, and 0.8.6 is needed."
+        job = self.start(self.add(*names, model="granite_docling_v2_2b"))
+        self.assertEqual(self.installs, 1)
+        self.assertEqual(job["state"], "done")
+        self.assertIn(("report.pdf", "pdf", TRANSFORMERS.request()), self.worker.calls)
 
     def test_without_a_fallback_the_pdfs_need_review_and_retry_installs_again(self):
         samples.pdf(self.papers / "report.pdf")
@@ -392,6 +411,41 @@ class VlmJobTest(unittest.TestCase):
             self.assertEqual(job_names.name_for(found), "2 PDFs from report.pdf and 1 more")
         with mock.patch.object(job_names, "ask_model", mock.AsyncMock(return_value="Carbonate field reports")):
             self.assertEqual(job_names.name_for(found), "Carbonate field reports")
+
+    def test_no_file_name_goes_to_a_model_for_a_dry_run_or_to_one_elsewhere(self):
+        # Implementation review 1: a dry run gets the plain name without asking a model; and the names of the files go
+        # to a chat model only on this computer, which is where they are.
+        found = {"roots": ["update111"], "files": ["a.pdf"], "count": 1, "formats": {"pdf": 1}}
+        with mock.patch.object(job_names, "ask_model", mock.AsyncMock(return_value="Field reports")) as ask:
+            self.assertEqual(job_names.name_for({**found, "dry_run": True}), "1 PDF from update111")
+            ask.assert_not_called()
+        sent = []
+
+        async def post(_client, url, **_arguments):
+            sent.append(url)
+            raise httpx.ConnectError("not here")
+
+        models_file = Path(os.environ["EARTH_EXPLORER_HOME"]) / "config" / "models.yaml"
+        models_file.parent.mkdir(parents=True, exist_ok=True)
+        with mock.patch.object(httpx.AsyncClient, "post", post):
+            models_file.write_text('default: Far\nmodels:\n  - { name: Far, url: "https://models.example.com/v1", model: m }\n')
+            self.assertEqual(job_names.name_for(found), "1 PDF from update111")
+            self.assertEqual(sent, [])
+            models_file.write_text('default: Here\nmodels:\n  - { name: Here, url: "http://127.0.0.1:9/v1", model: m }\n')
+            self.assertEqual(job_names.name_for(found), "1 PDF from update111")
+            self.assertEqual(sent, ["http://127.0.0.1:9/v1/chat/completions"])
+
+    def test_a_dry_run_is_named_without_a_model(self):
+        samples.make(self.papers, "md")
+        asked = []
+        self.jobs.namer = lambda found: asked.append(found) or "Named"
+        job_no = self.adding.create(self.jobs, {"sources": [str(self.papers / "notes.md")], "dry_run": True}, "s")
+        self.assertEqual(self.jobs.wait(job_no), "dry_run")
+        for _ in range(100):
+            if asked:
+                break
+            time.sleep(0.05)
+        self.assertEqual([found.get("dry_run") for found in asked], [True])
 
     def test_what_a_model_answers_is_cleaned(self):
         for answer, name in (("Carbonate reservoir field reports", "Carbonate reservoir field reports"),

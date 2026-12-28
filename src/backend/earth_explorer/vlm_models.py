@@ -37,6 +37,8 @@ BACKEND = ("docling_parse", "pypdfium2")
 # The distribution of each engine, for its version.
 DISTRIBUTIONS = {"mlx": "mlx-vlm", "transformers": "transformers"}
 COMMIT = re.compile(r"[0-9a-f]{40}")
+# The longest wait for the check that an engine imports, in a new process: importing torch or MLX takes seconds.
+CHECK_SECONDS = 120
 
 
 # The limits of one file with a VLM (plan §3.3). Memory: the weights, three times, and room for the pages, at most a
@@ -264,13 +266,7 @@ def install(engine: str, needed: str | None) -> str | None:
         last = (done.stderr.strip().splitlines() or ["no message"])[-1]
         return f"uv could not install it: {last[:300]}"
     # Checked in a new process, as the worker will import it: this process may have the old packages loaded.
-    try:
-        checked = subprocess.run([sys.executable, "-m", "earth_explorer.vlm_models", "--version", engine],
-                                 capture_output=True, text=True, timeout=120, cwd=PROJECT, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return f"The installed {DISTRIBUTIONS[engine]} could not be checked: {type(error).__name__}."
-    found = checked.stdout.strip() or None
-    importlib.invalidate_caches()
+    found = checked_version(engine)
     if not version_at_least(found, needed):
         return (f"{DISTRIBUTIONS[engine]} is {found or 'not importable'} after the installation, and "
                 f"{needed or 'a version'} is needed.")
@@ -291,6 +287,35 @@ def release(version: str) -> tuple[int, ...]:
     packaging to compare versions with."""
     numbers = re.match(r"\d+(?:\.\d+)*", version.strip())
     return tuple(int(number) for number in numbers[0].split(".")) if numbers else ()
+
+
+def imported_version(engine: str) -> str | None:
+    """The engine's version once its packages and the PDF backend import, or None: a package can be there, with its
+    metadata, and still fail to import, such as with a broken native library (implementation review 3)."""
+    found = installed_version(engine)
+    if not found:
+        return None
+    try:
+        for name in (*PACKAGES[engine], *BACKEND):
+            importlib.import_module(name)
+    except Exception:  # noqa: BLE001 - whatever stops the import means the engine can't run
+        return None
+    return found
+
+
+def checked_version(engine: str) -> str | None:
+    """imported_version() in a new process, as the worker will import the engine: this process may have the old
+    packages loaded, or none of them."""
+    import subprocess
+
+    try:
+        checked = subprocess.run([sys.executable, "-m", "earth_explorer.vlm_models", "--version", engine],
+                                 capture_output=True, text=True, timeout=CHECK_SECONDS, cwd=PROJECT,
+                                 stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    importlib.invalidate_caches()
+    return checked.stdout.strip().splitlines()[-1] if checked.stdout.strip() else None
 
 
 def version_at_least(found: str | None, needed: str | None) -> bool:
@@ -401,7 +426,7 @@ def main() -> None:
     """For setup: python -m earth_explorer.vlm_models [preset]. For a job's check after the installation:
     python -m earth_explorer.vlm_models --version <engine>, which prints the version that imports, or nothing."""
     if sys.argv[1:2] == ["--version"]:
-        print(installed_version(sys.argv[2]) or "")
+        print(imported_version(sys.argv[2]) or "")
         return
     name = sys.argv[1] if len(sys.argv) > 1 else DEFAULT
     try:

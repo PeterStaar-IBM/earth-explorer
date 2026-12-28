@@ -359,12 +359,13 @@ class Jobs:
         def name() -> None:
             try:
                 with self.catalogue.reading() as db:
-                    row = db.execute("SELECT kind, name FROM jobs WHERE job_no = ?", (job_no,)).fetchone()
+                    row = db.execute("SELECT kind, name, state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()
                     kind = self.kinds.get(row["kind"]) if row and row["name"] is None else None
                     found = kind.name_facts(db, job_no) if kind and kind.name_facts else None
                 if not found:
                     return
-                named = self.namer(found)
+                # A dry run is only looked at: its names go to no model (implementation review 1).
+                named = self.namer({**found, "dry_run": row["state"] == "dry_run"})
 
                 def save(db: sqlite3.Connection) -> None:
                     db.execute("UPDATE jobs SET name = ? WHERE job_no = ? AND name IS NULL", (named, job_no))

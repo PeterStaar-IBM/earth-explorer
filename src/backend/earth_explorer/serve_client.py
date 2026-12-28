@@ -60,6 +60,19 @@ def reason_of(response: httpx.Response) -> str:
     return f" {str(detail)[:400]}" if detail else ""
 
 
+def enum_values(schema: Any, schemas: dict[str, Any], depth: int = 0) -> set[str]:
+    """The values that an OpenAPI schema allows, through $ref, anyOf, oneOf and allOf; empty when it lists none."""
+    if not isinstance(schema, dict) or depth > 10:
+        return set()
+    if "$ref" in schema:
+        return enum_values(schemas.get(str(schema["$ref"]).rsplit("/", 1)[-1]), schemas, depth + 1)
+    found = {str(value) for value in schema.get("enum") or [] if value is not None}
+    for key in ("anyOf", "oneOf", "allOf"):
+        for part in schema.get(key) or []:
+            found |= enum_values(part, schemas, depth + 1)
+    return found
+
+
 class DoclingServe:
     def __init__(self, url: str, key: str | None) -> None:
         self.url = url.rstrip("/")
@@ -137,6 +150,11 @@ class DoclingServe:
             pipelines = json.dumps(schemas.get("ProcessingPipeline"))
         if '"vlm"' not in pipelines or "vlm_pipeline_preset" not in fields:
             raise Rejected("its form has no pipeline vlm with a preset.")
+        # A form that lists its presets must list this one (implementation review 2). A plain string is taken: the
+        # server then refuses an unknown preset at the upload, with 422.
+        presets = enum_values(fields["vlm_pipeline_preset"], schemas)
+        if presets and preset not in presets:
+            raise Rejected(f"it does not allow the preset {preset}.")
         return "vlm_pipeline_preset"
 
     def submit(self, path: Path, preset: str | None = None, field: str = "vlm_pipeline_preset") -> str:

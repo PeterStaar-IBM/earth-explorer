@@ -172,7 +172,7 @@ class JobsTest(unittest.TestCase):
             if jobs.read(job_no)["name"]:
                 break
             time.sleep(0.05)
-        self.assertEqual((jobs.read(job_no)["name"], asked), ("Things to do", [{"job": job_no}]))
+        self.assertEqual((jobs.read(job_no)["name"], asked), ("Things to do", [{"job": job_no, "dry_run": False}]))
 
     def test_migration_15_gives_the_jobs_from_before_a_uuid(self):
         sql = (database.MIGRATIONS / "0015_job_ids.sql").read_text()

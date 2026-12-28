@@ -1,6 +1,7 @@
 """A name for a job that people can read, such as "Carbonate reservoir field reports" for the folder update111.
 
-When a scan ends, the chat model in use proposes one from what the job holds: the last name of each folder or file
+When a scan ends, the chat model in use proposes one, if it runs on this computer and the job is not a dry run, from what
+the job holds: the last name of each folder or file
 that was given, and the names of up to 40 files, never the folders they are in (as everything a model reads of a job,
 review L5). Without a model, or when it doesn't answer, the name says the same in plain words: "8 PDFs from update111".
 The name is only for people: the commands take the job's number or UUID.
@@ -15,7 +16,7 @@ from typing import Any
 
 import httpx
 
-from earth_explorer import formats, models
+from earth_explorer import formats, models, services
 from earth_explorer.jobs import last_name
 
 MAX_FILES = 40
@@ -77,6 +78,10 @@ async def ask_model(found: dict[str, Any]) -> str | None:
         if not chosen:
             return None
         server, model = chosen
+        # The names of the files stay on this computer: a chat model elsewhere doesn't get them, even after Start,
+        # as nothing in the overview asks for that (implementation review 1).
+        if not services.on_this_computer(server.url):
+            return None
         files = ", ".join(found["files"]) + (f", and {found['count'] - len(found['files'])} more"
                                              if found["count"] > len(found["files"]) else "")
         messages = [
@@ -103,5 +108,7 @@ async def ask_model(found: dict[str, Any]) -> str | None:
 
 
 def name_for(found: dict[str, Any]) -> str:
-    """The model's name, else the plain one. Runs in a thread of its own."""
+    """The model's name, else the plain one; a dry run always gets the plain one. Runs in a thread of its own."""
+    if found.get("dry_run"):
+        return plain_name(found)
     return asyncio.run(ask_model(found)) or plain_name(found)

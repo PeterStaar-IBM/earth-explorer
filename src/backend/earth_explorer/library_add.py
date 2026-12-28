@@ -1071,7 +1071,8 @@ class LibraryAdd:
                 return options
             engine, needed = options["model_engine"], options["model_needs"]
             why = self.install_failed.get(key)
-            if why is None and not vlm_models.version_at_least(vlm_models.installed_version(engine), needed):
+            # What imports in a new process, as the worker will: a package that is there can still fail to import.
+            if why is None and not vlm_models.version_at_least(vlm_models.checked_version(engine), needed):
                 if item.stopped.is_set():
                     raise ItemFailed("Stopped.", "stopped")
                 jobs.catalogue.write(lambda db: change_job(
@@ -1172,16 +1173,18 @@ class LibraryAdd:
                 copy_checked(source, copy, sha256)
                 source = copy
             with DoclingServe(url, key) as client:
-                field = "vlm_pipeline_preset"
-                if preset and not task:
-                    # Checked again before sending: the server may have changed since the overview.
-                    try:
-                        field = client.model_field(preset)
-                    except Rejected as error:
-                        raise ItemFailed(f"Docling Serve at {host_of(url)} does not take --model {preset} any more: "
-                                         f"{error} The file was not sent.", "docling_serve", review=True) from None
                 for attempt in range(2):
                     if not task:
+                        # Checked again before each upload, also after the server forgot a saved task: it may have
+                        # changed since the overview, and may name the field otherwise (implementation review 4).
+                        field = "vlm_pipeline_preset"
+                        if preset:
+                            try:
+                                field = client.model_field(preset)
+                            except Rejected as error:
+                                raise ItemFailed(f"Docling Serve at {host_of(url)} does not take --model {preset} any "
+                                                 f"more: {error} The file was not sent.", "docling_serve",
+                                                 review=True) from None
                         with jobs.side_effect(item):
                             save_task(None, sending=True)
                             try:

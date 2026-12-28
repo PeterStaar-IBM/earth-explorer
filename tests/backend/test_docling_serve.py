@@ -50,7 +50,8 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
     # presets: what /v1/capabilities allows, or "openapi" for an older server with the fields only in /openapi.json,
     # or "old" for one without them; refuse: the presets that the upload refuses.
     mode = {"pending": False, "fail": False, "partial": False}
-    presets: dict = {"allowed": ["granite_docling_v2_2b"], "refuse": []}
+    presets: dict = {"allowed": ["granite_docling_v2_2b"], "refuse": [], "option": "vlm_pipeline_preset",
+                     "openapi_enum": None}
     # The preset of each upload, or None.
     asked: list = []
     release = threading.Event()
@@ -74,16 +75,21 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
             if allowed in ("openapi", "old"):
                 return self.answer(404, {"detail": "Not Found"})
             return self.answer(200, {"pipelines": {"allowed": ["standard", "vlm"], "default": "standard"},
-                                     "stages": {"vlm_pipeline": {"option": "vlm_pipeline_preset",
+                                     "stages": {"vlm_pipeline": {"option": self.presets["option"],
                                                                  "presets": [{"id": name} for name in allowed]}}})
         if self.path == "/openapi.json":
+            # An older server: its preset is a plain string, or the presets it allows as an enum (openapi_enum).
+            enum = self.presets["openapi_enum"]
+            preset_field = ({"anyOf": [{"$ref": "#/components/schemas/VlmModelType"}, {"type": "null"}]} if enum
+                            else {"type": "string"})
             fields = {"to_formats": {}, **({"pipeline": {"$ref": "#/components/schemas/ProcessingPipeline"},
-                                            "vlm_pipeline_preset": {"type": "string"}} if allowed == "openapi" else {})}
+                                            "vlm_pipeline_preset": preset_field} if allowed == "openapi" else {})}
             return self.answer(200, {
                 "paths": {"/v1/convert/file/async": {"post": {"requestBody": {"content": {"multipart/form-data": {
                     "schema": {"$ref": "#/components/schemas/Form"}}}}}}},
                 "components": {"schemas": {"Form": {"properties": fields},
-                                           "ProcessingPipeline": {"enum": ["standard", "vlm"]}}}})
+                                           "ProcessingPipeline": {"enum": ["standard", "vlm"]},
+                                           "VlmModelType": {"type": "string", "enum": enum or []}}}})
         task = self.path.split("/")[-1].partition("?")[0]
         if task not in self.tasks:
             return self.answer(404, {"detail": "Task not found."})
@@ -106,8 +112,10 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
         name = body.split(b'filename="', 1)[1].split(b'"', 1)[0].decode()
         assert b'name="to_formats"' in body and b"include_page_images" in body
         preset = None
-        if b'name="vlm_pipeline_preset"' in body:
-            preset = body.split(b'name="vlm_pipeline_preset"', 1)[1].split(b"\r\n\r\n", 1)[1].split(b"\r\n", 1)[0]
+        # The preset in the field that this server names; one in another field is ignored, as a real server does.
+        option = f'name="{self.presets["option"]}"'.encode()
+        if option in body:
+            preset = body.split(option, 1)[1].split(b"\r\n\r\n", 1)[1].split(b"\r\n", 1)[0]
             preset = preset.decode()
             assert b'name="pipeline"\r\n\r\nvlm\r\n' in body
         if preset in self.presets["refuse"]:
@@ -152,7 +160,8 @@ class ServeTest(unittest.TestCase):
         FakeServe.received.clear()
         FakeServe.keys.clear()
         FakeServe.mode.update(pending=False, fail=False, partial=False)
-        FakeServe.presets.update(allowed=["granite_docling_v2_2b"], refuse=[])
+        FakeServe.presets.update(allowed=["granite_docling_v2_2b"], refuse=[], option="vlm_pipeline_preset",
+                                 openapi_enum=None)
         FakeServe.asked.clear()
         FakeServe.release.clear()
         self.assets = AssetStore()
@@ -723,6 +732,37 @@ class ServeTest(unittest.TestCase):
             self.assertIn("· 1 PDF: with Docling Serve on this computer, with granite_docling_v2_2b",
                           self.model_job("report.pdf")[3]["lines"])
         self.assertEqual(FakeServe.received, [])
+
+    def test_an_older_server_that_lists_its_presets_in_its_form(self):
+        # Implementation review 2: without /v1/capabilities, the presets that the form allows are checked too.
+        samples.pdf(self.papers / "report.pdf")
+        self.turn_on()
+        FakeServe.presets["allowed"] = "openapi"
+        with mock.patch.object(vlm_models, "choose_or_reason", return_value=(None, "Not downloaded here.")):
+            FakeServe.presets["openapi_enum"] = ["granite_docling_v2_500m"]
+            adding, jobs, job_no, _ = self.model_job("report.pdf", via="service")
+            [(state, code, reason)] = self.model_states(adding, jobs, job_no).values()
+            self.assertEqual((state, code), ("skipped", "no_converter"))
+            self.assertIn("it does not allow the preset granite_docling_v2_2b.", reason)
+            FakeServe.presets["openapi_enum"] = ["granite_docling_v2_500m", "granite_docling_v2_2b"]
+            adding, jobs, job_no, overview = self.model_job("report.pdf", via="service")
+            self.assertIn("· 1 PDF: with Docling Serve on this computer, with granite_docling_v2_2b", overview["lines"])
+        self.assertEqual(FakeServe.received, [])
+
+    def test_a_forgotten_task_is_sent_again_with_the_field_that_the_server_names_now(self):
+        # Implementation review 4: a saved task skips the check; when the server forgot it, the file is sent again
+        # after a new check, with the field that the server names then.
+        samples.pdf(self.papers / "report.pdf")
+        self.turn_on()
+        with mock.patch.object(vlm_models, "choose_or_reason", return_value=(None, "Not downloaded here.")):
+            adding, jobs, job_no, _ = self.model_job("report.pdf", via="service")
+            jobs.catalogue.write(lambda db: db.execute(
+                "UPDATE library_add_items SET service_task = 'task-forgotten', service_url = ? WHERE job_no = ?",
+                (self.url, job_no)))
+            FakeServe.presets["option"] = "vlm_preset"
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            self.assertEqual(jobs.wait(job_no, seconds=60), "done")
+        self.assertEqual((FakeServe.received, FakeServe.asked), (["report.pdf"], ["granite_docling_v2_2b"]))
 
     def test_a_server_that_stops_taking_the_model(self):
         samples.pdf(self.papers / "report.pdf")
