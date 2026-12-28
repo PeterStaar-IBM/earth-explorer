@@ -3,7 +3,7 @@ const { test } = require("node:test");
 
 // The size of a file comes from another script of the page.
 globalThis.formatSize = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-const { documentLine, formatLabel, madeWith, madeLine, metadataChanges } = require("../../src/frontend/renderer/panels/library-panel.js");
+const { documentLine, formatLabel, madeWith, madeLine, metadataChanges, bibtex } = require("../../src/frontend/renderer/panels/library-panel.js");
 
 test("a document without page images shows its format instead", () => {
   assert.equal(formatLabel({ versions: [{ format: "pdf" }, { format: "html" }] }), "HTML");
@@ -44,13 +44,33 @@ test("the line above a list that a model or a pipeline filters", () => {
 });
 
 test("the metadata form sends only what changed, and an empty field removes it", () => {
-  const current = { title: "Birba Field", authors: ["A. Smith"], year: 2006, countries: ["Oman"] };
+  const current = { title: "Birba Field", authors: ["A. Smith"], year: 2006, journal: "GeoArabia" };
   assert.deepEqual(metadataChanges(current, {
-    title: "Birba Field", authors: "A. Smith; B. Jones ;", year: "2006", countries: "", basins: " South Oman Salt Basin ",
-    summary: "",
-  }), { set: { authors: ["A. Smith", "B. Jones"], basins: ["South Oman Salt Basin"] }, remove: ["countries"] });
+    title: "Birba Field", authors: "A. Smith; B. Jones ;", year: "2006", journal: "", keywords: " carbonates ",
+    entry_type: "article", summary: "",
+  }), { set: { authors: ["A. Smith", "B. Jones"], keywords: ["carbonates"], entry_type: "article" }, remove: ["journal"] });
   // An empty title gives back the one in the file; a year that is no number goes to the backend, which says why.
   assert.deepEqual(metadataChanges(current, { title: " ", year: "around 2006" }),
     { set: { year: "around 2006" }, remove: ["title"] });
   assert.deepEqual(metadataChanges({}, { title: "" }), { set: {}, remove: [] });
+});
+
+test("a BibTeX entry comes from the title and the metadata", () => {
+  assert.equal(bibtex("Lekhwair Field, Mender-Lekhwair Arch", {
+    entry_type: "article", authors: ["A. Smith", "Jones, B."], year: 2006, journal: "GeoArabia", volume: "11",
+    pages: "45 - 78", doi: "10.2113/geoarabia_11", keywords: ["carbonates", "Oman"], note: "Fields & basins",
+  }), [
+    "@article{smith2006lekhwair,",
+    "  title    = {Lekhwair Field, Mender-Lekhwair Arch},",
+    "  author   = {A. Smith and Jones, B.},",
+    "  year     = {2006},",
+    "  journal  = {GeoArabia},",
+    "  volume   = {11},",
+    "  pages    = {45--78},",
+    "  doi      = {10.2113/geoarabia_11},",
+    "  keywords = {carbonates, Oman},",
+    "  note     = {Fields \\& basins},",
+    "}",
+  ].join("\n"));
+  assert.equal(bibtex("Report", {}), "@misc{report,\n  title = {Report},\n}");
 });

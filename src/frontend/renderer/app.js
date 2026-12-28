@@ -451,6 +451,7 @@ async function boot() {
     active = session;
     session.show();
     chatInput.value = session.draft;
+    fitInput();
     hideSuggestions();
     updateSession(session);
     drawMap(session);
@@ -1081,20 +1082,36 @@ async function boot() {
   // Fills in a suggestion. After a command with subcommands, they appear at once.
   function complete(command) {
     chatInput.value = command.text;
+    fitInput();
     selected = 0;
     navigated = false;
     renderSuggestions();
     chatInput.focus();
   }
 
+  // The message box grows with what is typed, so that a long message wraps instead of scrolling sideways.
+  function fitInput() {
+    chatInput.style.height = "auto";
+    chatInput.style.height = `${chatInput.scrollHeight + chatInput.offsetHeight - chatInput.clientHeight}px`;
+  }
+
   chatInput.addEventListener("input", () => {
+    fitInput();
     selected = 0;
     navigated = false;
     renderSuggestions();
   });
   chatInput.addEventListener("blur", hideSuggestions);
   chatInput.addEventListener("keydown", (event) => {
-    if (suggestions.hidden || event.isComposing) {
+    if (event.isComposing) {
+      return;
+    }
+    if (suggestions.hidden) {
+      // Enter sends the message, as in a one-line box; Shift+Enter starts a new line.
+      if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        chatForm.requestSubmit();
+      }
       return;
     }
     const matches = suggestCommands(chatInput.value, vlmPresets);
@@ -1163,6 +1180,7 @@ async function boot() {
       addMessage(raw, "user");
     }
     chatInput.value = "";
+    fitInput();
     hideSuggestions();
     if (["go", "zoom", "home", "clear"].includes(command.name)) {
       active.stop();

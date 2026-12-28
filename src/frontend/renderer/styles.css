@@ -424,6 +424,15 @@ body {
   grid-column: 1 / -1;
 }
 
+/* A BibTeX entry in Details, to read and select. */
+.detail-table pre.bibtex {
+  margin: 0;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .rename-form {
   display: flex;
   gap: 0.5rem;
@@ -991,7 +1000,7 @@ body {
   font-size: 0.84rem;
 }
 
-.chat-form input,
+.chat-form textarea,
 .url-form input,
 .server-form input:not([type="checkbox"]) {
   min-width: 0;
@@ -1005,11 +1014,23 @@ body {
   outline: none;
 }
 
-.chat-form input:focus,
+.chat-form textarea:focus,
 .url-form input:focus,
 .server-form input:not([type="checkbox"]):focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(79, 195, 255, 0.2);
+}
+
+/* The message wraps and the box grows with it, up to a third of the window; then it scrolls. */
+.chat-form textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  line-height: 1.4;
+  max-height: 33vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 .chat-form :disabled {
@@ -1687,7 +1708,8 @@ code.row-id {
   overflow-wrap: anywhere;
 }
 
-.server-form textarea {
+.server-form textarea,
+.server-form select {
   min-width: 0;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -1699,7 +1721,8 @@ code.row-id {
   resize: vertical;
 }
 
-.server-form textarea:focus {
+.server-form textarea:focus,
+.server-form select:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(79, 195, 255, 0.2);
@@ -1996,7 +2019,7 @@ code.row-id {
   overflow-wrap: anywhere;
 }
 
-.chat-form input.dropping {
+.chat-form textarea.dropping {
   outline: 1.5px dashed var(--accent);
   outline-offset: 1px;
   background: rgba(79, 195, 255, 0.07);

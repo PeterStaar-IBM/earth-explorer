@@ -1823,6 +1823,7 @@ async def edit_document_metadata(box: Toolbox, arguments: dict[str, Any], _notif
 METADATA_TYPES = {
     document_metadata.TEXT: {"type": "string"}, document_metadata.YEAR: {"type": "integer"},
     document_metadata.LIST: {"type": "array", "items": {"type": "string"}},
+    document_metadata.CHOICE: {"type": "string", "enum": list(document_metadata.ENTRY_TYPES)},
 }
 
 
@@ -2227,7 +2228,7 @@ TOOLS = {tool.name: tool for tool in (
     ),
     Tool(
         "edit_document_metadata", "Edit document metadata",
-        "Sets the title and metadata of documents, such as authors, year and basins. Never their content.",
+        "Sets the title and metadata of documents, such as authors, year, journal and DOI. Never their content.",
         "Set or remove the title and metadata of documents in the library: " + ", ".join(document_metadata.FIELDS) +
         ". It never changes the content: the text, pages, pictures and tables stay as the converter made them, and "
         "removing the title gives back the one it read. Use it when the user asks to give documents a title or "

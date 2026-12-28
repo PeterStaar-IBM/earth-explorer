@@ -1,4 +1,5 @@
-"""What is said about a document, besides its content: its title and metadata such as authors, year and basins.
+"""What is said about a document, besides its content: its title and the metadata of a reference, such as its
+authors, year, journal and DOI: what a BibTeX entry needs.
 
 A model (or later the user) can set and remove them. The content never changes here: the versions, their files and
 the title that the converter read stay as they are, and a new version keeps the title and the metadata. Every change
@@ -14,26 +15,41 @@ from earth_explorer.store import pages
 from earth_explorer.settings import AppError
 from earth_explorer.store.database import Catalogue, now
 
-# The fields: a text, a year, or a list of texts. Each with a short description for the model.
-TEXT, YEAR, LIST = "text", "year", "list"
+# The fields: the ones that a BibTeX entry needs. A text, a year, a list of texts, or one of a few choices (the entry
+# type). Each with a short description for the model.
+TEXT, YEAR, LIST, CHOICE = "text", "year", "list", "choice"
+ENTRY_TYPES = ("article", "book", "inbook", "incollection", "inproceedings", "proceedings", "phdthesis",
+               "mastersthesis", "techreport", "manual", "unpublished", "misc")
 FIELDS: dict[str, tuple[str, str]] = {
     "title": (TEXT, "The title, such as 'Lekhwair Field, Mender-Lekhwair Arch, Oman'"),
+    "entry_type": (CHOICE, "The kind of document, as a BibTeX entry type: " + ", ".join(ENTRY_TYPES)),
     "subtitle": (TEXT, "A subtitle"),
     "authors": (LIST, "The authors, such as ['A. Smith', 'B. Jones']"),
+    "editors": (LIST, "The editors, of a book or proceedings"),
     "year": (YEAR, "The year of publication, such as 2006"),
-    "publisher": (TEXT, "The publisher, journal or series, such as 'GeoArabia'"),
+    "month": (TEXT, "The month of publication, such as March"),
+    "journal": (TEXT, "The journal of an article, such as 'GeoArabia'"),
+    "booktitle": (TEXT, "The title of the book or proceedings that a chapter or paper is in"),
+    "publisher": (TEXT, "The publisher, such as 'Gulf PetroLink'"),
+    "address": (TEXT, "Where it was published, such as Bahrain"),
+    "volume": (TEXT, "The volume, such as 11"),
+    "number": (TEXT, "The issue or report number, such as 2"),
+    "pages": (TEXT, "The pages, such as 45-78"),
+    "edition": (TEXT, "The edition of a book, such as Second"),
+    "series": (TEXT, "The series, such as 'AAPG Memoir'"),
+    "institution": (TEXT, "The institution of a report, such as 'British Geological Survey'"),
+    "school": (TEXT, "The university of a thesis"),
+    "organization": (TEXT, "The organization of a conference or manual"),
     "doi": (TEXT, "The DOI, such as 10.2113/geoarabia0101001"),
-    "language": (TEXT, "The language, such as English"),
-    "summary": (TEXT, "A short summary of what the document is about"),
+    "url": (TEXT, "The web address of the document"),
+    "isbn": (TEXT, "The ISBN of a book"),
+    "issn": (TEXT, "The ISSN of a journal or series"),
+    "summary": (TEXT, "The abstract, or a short summary of what the document is about"),
     "keywords": (LIST, "Keywords, such as ['fractured carbonate', 'Kharaib Formation']"),
-    "regions": (LIST, "Regions, such as ['Middle East']"),
-    "countries": (LIST, "Countries, such as ['Oman']"),
-    "basins": (LIST, "Sedimentary basins, such as ['South Oman Salt Basin']"),
-    "fields": (LIST, "Oil or gas fields, such as ['Lekhwair']"),
-    "formations": (LIST, "Geological formations, such as ['Shu'aiba Formation']"),
-    "ages": (LIST, "Geological ages, such as ['Barremian', 'Aptian']"),
+    "language": (TEXT, "The language, such as English"),
+    "note": (TEXT, "Anything else a reference needs, such as 'In Arabic'"),
 }
-LONGEST = {"title": 300, "subtitle": 300, "summary": 2000}
+LONGEST = {"title": 300, "subtitle": 300, "booktitle": 300, "url": 1000, "summary": 2000, "note": 500}
 LONGEST_TEXT = 200
 MOST_ITEMS = 50
 MOST_DOCUMENTS = 50
@@ -46,6 +62,11 @@ def checked(field: Any, value: Any) -> Any:
     if field not in FIELDS:
         raise AppError(f"{field} is not a field. The fields are {', '.join(FIELDS)}.")
     kind, _ = FIELDS[field]
+    if kind == CHOICE:
+        choice = value.strip().lower() if isinstance(value, str) else value
+        if choice not in ENTRY_TYPES:
+            raise AppError(f"{field} is one of {', '.join(ENTRY_TYPES)}.")
+        return choice
     if kind == YEAR:
         year = int(value) if isinstance(value, str) and value.strip().isdigit() else value
         if type(year) is not int or not 1000 <= year <= 2100:
@@ -117,7 +138,7 @@ def change(catalogue: Catalogue, wanted: Any, values: Any = None, remove: Any = 
     if both:
         raise AppError(f"{', '.join(sorted(both))} is both set and removed.")
     for field in remove:
-        checked(field, "x" if FIELDS.get(field, (TEXT,))[0] != YEAR else 2000)
+        checked(field, {YEAR: 2000, CHOICE: "misc"}.get(FIELDS.get(field, (TEXT,))[0], "x"))
     new = {field: checked(field, value) for field, value in values.items()}
 
     def write(db: sqlite3.Connection) -> dict[str, Any]:

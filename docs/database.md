@@ -289,14 +289,14 @@ What Docling warned about while it converted a version, such as a part it could 
 
 ### `document_metadata`
 
-What is said about a document besides its content: a title and fields such as authors, year, countries and basins,
+What is said about a document besides its content: a title and the fields of a BibTeX entry, such as authors, year, journal and DOI,
 that a model (`edit_document_metadata`) or the user gives. See `document_metadata.py`. The content never changes here:
 the versions, their files and the title that the converter read stay as they are. A title here wins over the one of
 the current version, also after a new version: `assets.title` is a copy of it, for the lists and the search.
 
 | Column | Meaning |
 | --- | --- |
-| `asset_id`, `field` | Primary key. `field` is one of `title`, `subtitle`, `authors`, `year`, `publisher`, `doi`, `language`, `summary`, `keywords`, `regions`, `countries`, `basins`, `fields`, `formations`, `ages` |
+| `asset_id`, `field` | Primary key. `field` is one of `FIELDS` in `document_metadata.py`, such as `title`, `entry_type`, `authors`, `year`, `journal`, `doi`. Rows of fields that are no longer offered (`regions`, `countries`, `basins`, `fields`, `formations`, `ages`, from before the BibTeX fields) stay, unseen |
 | `value` | JSON: a text, a year or a list of texts |
 | `set_by` | `model` or `user` |
 | `updated` | When it was set |

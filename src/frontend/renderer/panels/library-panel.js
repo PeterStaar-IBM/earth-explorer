@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS } = (() => {
+const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -127,14 +127,44 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
   };
 
   // The metadata of a document (document_metadata.py, in the same order): its field, its name, and its kind: a
-  // text, a long text, a year, or a list, written with semicolons.
+  // text, a long text, a year, a list, written with semicolons, or a choice. What a BibTeX entry needs.
+  const ENTRY_TYPES = ["article", "book", "inbook", "incollection", "inproceedings", "proceedings", "phdthesis",
+    "mastersthesis", "techreport", "manual", "unpublished", "misc"];
   const METADATA_FIELDS = [
-    ["title", "Title", "text"], ["subtitle", "Subtitle", "text"], ["authors", "Authors", "list"], ["year", "Year", "year"],
-    ["publisher", "Publisher", "text"], ["doi", "DOI", "text"], ["language", "Language", "text"],
-    ["summary", "Summary", "long"], ["keywords", "Keywords", "list"], ["regions", "Regions", "list"],
-    ["countries", "Countries", "list"], ["basins", "Basins", "list"], ["fields", "Oil or gas fields", "list"],
-    ["formations", "Formations", "list"], ["ages", "Ages", "list"],
+    ["title", "Title", "text"], ["entry_type", "Type", "choice"], ["subtitle", "Subtitle", "text"],
+    ["authors", "Authors", "list"], ["editors", "Editors", "list"], ["year", "Year", "year"], ["month", "Month", "text"],
+    ["journal", "Journal", "text"], ["booktitle", "Book or proceedings", "text"], ["publisher", "Publisher", "text"],
+    ["address", "Place", "text"], ["volume", "Volume", "text"], ["number", "Number", "text"],
+    ["pages", "Page range", "text"], ["edition", "Edition", "text"], ["series", "Series", "text"],
+    ["institution", "Institution", "text"], ["school", "University", "text"], ["organization", "Organization", "text"],
+    ["doi", "DOI", "text"], ["url", "URL", "text"], ["isbn", "ISBN", "text"], ["issn", "ISSN", "text"],
+    ["summary", "Summary", "long"], ["keywords", "Keywords", "list"], ["language", "Language", "text"],
+    ["note", "Note", "long"],
   ];
+
+  // A BibTeX entry of a document from its title and metadata. The key is the first author's last name, the year
+  // and the first word of the title, such as smith2006lekhwair.
+  function bibtex(title, metadata = {}) {
+    const plain = (text) => (text ?? "").normalize("NFKD").replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+    const lastName = (name) => (name.includes(",") ? name.split(",")[0] : name.trim().split(/\s+/).at(-1));
+    const firstWord = (title ?? "").split(/\s+/).map(plain).find((word) => word.length > 3) ?? "";
+    const key = [plain(lastName(metadata.authors?.[0] ?? "")), metadata.year ?? "", firstWord].join("") || "document";
+    const escape = (text) => String(text).replace(/([&%$#_])/g, "\\$1");
+    const fields = [
+      ["title", [title, metadata.subtitle].filter(Boolean).join(": ")],
+      ["author", metadata.authors?.join(" and ")], ["editor", metadata.editors?.join(" and ")],
+      ...["year", "month", "journal", "booktitle", "publisher", "address", "volume", "number"]
+        .map((field) => [field, metadata[field]]),
+      ["pages", metadata.pages?.replace(/\s*[-–—]+\s*/g, "--")],
+      ...["edition", "series", "institution", "school", "organization", "doi", "url", "isbn", "issn", "language"]
+        .map((field) => [field, metadata[field]]),
+      ["abstract", metadata.summary], ["keywords", metadata.keywords?.join(", ")], ["note", metadata.note],
+    ].filter(([, value]) => value !== undefined && value !== null && value !== "");
+    const width = Math.max(...fields.map(([field]) => field.length));
+    return [`@${metadata.entry_type ?? "misc"}{${key},`,
+      ...fields.map(([field, value]) => `  ${field.padEnd(width)} = {${field === "url" || field === "doi" ? value : escape(value)}},`),
+      "}"].join("\n");
+  }
 
   // What a form says, against what the document has: the fields to set and those to remove. An empty title gives
   // back the one in the file.
@@ -365,6 +395,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         // The metadata that the user or a model gave (document_metadata.py), in its order.
         ...Object.entries(asset.metadata ?? {}).map(([field, value]) => [METADATA_NAMES[field] ?? field,
           Array.isArray(value) ? value.join(", ") : String(value)]),
+        ["BibTeX", create("pre", "bibtex", bibtex(titleOf(asset, version), asset.metadata))],
         ["Source", source],
         ["Format", (version.format ?? "").toUpperCase()],
         ["Pages", version.pages ? version.pages.toLocaleString("en") : null],
@@ -438,15 +469,19 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       const inputs = {};
       const labels = METADATA_FIELDS.map(([field, name, kind]) => {
         const value = current[field];
-        const input = Object.assign(create(kind === "long" ? "textarea" : "input", ""), {
-          name: field, value: Array.isArray(value) ? value.join("; ") : value ?? "",
-        });
+        const input = create(kind === "long" ? "textarea" : kind === "choice" ? "select" : "input", "");
+        if (kind === "choice") {
+          input.append(create("option", "", ""), ...ENTRY_TYPES.map((type) => create("option", "", type)));
+        }
+        Object.assign(input, { name: field, value: Array.isArray(value) ? value.join("; ") : value ?? "" });
+        // As long as document_metadata.py takes them.
+        const longest = { summary: 2000, note: 500, url: 1000 }[field] ?? (kind === "list" ? 5000 : 300);
         if (kind === "long") {
-          input.rows = 3;
-          input.maxLength = 2000;
-        } else {
+          input.rows = field === "summary" ? 3 : 2;
+          input.maxLength = longest;
+        } else if (kind !== "choice") {
           input.type = "text";
-          input.maxLength = kind === "list" ? 5000 : 300;
+          input.maxLength = longest;
         }
         if (kind === "year") {
           input.inputMode = "numeric";
@@ -760,9 +795,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     return parts.length ? `Only the documents whose current version was made with ${parts.join(" and ")}` : "";
   }
 
-  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS };
+  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS };
+  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex };
 }

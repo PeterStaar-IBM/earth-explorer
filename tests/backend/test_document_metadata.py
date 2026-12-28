@@ -46,14 +46,14 @@ class DocumentMetadataTest(unittest.TestCase):
         asset, version = self.document("lekhwair")
         before = self.files()
         content, summary = self.edit({"document": reference(asset, version), "set": {
-            "title": "Lekhwair Field, Mender-Lekhwair Arch, Oman", "year": "2006", "countries": "Oman",
-            "basins": ["Fahud Salt Basin", "Fahud Salt Basin "], "authors": ["A. Smith", "B. Jones"]}})
+            "title": "Lekhwair Field, Mender-Lekhwair Arch, Oman", "year": "2006", "entry_type": "Article",
+            "journal": "GeoArabia", "authors": ["A. Smith", "B. Jones", "B. Jones "]}})
         self.assertEqual(summary, "Changed 1 document")
         self.assertEqual(content["documents"][0]["title"], "Lekhwair Field, Mender-Lekhwair Arch, Oman")
         read = self.assets.read(asset["id"])
         self.assertEqual((read["title"], read["title_set"]), ("Lekhwair Field, Mender-Lekhwair Arch, Oman", True))
-        self.assertEqual(read["metadata"], {"authors": ["A. Smith", "B. Jones"], "year": 2006, "countries": ["Oman"],
-                                            "basins": ["Fahud Salt Basin"]})
+        self.assertEqual(read["metadata"], {"entry_type": "article", "authors": ["A. Smith", "B. Jones"],
+                                            "year": 2006, "journal": "GeoArabia"})
         # The content is as the converter made it: the same files, and the version keeps the title it read.
         self.assertEqual(self.files(), before)
         self.assertEqual(read["versions"][-1]["title"], "Field Evaluation Report")
@@ -84,6 +84,8 @@ class DocumentMetadataTest(unittest.TestCase):
                                       {"type": "app"}, "CC0")[0]
         for wrong in ({"document": asset["id"], "set": {"content": "new text"}},
                       {"document": asset["id"], "set": {"year": 99}},
+                      {"document": asset["id"], "set": {"entry_type": "letter"}},
+                      {"document": asset["id"], "set": {"basins": ["Tarim"]}},
                       {"document": asset["id"], "set": {"title": " "}},
                       {"document": asset["id"], "set": {"title": "x" * 301}},
                       {"document": asset["id"], "set": {"authors": [f"author {n}" for n in range(51)]}},
@@ -108,6 +110,19 @@ class DocumentMetadataTest(unittest.TestCase):
         script = (Path(__file__).parents[2] / "src/frontend/renderer/panels/library-panel.js").read_text()
         block = script[script.index("const METADATA_FIELDS = ["):script.index("];", script.index("const METADATA_FIELDS = ["))]
         self.assertEqual(re.findall(r'\["(\w+)", "', block), list(document_metadata.FIELDS))
+        types = script[script.index("const ENTRY_TYPES = ["):script.index("];", script.index("const ENTRY_TYPES = ["))]
+        self.assertEqual(tuple(re.findall(r'"(\w+)"', types)), document_metadata.ENTRY_TYPES)
+
+    def test_a_field_that_is_no_longer_offered_stays_but_is_not_shown(self):
+        # Fields such as basins came before the BibTeX ones: what was set stays in the catalogue, unseen.
+        asset, _ = self.document("birba")
+        self.assets.catalogue.write(lambda db: db.execute(
+            "INSERT INTO document_metadata VALUES (?, 'basins', '[\"Fahud Salt Basin\"]', 'model', '2026-12-27')",
+            (asset["id"],)))
+        document_metadata.change(self.assets.catalogue, asset["id"], {"year": 2006}, [], set_by="user")
+        self.assertEqual(self.assets.read(asset["id"])["metadata"], {"year": 2006})
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM document_metadata WHERE field = 'basins'").fetchone()[0], 1)
 
     def test_the_user_edits_too(self):
         asset, _ = self.document("dalia")

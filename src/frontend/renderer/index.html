@@ -244,9 +244,9 @@
           </div>
           <div id="suggestions" class="suggestions" role="listbox" aria-label="Commands" hidden></div>
           <label for="chat-input">Message</label>
-          <input
+          <textarea
             id="chat-input"
-            type="text"
+            rows="1"
             name="command"
             placeholder="Type / for commands"
             autocomplete="off"
@@ -257,7 +257,7 @@
             maxlength="2000"
             disabled
             required
-          />
+          ></textarea>
         </form>
       </aside>
     </main>
