@@ -392,15 +392,17 @@ def time_text(pages: int, model: dict[str, str] | None = None) -> str:
 
 
 def pages_line(rows: list[sqlite3.Row], options: sqlite3.Row | None = None) -> list[str]:
-    """The pages for Docling's models and their time; with a model, what the job installs first."""
-    pages = sum(row["pages"] or 0 for row in rows if row["route"] == "app_models")
-    if not pages:
+    """The pages for Docling's models and their time; with a model, what the job installs first. Without pypdfium2 (a
+    plain install) the pages of a PDF are not known: there is no time then, but what is installed is still said."""
+    models = [row for row in rows if row["route"] == "app_models"]
+    pages = sum(row["pages"] or 0 for row in models)
+    if not models:
         return []
     model = saved_choice(options) if options is not None else None
     if not model:
-        return [f"{plural(pages, 'page')} for Docling's models: {time_text(pages)}."]
+        return [f"{plural(pages, 'page')} for Docling's models: {time_text(pages)}."] if pages else []
     engine = vlm_models.ENGINE_NAMES[model["engine"]]
-    lines = [f"{plural(pages, 'page')} for {model['preset']} with {engine}: {time_text(pages, model)}."]
+    lines = [f"{plural(pages, 'page')} for {model['preset']} with {engine}: {time_text(pages, model)}."] if pages else []
     if options["model_install"]:
         later = (", else it runs with transformers, which is slower" if options["model_fallback_repo"] else "")
         lines.append(f"{vlm_models.install_text(model['engine'])}{later}.")

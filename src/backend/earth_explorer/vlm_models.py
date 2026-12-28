@@ -286,14 +286,21 @@ def installed_version(engine: str) -> str | None:
         return None
 
 
+def release(version: str) -> tuple[int, ...]:
+    """The numbers at the start of a version, such as (5, 27, 1) for 5.27.1 or 5.27.1rc2: a plain install has no
+    packaging to compare versions with."""
+    numbers = re.match(r"\d+(?:\.\d+)*", version.strip())
+    return tuple(int(number) for number in numbers[0].split(".")) if numbers else ()
+
+
 def version_at_least(found: str | None, needed: str | None) -> bool:
     if found is None:
         return False
     if needed is None:
         return True
-    from packaging.version import Version
-
-    return Version(found) >= Version(needed)
+    found_numbers, needed_numbers = release(found), release(needed)
+    length = max(len(found_numbers), len(needed_numbers))
+    return found_numbers + (0,) * (length - len(found_numbers)) >= needed_numbers + (0,) * (length - len(needed_numbers))
 
 
 def resolve(name: str) -> str:

@@ -2,6 +2,7 @@
 with its fallback, retry, links, and reconvert. A fake worker writes the DCLX, so no model runs here; test_pdfs.py
 converts for real."""
 
+import importlib.util
 import os
 import shutil
 import sqlite3
@@ -24,6 +25,10 @@ from earth_explorer.vlm_models import Choice
 V2 = "ibm-granite/granite-docling-v2-2b"
 MLX = Choice("granite_docling_v2_2b", "mlx", V2, "1" * 40, needs_version="0.8.1")
 TRANSFORMERS = Choice("granite_docling_v2_2b", "transformers", V2, "2" * 40, needs_version="5.23.0")
+
+
+# The pages of a PDF are counted with pypdfium2, which comes with the group pdf or vlm, not with a plain install.
+PAGES_COUNTED = importlib.util.find_spec("pypdfium2") is not None
 
 
 class FakeWorker:
@@ -171,8 +176,9 @@ class VlmJobTest(unittest.TestCase):
         job_no = self.add(*names, model="granite_docling_v2_2b")
         overview = self.overview(job_no)
         self.assertIn("· 1 PDF: in the app with granite_docling_v2_2b (MLX)", overview["lines"])
-        self.assertTrue(any(line.startswith("2 pages for granite_docling_v2_2b with MLX: about")
-                            for line in overview["lines"]), overview["lines"])
+        # Without pypdfium2 (a plain install), the pages and the time are not known before the job installs the group.
+        self.assertEqual(any(line.startswith("2 pages for granite_docling_v2_2b with MLX: about")
+                             for line in overview["lines"]), PAGES_COUNTED, overview["lines"])
         self.assertIn("mlx-vlm 0.8.6 is installed first, for MLX on this Mac, else it runs with transformers, which "
                       "is slower.", overview["lines"])
         self.assertEqual({key: overview["model"][key] for key in ("preset", "engine", "install")},
@@ -348,6 +354,7 @@ class VlmJobTest(unittest.TestCase):
                          [report["id"]])
 
 
+    @unittest.skipUnless(PAGES_COUNTED, "pypdfium2 counts the pages: npm run setup -- --pdf")
     def test_progress_in_pages_when_every_file_to_convert_has_them(self):
         samples.pdf(self.papers / "report.pdf")
         samples.scanned_pdf(self.papers / "scan.pdf")

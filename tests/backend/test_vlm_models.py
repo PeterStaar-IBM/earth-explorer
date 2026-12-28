@@ -4,6 +4,8 @@ are Docling's own."""
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,6 +17,13 @@ from earth_explorer.vlm_models import Choice, Unavailable, choose
 V2 = "ibm-granite/granite-docling-v2-2b"
 COMMIT = "1a542535" + "0" * 32
 OTHER = "9" * 40
+
+
+def importable_in_a_new_process(engine):
+    """The version that install() finds after uv, in a new process: this one has the tests' fakes."""
+    found = subprocess.run([sys.executable, "-m", "earth_explorer.vlm_models", "--version", engine],
+                           capture_output=True, text=True, timeout=120, cwd=vlm_models.PROJECT)
+    return found.stdout.strip() or None
 
 
 class VlmModelsTest(unittest.TestCase):
@@ -57,6 +66,18 @@ class VlmModelsTest(unittest.TestCase):
         self.assertEqual(choose("granite-docling-v2-2b").preset, "granite_docling_v2_2b")
         with self.assertRaisesRegex(Unavailable, "no model preset granite_dockling. Did you mean granite_docling"):
             choose("granite_dockling")
+
+    def test_versions_are_compared_without_packaging(self):
+        # A plain install has no packaging: the numbers at the start of a version are compared.
+        at_least = vlm_models.version_at_least
+        self.assertTrue(at_least("5.27.1", "5.23"))
+        self.assertTrue(at_least("5.23", "5.23.0"))
+        self.assertTrue(at_least("0.10.0", "0.8.6"))
+        self.assertFalse(at_least("0.8.5", "0.8.6"))
+        self.assertFalse(at_least("4.57.1", "5.0"))
+        self.assertTrue(at_least("5.27.1rc2", "5.27"))
+        self.assertTrue(at_least("5.0", None))
+        self.assertFalse(at_least(None, "1"))
 
     def test_presets_that_run_elsewhere_are_refused(self):
         with self.assertRaisesRegex(Unavailable, "deepseek_ocr runs on a server, not in the app"):
@@ -154,8 +175,12 @@ class VlmModelsTest(unittest.TestCase):
             self.assertEqual(vlm_models.install("transformers", "5.23.0"),
                              "uv could not install it: error: Failed to fetch: no network")
             (self.cache / "fail").rename(self.cache / "works")
-            # The check finds the version that a new process imports.
-            self.assertIsNone(vlm_models.install("transformers", "5.0"))
+            # The check finds the version that a new process imports (none in a plain install, without the group vlm).
+            if importable_in_a_new_process("transformers"):
+                self.assertIsNone(vlm_models.install("transformers", "5.0"))
+            else:
+                self.assertEqual(vlm_models.install("transformers", "5.0"),
+                                 "transformers is not importable after the installation, and 5.0 is needed.")
             self.assertIn("is needed", vlm_models.install("transformers", "99"))
         self.assertIn("sync --project", log.read_text())
         self.assertIn("--locked --inexact --group vlm", log.read_text())
