@@ -23,7 +23,7 @@ from earth_explorer import document_metadata
 from earth_explorer.assets import AssetStore, age_of, age_text, reference, search_key
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
-from earth_explorer.collection_store import checked_description, checked_topics
+from earth_explorer.collection_store import FULL_ID, checked_description, checked_topics
 from earth_explorer.documents import (
     MAX_PDF_BYTES, MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, PDF_TYPE, DocumentError, Library, convert_page, download_name,
     fetch_page, passages,
@@ -1491,22 +1491,39 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
         raise ToolError(str(error)) from error
 
 
+def wanted_collection(box: Toolbox, arguments: dict[str, Any]) -> dict[str, Any] | None:
+    """The collection that a tool names: collection_id, a whole UUID found exactly, or collection, a name. Not both.
+    A collection_id that is not there fails, and is never looked up as a name (plan of the chat's screen context, §9.1).
+    None when neither is given. Call it outside the event loop."""
+    name, wanted_id = arguments.get("collection"), arguments.get("collection_id")
+    if name is not None and wanted_id is not None:
+        raise ToolError("Give collection (a name) or collection_id, not both.")
+    if wanted_id is not None:
+        if not isinstance(wanted_id, str) or not FULL_ID.fullmatch(wanted_id.strip().lower()):
+            raise ToolError("collection_id is the whole UUID of a collection, as list_collections gives it.")
+        found = box.collections.live(wanted_id.strip().lower())
+        if found is None:
+            raise ToolError("There is no collection with this collection_id. Use list_collections to see them.")
+        return found
+    if name is None:
+        return None
+    if not isinstance(name, str) or not name.strip():
+        raise ToolError("collection is the name of a collection. Use list_collections to see them.")
+    try:
+        return box.collections.read(html.unescape(name))
+    except AppError as error:
+        raise ToolError(f"{error} Use list_collections to see them.") from error
+
+
 async def list_assets(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
     """The latest tables and documents, 40 of each at a time; or only those of a collection. A cursor gives the
     next page of one kind (Astra's review, S4)."""
-    collection, cursor, kind = arguments.get("collection"), arguments.get("cursor"), arguments.get("kind")
+    cursor, kind = arguments.get("cursor"), arguments.get("kind")
     if kind not in (None, "tables", "documents"):
         raise ToolError("kind is tables or documents.")
     if cursor is not None and (not isinstance(cursor, str) or not kind):
         raise ToolError("With cursor, give kind: tables or documents, as the note of the last answer says.")
-    chosen = None
-    if collection is not None:
-        if not isinstance(collection, str):
-            raise ToolError("collection is the name of a collection. Use list_collections to see them.")
-        try:
-            chosen = await asyncio.to_thread(box.collections.read, collection)
-        except AppError as error:
-            raise ToolError(f"{error} Use list_collections to see them.") from error
+    chosen = await asyncio.to_thread(wanted_collection, box, arguments)
     kinds = [kind] if kind else ["tables", "documents"]
     found = {}
     for name in kinds:
@@ -1528,7 +1545,8 @@ async def list_assets(box: Toolbox, arguments: dict[str, Any], _notify: Notify) 
             **({"metadata": metadata_for_model(asset["metadata"])} if asset.get("metadata") else {}),
         } for asset in found["documents"]["assets"]]
     if chosen:
-        content["collection"] = {"name": chosen["name"], "description": chosen["description"], "topics": chosen["topics"]}
+        content["collection"] = {"collection_id": chosen["id"], "name": chosen["name"], "description": chosen["description"],
+                                 "topics": chosen["topics"]}
     notes = [
         f"There are more {name}: call list_assets with kind {name} and cursor {page['next_cursor']}."
         for name, page in found.items() if page["has_more"]
@@ -1560,15 +1578,17 @@ async def list_collections(box: Toolbox, arguments: dict[str, Any], _notify: Not
 
 async def propose_collection_description(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
     """Writes nothing: the chat shows the draft with Save and Cancel, and only Save makes a new version."""
+    current = await asyncio.to_thread(wanted_collection, box, arguments)
+    if current is None:
+        raise ToolError("Give collection_id, or collection: the name of a collection.")
     try:
-        current = await asyncio.to_thread(box.collections.read, arguments.get("collection"))
         description = checked_description(arguments.get("description"))
         topics = checked_topics(arguments.get("topics")) if arguments.get("topics") is not None else current["topics"]
     except AppError as error:
         raise ToolError(str(error)) from error
     if not description:
         raise ToolError("Write a short description of the collection.")
-    proposal = {"collection": current["id"][:8], "name": current["name"], "description": description, "topics": topics}
+    proposal = {"collection": current["id"], "name": current["name"], "description": description, "topics": topics}
     return {
         "proposal": proposal, "current": {"description": current["description"], "topics": current["topics"]},
         "note": "Shown to the user with Save and Cancel. Nothing is saved until the user clicks Save.",
@@ -1729,11 +1749,11 @@ def identified(box: Toolbox, wanted: str) -> list[dict[str, Any]]:
     if box.jobs is not None:
         found += [job_found(box.jobs.read(job_no)) for job_no in jobs]
     for collection_id in collections:
-        collection = box.collections.read(collection_id[:8]) if box.collections else None
-        if collection and collection["state"] == "live":
+        collection = box.collections.live(collection_id) if box.collections else None
+        if collection:
             found.append({"kind": "collection", "collection_id": collection["id"], "name": collection["name"],
                           "documents": collection["documents"], "tables": collection["tables"],
-                          "use": "list_assets with collection for its members; propose_collection_change to add or "
+                          "use": "list_assets with collection_id for its members; propose_collection_change to add or "
                                  "remove members"})
     for asset_id in assets:
         found.append(asset_found(box, asset_id, version))
@@ -1891,18 +1911,22 @@ async def propose_collection_change(box: Toolbox, arguments: dict[str, Any], _no
     if action not in ("add", "remove"):
         raise ToolError("action is add or remove.")
     wanted, ids, job = arguments.get("collection"), arguments.get("ids") or [], arguments.get("job")
-    if not isinstance(wanted, str) or not wanted.strip():
-        raise ToolError("collection is the name or the ID of a collection.")
+    if arguments.get("collection_id") is None and (not isinstance(wanted, str) or not wanted.strip()):
+        raise ToolError("Give collection_id, or collection: the name or the ID of a collection.")
+    if arguments.get("collection_id") is not None and arguments.get("create"):
+        raise ToolError("create makes a new collection from a name: give collection, not collection_id.")
     # Some models write & as &amp;.
-    wanted = html.unescape(wanted)
+    wanted = html.unescape(wanted) if isinstance(wanted, str) else None
     if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
         raise ToolError("ids is a list of documents or tables, such as ['3f0c1a2b_v1'].")
 
     def gather() -> dict[str, Any]:
         create = False
         try:
-            collection = box.collections.read(wanted)
-        except AppError:
+            collection = wanted_collection(box, arguments)
+        except ToolError:
+            if arguments.get("collection_id") is not None:
+                raise
             if action == "remove" or not arguments.get("create"):
                 raise ToolError(f"There is no collection “{wanted}”. list_collections shows them; with create true, "
                                 "a new one of that name is proposed.") from None
@@ -1929,7 +1953,7 @@ async def propose_collection_change(box: Toolbox, arguments: dict[str, Any], _no
         documents = len(asset_ids) - tables
         what = " and ".join(f"{count} {name}{'' if count == 1 else 's'}"
                             for count, name in ((documents, "document"), (tables, "table")) if count)
-        return {"collection": collection["id"][:8] if collection["id"] else None, "name": collection["name"],
+        return {"collection": collection["id"], "name": collection["name"],
                 "create": create, "action": action, "what": what,
                 "members": [{"id": asset_id, "title": rows[asset_id]["title"] or asset_id[:8]} for asset_id in asset_ids]}
 
@@ -2193,11 +2217,13 @@ TOOLS = {tool.name: tool for tool in (
     Tool(
         "list_assets", "List assets", "Lists the saved tables and documents, also those of other sessions.",
         "List the saved tables with their asset_id and columns, and the documents with their document_id, including "
-        "those from other sessions, 40 of each at a time, latest first. With collection, only the members of that "
-        "collection. When there are more, the note gives a cursor: call again with that cursor and its kind. "
+        "those from other sessions, 40 of each at a time, latest first. With collection_id or collection, only the "
+        "members of that collection. When there are more, the note gives a cursor: call again with that cursor and its kind. "
         "Use it when the user refers to a table that this conversation doesn't mention.",
         {
             "collection": {"type": "string", "description": "The name of a collection, from list_collections"},
+            "collection_id": {"type": "string", "description": "The whole collection_id (UUID) of a collection, from the "
+                                                              "screen note, list_collections or identify. Instead of collection"},
             "kind": {"type": "string", "enum": ["tables", "documents"], "description": "Only tables or documents"},
             "cursor": {"type": "string", "description": "The cursor from the note of the last answer, with its kind"},
         },
@@ -2222,10 +2248,12 @@ TOOLS = {tool.name: tool for tool in (
         "after you read its members with list_assets and read_document.",
         {
             "collection": {"type": "string", "description": "The name of the collection"},
+            "collection_id": {"type": "string", "description": "The whole collection_id (UUID) of a collection, from the "
+                                                              "screen note, list_collections or identify. Instead of collection"},
             "description": {"type": "string", "description": "A few sentences on what the collection holds"},
             "topics": {"type": "array", "items": {"type": "string"}, "description": "Short topics, such as basins"},
         },
-        ("collection", "description"), (), propose_collection_description,
+        ("description",), (), propose_collection_description,
     ),
     Tool(
         "list_jobs", "List jobs",
@@ -2306,6 +2334,8 @@ TOOLS = {tool.name: tool for tool in (
         "the user names a job, a collection or a document by an ID.",
         {
             "collection": {"type": "string", "description": "The name or the ID of the collection"},
+            "collection_id": {"type": "string", "description": "The whole collection_id (UUID) of a collection, from the "
+                                                              "screen note, list_collections or identify. Instead of collection"},
             "action": {"type": "string", "enum": ["add", "remove"], "description": "add (the default) or remove"},
             "ids": {"type": "array", "items": {"type": "string"},
                     "description": "Documents or tables: document_id or asset_id such as 3f0c1a2b_v1, or their UUIDs"},
@@ -2313,7 +2343,7 @@ TOOLS = {tool.name: tool for tool in (
                                                      "characters of its UUID"},
             "create": {"type": "boolean", "description": "True to propose a new collection of that name"},
         },
-        ("collection",), (), propose_collection_change,
+        (), (), propose_collection_change,
     ),
     Tool(
         "clear_map", "Clear map", "Removes the markers, circles and the highlighted place.",

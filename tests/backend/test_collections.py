@@ -228,10 +228,60 @@ class CollectionTest(unittest.TestCase):
         self.assertEqual(self.collections.read("Tarim Basin")["documents"], 0)
         new, _ = ask(tools.propose_collection_change, {"collection": "Field papers", "ids": [page["id"]], "create": True})
         self.assertEqual((new["proposal"]["create"], new["proposal"]["collection"]), (True, None))
+        self.assertEqual(content["proposal"]["collection"], tarim["id"])
         for wrong in ({"collection": "Field papers", "ids": [page["id"]]}, {"collection": "Tarim Basin", "ids": []},
                       {"collection": "Tarim Basin", "ids": ["ffffffff"]}, {"collection": "Tarim Basin", "action": "move"}):
             with self.assertRaises(tools.ToolError):
                 ask(tools.propose_collection_change, wrong)
+
+
+    def test_a_whole_id_is_always_an_id(self):
+        # Review §9.1 and §10.2: B is named after A's UUID, C after A's short ID. The app and the tools reach A by its
+        # whole ID, the members are A's, and deleting by that ID moves A, never B, to the trash.
+        box = SimpleNamespace(assets=self.assets, collections=self.collections, jobs=None)
+        ask = lambda tool, arguments: asyncio.run(tool(box, arguments, lambda _: None))  # noqa: E731
+        a = self.collections.create("Alpha")
+        b = self.collections.create(a["id"])
+        c = self.collections.create(a["id"][:8])
+        mine, _ = self.document("mine")
+        theirs, _ = self.document("theirs")
+        self.collections.add(a["id"], [mine["id"]])
+        self.collections.add(b["id"], [theirs["id"]])
+        self.assertEqual(self.collections.read(a["id"])["name"], "Alpha")
+        self.assertEqual(self.collections.read(a["id"].upper())["name"], "Alpha")
+        self.assertEqual(self.collections.members_page(a["id"])["collection"]["id"], a["id"])
+        # A short ID is what a person types: names still come first, as before.
+        self.assertEqual(self.collections.read(a["id"][:8])["id"], c["id"])
+        # The tools: collection_id is found exactly; collection with the whole UUID too.
+        for arguments in ({"collection_id": a["id"]}, {"collection": a["id"]}):
+            content, summary = ask(tools.list_assets, arguments)
+            self.assertEqual([item["title"] for item in content["documents"]], ["Mine"], arguments)
+            self.assertEqual(content["collection"]["collection_id"], a["id"])
+        content, _ = ask(tools.propose_collection_description, {"collection_id": a["id"], "description": "Mine."})
+        self.assertEqual((content["proposal"]["collection"], content["proposal"]["name"]), (a["id"], "Alpha"))
+        content, _ = ask(tools.propose_collection_change, {"collection_id": a["id"], "ids": [theirs["id"]]})
+        self.assertEqual((content["proposal"]["collection"], content["proposal"]["name"]), (a["id"], "Alpha"))
+        content, _ = ask(tools.identify, {"id": a["id"]})
+        self.assertEqual([item.get("name") for item in content["found"]], ["Alpha"])
+        for tool, wrong in ((tools.list_assets, {"collection_id": a["id"], "collection": "Alpha"}),
+                            (tools.list_assets, {"collection_id": a["id"][:8]}),
+                            (tools.list_assets, {"collection_id": 7}),
+                            (tools.propose_collection_description, {"description": "x"}),
+                            (tools.propose_collection_change, {"ids": [mine["id"]]}),
+                            (tools.propose_collection_change, {"collection_id": a["id"], "ids": [mine["id"]], "create": True})):
+            with self.subTest(tool=tool.__name__, arguments=wrong), self.assertRaises(tools.ToolError):
+                ask(tool, wrong)
+        # Deleted: by its whole ID, A goes, B stays; the ID then fails and never finds B by its name.
+        self.collections.delete(a["id"])
+        self.assertEqual(self.collections.read(b["id"])["state"], "live")
+        self.assertIsNone(self.collections.live(a["id"]))
+        with self.assertRaisesRegex(AppError, "no collection with this ID"):
+            self.collections.read(a["id"])
+        for arguments in ({"collection_id": a["id"]}, {"collection": a["id"]}):
+            with self.assertRaises(tools.ToolError):
+                ask(tools.list_assets, arguments)
+        with self.assertRaises(tools.ToolError):
+            ask(tools.propose_collection_change, {"collection_id": a["id"], "ids": [mine["id"]]})
 
 
 if __name__ == "__main__":

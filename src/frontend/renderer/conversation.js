@@ -264,7 +264,7 @@ function createConversation({
         open.type = "button";
         open.className = "text-button";
         open.textContent = "Open the collection";
-        open.addEventListener("click", () => onCollection?.(saved.id.slice(0, 8)));
+        open.addEventListener("click", () => onCollection?.(saved.id));
         actions.replaceChildren(`Saved, version ${saved.description_version}. `, open);
         record({ type: "app", text: `Saved the description of “${saved.name}”, version ${saved.description_version}.` });
       } catch (error) {
@@ -359,7 +359,7 @@ function createConversation({
       try {
         let target = collection;
         if (create && !target) {
-          target = (await call("changeCollection", { action: "new", name })).id.slice(0, 8);
+          target = (await call("changeCollection", { action: "new", name })).id;
         }
         let changed = null;
         const ids = members.map(({ id }) => id);
@@ -371,7 +371,7 @@ function createConversation({
         open.type = "button";
         open.className = "text-button";
         open.textContent = "Open the collection";
-        open.addEventListener("click", () => onCollection?.(changed.id.slice(0, 8)));
+        open.addEventListener("click", () => onCollection?.(changed.id));
         const done = `${action === "remove" ? "Removed" : "Added"} ${what}. “${changed.name}” now has `
           + `${changed.documents} document${changed.documents === 1 ? "" : "s"} and ${changed.tables} table${changed.tables === 1 ? "" : "s"}.`;
         actions.replaceChildren(`${done} `, open);

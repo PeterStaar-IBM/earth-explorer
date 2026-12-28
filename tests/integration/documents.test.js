@@ -249,6 +249,40 @@ test("Wikidata queries, web search and web pages become tables and documents", {
   for (const screen of [ready("library", "document", { document: 7 }), { document: shown }, { table: ages.asset_id }, "x"]) {
     assert.doesNotMatch(await told(screen), /On screen now/);
   }
+
+  // Two collections, and one named after the first one's UUID. The open collection is "this collection", by its
+  // whole ID, in the very first request; after Back, no collection is named (plan of the chat's screen context, step 3).
+  const ocr = await backend.changeCollection({ action: "new", name: "ocr-models" });
+  const oil = await backend.changeCollection({ action: "new", name: "Oil & Gas papers and reports" });
+  const decoy = await backend.changeCollection({ action: "new", name: ocr.id });
+  await backend.changeCollection({ action: "add", collection: ocr.id, ids: [shown] });
+  await backend.changeCollection({ action: "add", collection: decoy.id, ids: [ages.asset_id] });
+  await backend.changeCollection({ action: "add", collection: oil.id, ids: [ages.asset_id] });
+  const before = chats.length;
+  script = [{ calls: [["list_assets", { collection_id: ocr.id }]] }];
+  const opened = await told(ready("collections", "detail", { collection_id: ocr.id }));
+  const first = chats[before].messages[0].content;
+  assert.match(first, new RegExp(`viewing the collection "ocr-models" \\(collection_id ${ocr.id}, 1 document, 0 tables\\)`));
+  assert.match(first, /"This collection" means this one/);
+  for (const other of [oil.id, decoy.id, "Oil & Gas"]) {
+    assert.equal(first.includes(other), false, other);
+  }
+  // The model's step after the tool keeps the same note, and the tool gave only ocr-models' member.
+  assert.equal(opened, first);
+  const members = JSON.parse(chats.at(-1).messages.find(({ role }) => role === "tool").content);
+  assert.deepEqual(members.documents.map(({ document_id }) => document_id), [shown]);
+  assert.deepEqual(members.tables, []);
+  assert.equal(members.collection.collection_id, ocr.id);
+  // Back to the list: no collection is selected, and none is named.
+  const listed = await told(ready("collections", "list", {}));
+  assert.match(listed, /browsing the list of collections\. No collection is selected/);
+  for (const id of [ocr.id, oil.id, decoy.id]) {
+    assert.equal(listed.includes(id), false);
+  }
+  // Moved to the trash by its whole ID: ocr-models goes, the collection named after it stays.
+  await backend.changeCollection({ action: "delete", collection: ocr.id });
+  assert.deepEqual((await backend.collections()).collections.map(({ id }) => id).sort(), [oil.id, decoy.id].sort());
+  assert.match(await told(ready("collections", "detail", { collection_id: ocr.id })), /no longer in the library/);
   // /services checks a search with "earth".
   assert.deepEqual(searches.filter((query) => query !== "earth"), ["geologic time scale", "ages"]);
 });

@@ -43,7 +43,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/assets` | `cursor`, `limit`, `collection` (all optional) | A page of tables: `directory`, `assets`, `has_more`, `next_cursor`, `changed`; the first page also `total` and `bytes`. See [Pages](database.md#pages). With `collection` (a name or a short id), only its members, and the `collection`. Each asset has its `collections`: `[{"id", "name", "path"}]` |
+| `GET /api/assets` | `cursor`, `limit`, `collection` (all optional) | A page of tables: `directory`, `assets`, `has_more`, `next_cursor`, `changed`; the first page also `total` and `bytes`. See [Pages](database.md#pages). With `collection` (a whole id, a name or a short id), only its members, and the `collection`. Each asset has its `collections`: `[{"id", "name", "path"}]` |
 | `GET /api/assets/by-reference/{reference}` | `kind`: `structured` (default) or `unstructured` | `{"asset": …, "version": …}` for a reference such as `3f0c1a2b_v1` |
 | `POST /api/assets/rows` | `{"asset": <reference>, "offset", "limit", "sort", "descending"}` | A page of rows of a table |
 | `POST /api/assets/markers` | `{"assets": [<reference>], "selection": …}` | The rows of tables as markers for the globe |
@@ -81,7 +81,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 ### Collections
 
-A collection is named by its name (case not counted) or the first 8 characters of its id.
+A collection is named by its whole id, its name (case not counted) or the first 8 characters of its id. A whole id is always found exactly, never as a name, and the window always sends it; a name comes before the first 8 characters.
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |

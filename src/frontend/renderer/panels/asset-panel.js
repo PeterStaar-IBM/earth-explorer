@@ -45,7 +45,7 @@ const { createAssetPanel, assetScreen } = (() => {
     cards.before(filter);
     // The rows and their menu, as in the Library (detail-view.js).
     const rowMenu = createRowMenu(element);
-    const listAssets = () => update("assets", null, filtered?.id.slice(0, 8));
+    const listAssets = () => update("assets", null, filtered?.id);
     const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => listAssets() });
 
     // Loads the first page of the list, or does something that answers with it.
@@ -86,7 +86,7 @@ const { createAssetPanel, assetScreen } = (() => {
     async function more(cursor) {
       const current = ++latest;
       try {
-        const page = await call("assets", cursor, filtered?.id.slice(0, 8));
+        const page = await call("assets", cursor, filtered?.id);
         if (current === latest) {
           cards.append(...page.assets.map(drawAsset));
           pager.update(page, false);

@@ -162,9 +162,10 @@ class ScreenContextTest(unittest.TestCase):
         self.assertIn("\"Alpha\"", context.note)
         self.assertEqual(context.subject["collection_id"], a["id"])
         self.assertNotIn(b["id"], context.note)
-        # Deleted: the lookup fails, and never falls back to the collection named like it. Deleted by its name: until
-        # step 3, delete(a["id"]) matches names first and would delete B (§10.2).
-        self.collections.delete("Alpha")
+        # Deleted by its whole ID (which until step 3 deleted B, §10.2): the lookup fails, and never falls back to the
+        # collection named like it.
+        self.collections.delete(a["id"])
+        self.assertEqual(self.collections.live(b["id"])["name"], a["id"])
         gone = self.resolve(ready("collections", "detail", collection_id=a["id"]))
         self.assertEqual(gone.outcome, "missing")
         self.assertIn("no longer in the library", gone.note)

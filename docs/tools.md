@@ -57,7 +57,7 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 
 `find_features`, `search_wikidata` and `query_wikidata` save their results as tables, and `create_table`, `edit_table`, `query_tables` and `read_document` can make new tables. A tool answers the model with a reference such as `3f0c1a2b_v1`, which other tools and the chat links use. The same search within a day uses the saved table; a new search makes a new version of it.
 
-`list_assets` shows the model the latest 40 tables and 40 documents, and the collections of each. When there are more, it gives the model a cursor for the next 40. With `collection`, it shows only the members of that collection.
+`list_assets` shows the model the latest 40 tables and 40 documents, and the collections of each. When there are more, it gives the model a cursor for the next 40. With `collection_id` (the whole UUID, found exactly) or `collection` (a name), it shows only the members of that collection.
 
 ## Document metadata
 
@@ -65,7 +65,7 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 
 ## Collections
 
-`list_collections` shows the model the collections with their ID, descriptions, topics and number of members, 40 at a time. A model can't change a collection by itself. `propose_collection_description` only drafts a description: the chat shows it with **Save** and **Cancel**, and only **Save** writes a new version of the description document. Ask, for example, "read the documents of Tarim Basin and propose a description".
+`list_collections` shows the model the collections with their ID, descriptions, topics and number of members, 40 at a time. A model can't change a collection by itself. The three collection tools take `collection_id` or `collection`, not both: a `collection_id` that is not there fails, and is never read as a name, and a whole UUID in `collection` is an ID too. The collection open in the Collections view, or the one a Library list is filtered by, reaches the model with its `collection_id`. `propose_collection_description` only drafts a description: the chat shows it with **Save** and **Cancel**, and only **Save** writes a new version of the description document. Ask, for example, "read the documents of Tarim Basin and propose a description".
 
 `propose_collection_change` only proposes members: documents and tables by their IDs, or all the documents that a job added. The chat lists them with **Add N documents and tables to “…”** (or **Remove …**) and **Cancel**, and nothing changes until you click the first. With `create`, the proposal is a new collection of that name, made when you click. Ask, for example, "add the documents of job c43bdddd to Oil & Gas papers and reports".
 

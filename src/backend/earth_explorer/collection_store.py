@@ -95,10 +95,20 @@ class CollectionStore:
     # Finding
 
     def row(self, db: sqlite3.Connection, wanted: Any) -> sqlite3.Row:
-        """A live collection by its name (case not counted), its id, or the first 8 characters of its id."""
+        """A live collection by its name (case not counted), its id, or the first 8 characters of its id.
+
+        A whole UUID is always an id, looked up exactly: never a name that looks like one, and never the collection
+        named like a deleted one (plan of the chat's screen context, §9.1). The app sends whole ids.
+        """
         if not isinstance(wanted, str) or not wanted.strip():
             raise AppError("Give the name of a collection.")
         text = " ".join(wanted.split())
+        if FULL_ID.fullmatch(text.lower()):
+            found = db.execute("SELECT * FROM collections WHERE state = 'live' AND collection_id = ?",
+                               (text.lower(),)).fetchone()
+            if not found:
+                raise AppError("There is no collection with this ID. /collections lists them.")
+            return found
         found = db.execute("SELECT * FROM collections WHERE state = 'live' AND name_key = ?", (text.casefold(),)).fetchone()
         if not found and "&" in text:
             # Some models write & as &amp;.
@@ -107,9 +117,6 @@ class CollectionStore:
                                (text.casefold(),)).fetchone()
         if not found and SHORT_ID.fullmatch(text.lower()):
             found = db.execute("SELECT * FROM collections WHERE state = 'live' AND substr(collection_id, 1, 8) = ?",
-                               (text.lower(),)).fetchone()
-        if not found and FULL_ID.fullmatch(text.lower()):
-            found = db.execute("SELECT * FROM collections WHERE state = 'live' AND collection_id = ?",
                                (text.lower(),)).fetchone()
         if not found:
             raise AppError(f"There is no collection called “{text}”. /collections lists them.")

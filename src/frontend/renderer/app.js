@@ -637,14 +637,14 @@ async function boot() {
   const assetPanel = createAssetPanel({
     element: assetsView,
     call,
-    onOpenCollection: (collection) => openCollection(collection.id.slice(0, 8)),
+    onOpenCollection: (collection) => openCollection(collection.id),
     onShow: showDataset,
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
   });
   const libraryPanel = createLibraryPanel({
     element: libraryView,
     call,
-    onOpenCollection: (collection) => openCollection(collection.id.slice(0, 8)),
+    onOpenCollection: (collection) => openCollection(collection.id),
     onOpenTable: (reference) => openTable(reference),
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
     onAddFiles: (request) => addToLibrary(request).catch(showError),
@@ -657,9 +657,10 @@ async function boot() {
     providers: {
       library: () => libraryPanel.screen(),
       assets: () => assetPanel.screen(),
-      // Steps 3 and 5 of the plan of the chat's screen context: these views report nothing yet.
+      collections: () => collectionPanel.screen(),
+      // Step 5 of the plan of the chat's screen context: these views report nothing yet.
       globe: nothing, models: nothing, services: nothing, tools: nothing, sessions: nothing, jobs: nothing,
-      collections: nothing, diagnostics: nothing,
+      diagnostics: nothing,
     },
   });
   function whatIsOnScreen() {
@@ -827,7 +828,7 @@ async function boot() {
       rename: `The collection is now called “${changed.name}”.`,
     }[subcommand];
     addMessage(done);
-    await openCollection(changed.id.slice(0, 8));
+    await openCollection(changed.id);
   }
 
   // /collections delete asks first, in the chat.
@@ -853,7 +854,7 @@ async function boot() {
     remove.addEventListener("click", async () => {
       remove.disabled = true;
       try {
-        await call("changeCollection", { action: "delete", collection: collection.id.slice(0, 8) });
+        await call("changeCollection", { action: "delete", collection: collection.id });
         actions.replaceChildren("Moved to the trash. You can restore it from the trash of its description document.");
         if (!collectionsView.classList.contains("hidden-view")) {
           await collectionPanel.load();

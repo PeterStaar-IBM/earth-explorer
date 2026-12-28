@@ -299,7 +299,7 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
     const madeFilter = create("p", "model-detail collection-filter");
     madeFilter.hidden = true;
     cards.before(madeFilter);
-    const listDocuments = () => update("library", null, filtered?.id.slice(0, 8), query, made.model, made.pipeline);
+    const listDocuments = () => update("library", null, filtered?.id, query, made.model, made.pipeline);
     const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => listDocuments() });
 
     // Loads the first page of the list, or does something that answers with it.
@@ -346,7 +346,7 @@ const { createLibraryPanel, libraryScreen, tableName, viewerAddress, documentLin
     async function more(cursor) {
       const current = ++latest;
       try {
-        const page = await call("library", cursor, filtered?.id.slice(0, 8), query, made.model, made.pipeline);
+        const page = await call("library", cursor, filtered?.id, query, made.model, made.pipeline);
         if (current === latest) {
           cards.append(...page.assets.map(drawDocument));
           pager.update(page, false);

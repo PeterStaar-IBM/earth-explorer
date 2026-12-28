@@ -84,3 +84,68 @@ test("the Assets view reports the saved table that is open", () => {
   assert.equal(assetScreen({ shown: null }), null);
   assert.deepEqual(assetScreen({ shown: "0a1b2c3d_v4" }), { mode: "table", status: "ready", asset: "0a1b2c3d_v4" });
 });
+
+const { createCollectionState, collectionScreen } = require("../../src/frontend/renderer/panels/collection-panel.js");
+const A = "594f977b-0f9f-4a60-954d-68551f7d2840";
+const B = "11111111-1111-4111-8111-111111111111";
+
+test("Collections: the list, one collection, and Back", () => {
+  const state = createCollectionState();
+  const list = state.begin("list", null);
+  assert.deepEqual(state.screen, { mode: "list", status: "loading" });
+  state.drawn(list);
+  assert.deepEqual(state.screen, { mode: "list", status: "ready" });
+  const topic = state.begin("list", "ocr");
+  state.drawn(topic);
+  assert.deepEqual(state.screen, { mode: "list", status: "ready", topic: "ocr" });
+  // Opening a collection: while it loads, nothing is confirmed, and the list's topic is gone.
+  const open = state.begin("detail");
+  assert.deepEqual(state.screen, { mode: "detail", status: "loading" });
+  state.drawn(open, A);
+  assert.deepEqual(state.screen, { mode: "detail", status: "ready", collection_id: A });
+  // Back: the list, without the collection.
+  const back = state.begin("list", null);
+  state.drawn(back);
+  assert.deepEqual(state.screen, { mode: "list", status: "ready" });
+  assert.equal(JSON.stringify(state.screen).includes(A), false);
+});
+
+test("Collections: only the latest request draws", () => {
+  const state = createCollectionState();
+  const first = state.begin("detail");
+  const second = state.begin("detail");
+  // B's answer comes first, then A's, which is too old to change anything.
+  state.drawn(second, B);
+  state.drawn(first, A);
+  state.failed(first);
+  assert.deepEqual(state.screen, { mode: "detail", status: "ready", collection_id: B });
+  assert.equal(state.isLatest(first), false);
+});
+
+test("Collections: more members keep the collection, edit and cancel, and a failed load", () => {
+  const state = createCollectionState();
+  state.drawn(state.begin("detail"), A);
+  state.editing(true);
+  assert.deepEqual(state.screen, { mode: "edit", status: "ready", collection_id: A });
+  // Show more: same collection, still being edited; a failure of it changes nothing.
+  const more = state.more();
+  assert.deepEqual(state.screen, { mode: "edit", status: "ready", collection_id: A });
+  state.failed(more);
+  state.drawn(more, A);
+  assert.deepEqual(state.screen, { mode: "edit", status: "ready", collection_id: A });
+  state.editing(false);
+  assert.equal(state.screen.mode, "detail");
+  // Another collection fails to open: nothing is confirmed, not even A.
+  const other = state.begin("detail");
+  state.failed(other);
+  assert.deepEqual(state.screen, { mode: "detail", status: "error" });
+  // Editing needs a collection that is shown.
+  state.editing(true);
+  assert.deepEqual(state.screen, { mode: "detail", status: "error" });
+});
+
+test("Collections: what the chat is told, from the state", () => {
+  assert.equal(collectionScreen({ mode: "detail", status: "ready", shown: null, topic: null, editing: false }), null);
+  assert.deepEqual(collectionScreen({ mode: "list", status: "error", shown: null, topic: "ocr", editing: false }),
+    { mode: "list", status: "error" });
+});
