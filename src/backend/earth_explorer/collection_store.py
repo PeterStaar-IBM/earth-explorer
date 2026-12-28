@@ -138,6 +138,16 @@ class CollectionStore:
         with self.catalogue.reading() as db:
             return self.described(db, self.row(db, wanted))
 
+    def live(self, collection_id: Any) -> dict[str, Any] | None:
+        """A live collection by its full ID only, never by a name that looks like one (plan of the chat's screen
+        context, §9.1). None when there is no such live collection."""
+        if not isinstance(collection_id, str) or not FULL_ID.fullmatch(collection_id):
+            return None
+        with self.catalogue.reading() as db:
+            found = db.execute("SELECT * FROM collections WHERE state = 'live' AND collection_id = ?",
+                               (collection_id,)).fetchone()
+            return self.described(db, found) if found else None
+
     def list_page(self, cursor: Any = None, limit: Any = None, topic: Any = None) -> dict[str, Any]:
         """Collections by name, a page at a time; with topic, only those with that topic."""
         if topic is not None and (not isinstance(topic, str) or not topic.strip()):

@@ -135,7 +135,17 @@ Follow-ups outside this plan: the viewer selection event (upstream DocLang viewe
 
 ## 8. How each step was executed
 
-Filled in as steps are committed.
+### Step 1 · Backend contract
+
+- **New module** `src/backend/earth_explorer/screen_context.py`. `FIELDS` lists the allowed fields of each view and mode (18 pairs), `REQUIRED` those a ready view must have. A payload with `v` other than 1, or an unknown view or mode, is `unsupported`; anything else that breaks the contract is `invalid`, with a fixed reason and none of the rejected data. Loading and error statuses allow no subject fields. `resolve` returns one frozen `ScreenContext` (outcome, view, mode, status, a read-only `subject` of found references, the note); `trace()` gives the session log entry from the same object.
+- **Lookups.** Collections by full UUID only, through the new `CollectionStore.live` (never `row`, so never by name). Documents and tables by exact reference and kind. A table part is checked against the version's stored count, a picture against the pictures with an image that the library reads from that version; a part that is not there leaves only the document (`partial`). Jobs through `job_for_model`, with a note when the displayed revision is out of date. Globe result tables are named only when found, without duplicates.
+- **Notes.** One per view and mode, all starting with "On screen now,". Lists say that nothing is selected (collections: "No collection is selected: … ask which one"). A library or asset list filtered by a collection names its `collection_id`. Loading and error ask what the user means. Names, topics and searches lose control and bidirectional characters, are cut at 200 characters and are quoted with `json.dumps`.
+- **`models.py`.** `screen_note` is a wrapper. `chat` resolves the context once per question in a thread, and always yields a `screen` trace, also when nothing was sent (`absent`). The unused imports `reference` and `version_title` are gone.
+- **Old shapes** `{document, picture?}`, `{document, table?}`, `{table}` are translated in `from_legacy`; a payload with `v` or `view` never falls back to them. As before, a missing target gives no note. Removed in step 2.
+- **Tests.** New `tests/backend/test_screen_context.py` (17 tests): absent, invalid (with a sentinel that never reaches the trace), unsupported, every view and mode, loading and error, immutability, collection detail, list and edit, the name collision, deletion, library filter, document parts, saved table versus document, jobs, globe, sessions, quoting, old shapes. Changed: `test_library_more.py` (a picture that the version doesn't have is no longer reported; the old code never checked) and `tests/integration/tools.test.js` (the `screen` entry comes first in the session log, and on each question). `npm test`: 63 of 63 pass.
+- **Docs.** `docs/sessions.md` describes the `screen` entry. `docs/api.md` changes in step 2, with the payload.
+
+**Confirmed while testing (§10.2).** With collection A and a collection B named after A's UUID, `CollectionStore.delete(A's UUID)` deleted B. The test now deletes A by its name; step 3 fixes delete and the other lookups by ID.
 
 ## 9. Codex review of Claude’s recommendations · 28 December 2026
 

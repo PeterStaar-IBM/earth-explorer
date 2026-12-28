@@ -19,10 +19,9 @@ from uuid import uuid4
 
 import httpx
 
-from earth_explorer import paths
+from earth_explorer import paths, screen_context
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
-from earth_explorer.assets import reference
-from earth_explorer.tools import Toolbox, version_title
+from earth_explorer.tools import Toolbox
 from earth_explorer.trace import listening, trace_entry
 
 LOCAL_SERVERS = (
@@ -92,35 +91,8 @@ def system_prompt() -> str:
 
 
 def screen_note(toolbox: Toolbox, screen: Any) -> str:
-    """What the user sees left of the chat: the open document or table, so that "this document" means it.
-
-    The app sends only a reference. The title and size come from the library, and nothing if it is not there.
-    """
-    if not isinstance(screen, dict):
-        return ""
-    if found := toolbox.assets.resolve(screen.get("document"), "unstructured"):
-        asset, version = found
-        pages = f", {version['pages']} pages" if version.get("pages") else ""
-        note = (
-            f"On screen now, the user is reading the document {json.dumps(version_title(asset, version), ensure_ascii=False)} "
-            f"(document_id {reference(asset, version)}{pages}). \"This document\", \"the current document\" or "
-            "\"it\" without another name mean this one: read it with read_document."
-        )
-        # A picture or a table of it, shown on its own.
-        for part in ("picture", "table"):
-            number = screen.get(part)
-            if type(number) is int and number > 0:
-                note += (f" The user is looking at {part} {number} of this document, on its own: \"this {part}\" or "
-                         f"\"it\" mean that one. Look at it with read_document and {part} {number}.")
-        return note
-    if found := toolbox.assets.resolve(screen.get("table")):
-        asset, version = found
-        return (
-            f"On screen now, the user sees the table {json.dumps(asset['title'], ensure_ascii=False)} "
-            f"(asset_id {reference(asset, version)}, {version['rows']:,} rows). \"This table\" or \"it\" without "
-            "another name mean this one: read it with query_tables."
-        )
-    return ""
+    """What the user sees left of the chat, as a note for the system prompt (screen_context.py)."""
+    return screen_context.resolve(toolbox, screen).note
 
 
 class ModelError(AppError):
@@ -882,7 +854,8 @@ async def chat(
 ) -> AsyncIterator[dict[str, Any]]:
     """Yields events while the model thinks, writes and uses tools. Trace events are for the session log.
 
-    screen is the document or table that the user has open, such as {"document": "3f0c1a2b_v1"}. The last event has
+    screen is what the user has open left of the chat (screen_context.py), such as {"v": 1, "view": "library",
+    "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}. The last event has
     the new messages, which belong in the next request.
     """
     global questions_asked
@@ -900,12 +873,13 @@ async def chat(
     sees_images = server.sees_images(model) or (bool(abilities) and "vision" in abilities["modes"])
     # The messages with images, and the text that replaces each in the conversation that the app keeps.
     shown: dict[int, str] = {}
-    note = screen_note(toolbox, screen)
+    # Resolved once: every step of this answer has the same screen, and later navigation is for the next question.
+    screen_now = await asyncio.to_thread(screen_context.resolve, toolbox, screen)
+    note = screen_now.note
     prompt = f"{system_prompt()}\n{note}" if note else system_prompt()
     history: list[dict[str, Any]] = [{"role": "system", "content": prompt}, *conversation]
     start = len(history)
-    if note:
-        yield {"trace": trace_entry("screen", note=note)}
+    yield {"trace": trace_entry("screen", **screen_now.trace())}
 
     if runs_in_ollama(server, model) and not await is_loaded(client, server, model):
         yield {"status": f"Loading {name} into memory…"}

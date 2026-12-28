@@ -248,10 +248,9 @@ class LibraryMoreTest(unittest.TestCase):
         box = tools.Toolbox(None, None, self.assets)
         reference = tools.reference(notes, old)
         self.assertIn(f"the document \"{old['title']}\" (document_id {reference}", models.screen_note(box, {"document": reference}))
-        # A picture or a table of it on its own: the model is told which one, and how to look at it.
-        note = models.screen_note(box, {"document": reference, "picture": 3})
-        self.assertIn("looking at picture 3 of this document", note)
-        self.assertIn("read_document and picture 3", note)
+        # A picture or a table of it on its own only when the version has it: this one has no pictures, so only the
+        # document is on screen (test_screen_context.py has a picture that is there).
+        self.assertNotIn("looking at", models.screen_note(box, {"document": reference, "picture": 3}))
         self.assertNotIn("looking at", models.screen_note(box, {"document": reference, "table": "3"}))
         self.assertEqual(tools.describe_document(box, *self.assets.resolve(reference, "unstructured"), 100)["title"], old["title"])
         self.assertEqual(box.document_title(reference), old["title"])

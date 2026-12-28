@@ -404,11 +404,14 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
     { content: "Done searching." },
   ]);
   assert.deepEqual(steps.map(({ type }) => type), [
-    "system", "model_request", "thinking", "answer", "model_response",
+    "screen", "system", "model_request", "thinking", "answer", "model_response",
     "tool_call", "api_cached", "api_request", "api_response", "api_request", "api_response", "asset", "tool_result",
     "model_request", "answer", "model_response", "finished",
   ]);
   const first = (type) => steps.find((entry) => entry.type === type);
+  // Nothing was sent about the screen: the log says so, and the prompt has no note.
+  assert.deepEqual(Object.keys(first("screen")).sort(), ["outcome", "time", "type"]);
+  assert.equal(first("screen").outcome, "absent");
   assert.match(first("system").prompt, /Earth Explorer/);
   assert.equal(first("system").tools.length, 24);
   assert.deepEqual([first("thinking").text, first("answer").text], ["Where?", "Searching."]);
@@ -423,8 +426,8 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   // The catalogue knows which session used the table, from the log.
   const used = (await backend.assets()).assets.find(({ id }) => id === first("asset").id);
   assert.deepEqual(used.sessions.map(({ file, versions }) => [file, versions]), [[log.file, [first("asset").version]]]);
-  // The prompt is only repeated when it changes.
-  assert.equal((await recordedTypes([]))[0].type, "model_request");
+  // The prompt is only repeated when it changes. The screen is logged with each question.
+  assert.deepEqual((await recordedTypes([])).slice(0, 2).map(({ type }) => type), ["screen", "model_request"]);
   // An answer that is stopped is saved as far as it came, before what stopped it.
   const stopped = recorder.startAnswer("Test");
   stopped.add({ tool: { id: "a", name: "clear_map", title: "Clear map", details: "", arguments: "{}" } });
