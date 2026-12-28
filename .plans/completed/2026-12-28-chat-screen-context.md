@@ -305,3 +305,79 @@ I checked every claim in §9 against the code. All references hold. I agree with
 | Step 3 | Collections | Exact `collection_id` from screen to tools to the renderer's own calls, delete included, tested with short-ID and UUID names |
 | Step 4 | Library and Assets | A part counts as shown only after decode and while its request is current |
 | Step 7 | Acceptance | The §9.4 scenarios |
+
+## 11. Post-implementation review by Codex · 28 December 2026
+
+### 11.1 Assessment and verification
+
+**Request changes before merging.** The implementation addresses the original failure in §1. The first model request can now identify the open collection, and later tool steps retain the same context. Two collection identity errors remain. R1 can open the wrong collection after a successful change. R2 can write to the wrong collection.
+
+Keep the per-question snapshot, the panel providers, backend reference validation, the image-decode check and the restricted settings payloads. The fixes below fit the existing design. All eight findings were open at the reviewed revision, `a5b2f31`, covering the six implementation commits listed in §8.
+
+| Independently rerun tests | Passed |
+| --- | ---: |
+| Frontend screen context, conversation and session restoration | 22/22 |
+| Backend screen context | 19/19 |
+| Backend collections | 8/8 |
+| Document and tool integration | 5/5 |
+| **Total** | **54/54** |
+
+The integration runs used the repository’s pinned Node and uv with local test servers. Additional probes against disposable catalogues reproduced R1–R5. The review did not rerun the full 83-test suite or launch Electron. The earlier suite and user acceptance results are recorded separately in §8.
+
+### 11.2 Reproduced findings R1–R5
+
+#### R1 · P1 · Collection changes can return another collection
+
+Create A and name B after the first eight characters of A’s UUID. Add a member to A, rename A and remove its member, always passing A’s full UUID. **All three operations changed A and returned B.** The response lookup truncates the UUID and [the short lookup checks names first](../../src/backend/earth_explorer/collection_store.py#L97). The same truncation occurs on [create](../../src/backend/earth_explorer/collection_store.py#L281), [describe or rename](../../src/backend/earth_explorer/collection_store.py#L313), [add](../../src/backend/earth_explorer/collection_store.py#L356) and [remove](../../src/backend/earth_explorer/collection_store.py#L370). The [collection panel](../../src/frontend/renderer/panels/collection-panel.js#L190) then opens the returned ID. A subsequent question about “this collection” can therefore target B.
+
+**Fix and test.** Read back the full UUID at all four sites. Assert the changed data, returned UUID and reopened subject independently. For the create case, control the generated UUID in the test so its prefix matches an existing name.
+
+#### R2 · P1 · The collection picker can add a member to the wrong collection
+
+Name B after A’s full UUID. The [picker suggestions](../../src/frontend/renderer/panels/collection-panel.js#L71) contain names and [Save](../../src/frontend/renderer/panels/collection-panel.js#L49) sends the input value. The backend treats a UUID-shaped value as an ID. Submitting B’s name through the same store path added the document to A. **A ended with one document and B with zero.** This reproduction exercised the submitted value against the backend. It did not drive the Electron picker.
+
+**Fix and test.** Retain the selected suggestion’s UUID and send it as an explicit ID. Separate exact-name and exact-ID inputs at the API boundary. Reject ambiguous free text before a write and require the user to choose a target. Preserve access to existing ID-shaped names even if new ones are disallowed. Test both Library and Assets with B selected, then verify B gained the member and A stayed unchanged.
+
+#### R3 · P2 · A stored name can interrupt chat
+
+Create a collection named with a single zero-width space (`U+200B`). The store accepts it. [resolve](../../src/backend/earth_explorer/screen_context.py#L197) catches `Invalid` during payload validation, but [quoted](../../src/backend/earth_explorer/screen_context.py#L212) cleans the stored name later during description. The resulting empty text raises `Invalid` before [chat sends its first model request](../../src/backend/earth_explorer/models.py#L877).
+
+**Fix and test.** Handle expected validation failures during description too. Retain a verified ID with a neutral label when possible. Otherwise record a safe invalid or partial outcome and continue the question without an implicit target. Verify that a model request still goes out and rejected text appears in neither the prompt nor the trace.
+
+#### R4 · P2 · Pagination instructions omit the collection
+
+With 42 documents in A, the first `list_assets` call returned 40. Following the [continuation note](../../src/backend/earth_explorer/tools.py#L1551) with only `kind` and `cursor` failed with “This list is out of date. Refresh it.” The [cursor belongs to a specific collection](../../src/backend/earth_explorer/assets.py#L1221). Repeating the call with A’s `collection_id` returned the remaining two documents.
+
+**Fix and test.** Include the resolved UUID in the continuation note and explain in the [tool definition](../../src/backend/earth_explorer/tools.py#L2221) that the same scope must accompany the cursor. Test a collection opened by name and by ID. Follow the returned instructions and verify every member appears exactly once, with no unrelated assets.
+
+#### R5 · P2 · The model cannot distinguish reading modes
+
+[libraryScreen](../../src/frontend/renderer/panels/library-panel.js#L1159) sends `reading`. The backend validates it, but [library_document](../../src/backend/earth_explorer/screen_context.py#L300) ignores it. Resolving the same version with `pages`, `text` and `both` produced identical notes and trace subjects. This loses the distinction needed for questions comparing the original page with converted text.
+
+**Fix and test.** Report the effective reading mode in the note and trace when the document is visible. For a [document without page images](../../src/frontend/renderer/panels/library-panel.js#L736), report text even when the internal default is pages. Test all three modes and the text-only fallback. An isolated part should remain the primary subject.
+
+### 11.3 Code review and acceptance gaps R6–R8
+
+#### R6 · P2 · Globe context can differ from the display
+
+[globeScreen](../../src/frontend/renderer/screen-context.js#L86) uses the session map record. That record describes requested changes even when drawing fails. Contrary to the Step 5 limitation in §8, [results.js](../../src/frontend/renderer/results.js#L34) already tracks the selected marker and [updates it on selection and deselection](../../src/frontend/renderer/results.js#L93).
+
+Expose a bounded read-only marker summary from the results component. Clear it when results change or the session switches. Test failed rendering and deselection. Camera bounds and future layer acknowledgements can follow with the [map plan](../planned/process-geological-maps.md).
+
+#### R7 · P3 · View request handling is duplicated
+
+[createViewState](../../src/frontend/renderer/screen-context.js#L49) and [createCollectionState](../../src/frontend/renderer/panels/collection-panel.js#L364) both manage request generations, loading, success and failure. Share those rules and keep editing state local to Collections. Address the known race from §8 Step 3 by ignoring or disabling **Show more** for the old list while a replacement is opening. Test that a late pagination request cannot cancel the opening or leave chat reporting loading indefinitely.
+
+#### R8 · P3 · Electron acceptance remains partial
+
+The user reported success in the app. The implementation record in §8 Step 7 also says the actual Electron requests were never inspected. Complete §9.4 in a scratch data home. Open a collection by click, slash command and chip. Check request 1, its trace and the tool’s returned member IDs. Repeat after Back, a session switch and both identity collisions above. Record the result for each route, checking the current screen note separately from earlier conversation history.
+
+### 11.4 Recommended follow-up commits
+
+| Order | Scope | Acceptance |
+| --- | --- | --- |
+| 1 | Collection identity and pagination · R1, R2, R4 | Selected, changed, returned and reopened UUIDs agree. Pagination preserves scope. |
+| 2 | Screen resolution and reading mode · R3, R5 | An unusable stored label cannot abort chat. The effective reading mode reaches the model and trace. |
+| 3 | Globe reporting, shared view state and Electron acceptance · R6–R8 | Selection and loading reflect the display. The §9.4 scenarios have recorded results. |
+
+Resolve R1–R5 before building [background document analysis](../planned/2026-12-28-document-analysis-jobs.md). A batch job can multiply the impact of a wrong target or incomplete collection.
