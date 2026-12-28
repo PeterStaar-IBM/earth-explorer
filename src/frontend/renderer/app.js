@@ -1106,25 +1106,27 @@ async function boot() {
     if (event.isComposing) {
       return;
     }
-    if (suggestions.hidden) {
-      // Enter sends the message, as in a one-line box; Shift+Enter starts a new line.
-      if (event.key === "Enter" && !event.shiftKey) {
-        event.preventDefault();
+    const matches = suggestions.hidden ? [] : suggestCommands(chatInput.value, vlmPresets);
+    if (event.key === "Enter" && !event.shiftKey) {
+      // Enter completes a chosen or partly typed command; otherwise it sends the message, as in a one-line box.
+      // Shift+Enter starts a new line.
+      event.preventDefault();
+      if (matches.length && (navigated || !parseInput(chatInput.value)?.name)) {
+        complete(matches[selected]);
+      } else {
         chatForm.requestSubmit();
       }
       return;
     }
-    const matches = suggestCommands(chatInput.value, vlmPresets);
+    if (suggestions.hidden) {
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       navigated = true;
       selected = (selected + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
       renderSuggestions();
     } else if (event.key === "Tab" && !event.shiftKey) {
-      event.preventDefault();
-      complete(matches[selected]);
-    } else if (event.key === "Enter" && (navigated || !parseInput(chatInput.value)?.name)) {
-      // Enter completes a chosen or partly typed command, and runs a complete one.
       event.preventDefault();
       complete(matches[selected]);
     } else if (event.key === "Escape") {
