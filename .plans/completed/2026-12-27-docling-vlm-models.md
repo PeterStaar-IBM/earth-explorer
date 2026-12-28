@@ -533,3 +533,106 @@ Checked against commit `b7f9591`, by reading the code and with a regression test
 - CI on `b7f9591` passes (Desktop checks and Documentation site), with the fixes of §8.4.
 
 **State after the fixes:** 227 Python tests pass, 1 skipped with the groups, 5 skipped with the default groups only; 63 npm tests pass; the strict build of the documentation site passes.
+
+### 8.12 Reply to the implementation review
+
+28 December 2026. **All four findings of §8.10 are addressed**, each with a regression test that failed before its fix. Checking them again for this reply found that finding 3 was only half fixed in `24218cd` (§8.11), and a fifth problem, in the scans of jobs. Both are fixed too.
+
+| # | Finding | Status | Commits |
+| --- | --- | --- | --- |
+| 1 | A dry run can send file names to the default chat server | Addressed, stricter than asked | `24218cd` |
+| 2 | The OpenAPI fallback can approve a preset that the server does not list | Addressed | `24218cd` |
+| 3 | A broken MLX installation can bypass the approved transformers fallback | Addressed, in two parts | `24218cd`, `58b7e82` |
+| 4 | A resumed Serve task can lose its preset when it is sent again | Addressed | `24218cd` |
+| 5 | Found here: a scan that is given out again fails a job waiting for Start | Fixed | `dd0255c` |
+
+All paths below are relative to `src/backend/earth_explorer/`, and the tests to `tests/backend/`.
+
+#### Finding 1 — file names to a chat model
+
+**What the review said.** `Jobs.scan()` names every job when its scan ends, dry runs and jobs waiting for Start included, and `job_names.ask_model()` sends the given folders' last names and up to 40 file names to the default chat server. With a model on another computer, even `--via app --dry-run` discloses those names before anything is approved.
+
+**What we found.** Correct. `scan()` called `name_later()` for every job, whatever its state; `ask_model()` resolved the default model and posted to `{server.url}/chat/completions`, with no check of where that server is. The test with the fix taken out shows the request going to `https://models.example.com/v1/chat/completions`.
+
+**What changed.**
+- `jobs.py:378`: `name_later()` passes `dry_run` (the job's state is `dry_run`) to the namer.
+- `job_names.py:110`: `name_for()` gives a dry run the plain name ("1 PDF from update111") and asks no model.
+- `job_names.py:83`: `ask_model()` asks only a model whose server is on this computer (`services.on_this_computer`: `localhost`, a loopback address, `*.localhost`), as Ollama and LM Studio are by default. A model elsewhere gets nothing, and the job gets the plain name.
+
+**How this differs from the suggestion.** The review proposed to defer remote naming until Start. We don't send the names to a model elsewhere at all, also after Start: the overview that Start approves says what is converted and where, but nothing about sending file names to a chat model. If you want names from a remote model after Start, it is a small change: name the job again when it starts, if its model is elsewhere.
+
+**Tests.**
+- `test_vlm_jobs.test_no_file_name_goes_to_a_model_for_a_dry_run_or_to_one_elsewhere`: a dry run never calls `ask_model`; a server at `https://models.example.com` gets no request and the name is the plain one; a server at `127.0.0.1` is asked. With `on_this_computer` forced to true, the test fails (the remote request is made), so it guards the check.
+- `test_vlm_jobs.test_a_dry_run_is_named_without_a_model`: a real dry-run job hands `dry_run: true` to its namer.
+- `test_jobs.test_a_job_gets_a_name_for_people_when_its_scan_ends`: updated for `dry_run: false`.
+
+**Docs.** The guide (Jobs), `database.md` (`jobs.name`) and `code.md` (`job_names.py`) say when a model names a job.
+
+#### Finding 2 — the OpenAPI fallback and the presets that a form allows
+
+**What the review said.** When `/v1/capabilities` answers 404, `model_field()` checks that the form has `vlm_pipeline_preset` but not the values it allows, so a server that allows only preset A is approved for preset B, and the file is uploaded before the server refuses it.
+
+**What we found.** Correct, and reproduced: the fake server described its preset field as an enum with only `granite_docling_v2_500m`; a job with `granite_docling_v2_2b` was planned for it.
+
+**What changed.**
+- `serve_client.py:63`: `enum_values()` collects the values that a schema allows, through `$ref`, `anyOf`, `oneOf` and `allOf` (as FastAPI writes an optional enum), to a depth of 10.
+- `serve_client.py:155`: when the field lists values, the preset must be among them, else `Rejected("it does not allow the preset …")`, which the scan shows as the reason and the job's check before an upload turns into `needs_review`. A field that is a plain string is still taken: the server then refuses an unknown preset at the upload with 422, which the item reports (checked against Docling Serve 1.43.0 in step 7).
+
+**Tests.** `test_docling_serve.test_an_older_server_that_lists_its_presets_in_its_form`: a form that lists only the 500m preset refuses the 2b one, the item is skipped with the reason, and **nothing is uploaded** (`FakeServe.received == []`); when the form lists both, the overview routes the PDF to the server with the preset. The fake server now describes its preset as an enum behind `anyOf` and `$ref`, as a real one does.
+
+**Docs.** `services.md`, Docling Serve with `--model`.
+
+#### Finding 3 — an engine that is there but does not import
+
+**What the review said.** The check after the installation runs `installed_version()` in a new process, which only finds the modules and the distribution's metadata. An `mlx_vlm` with a broken native library passes it; the job clears `model_install`, and the import fails during the conversion, after the fallback was decided. The test used the same probe to decide what to expect.
+
+**What we found.** Correct: `--version` was documented as printing "the version that imports", and imported nothing. The job's own check before installing (`library_add.py`) used the same probe, in the app's process. Reproduced at the job: an `mlx-vlm` that is found but doesn't import was trusted, nothing was installed, and the MLX conversion ran.
+
+Checking the fix for this reply found a second way in, which `24218cd` did not close: the job's check ran only when the scan had planned an installation. The scan decides that with `choose()`, which still only finds the modules (it serves `/services` and the completion too, where a new process for each preset would be too slow). So an `mlx-vlm` that was already there, broken, at the scan made the scan plan no installation, and the job never checked it.
+
+**What changed.**
+- `vlm_models.py:292`: `imported_version()` imports the engine's packages and the PDF backend, and gives the version only when they import. `python -m earth_explorer.vlm_models --version <engine>` uses it.
+- `vlm_models.py:306`: `checked_version()` runs that in a new process, as the worker will import the engine, with a limit of 120 s. `install()` checks with it after `uv sync` (`vlm_models.py:269`).
+- `library_add.py:1053` and `1061` (`58b7e82`): every job with a model checks its engine **once**, in a new process, before its first conversion with the model, also when the scan planned no installation. An engine that doesn't import is installed as if the scan had found none; if it still doesn't import, MLX falls back to the transformers weights that Start approved, else the items need review. A job whose engine imports is checked once and installs nothing. Retry checks again. The fallback to transformers applies only to MLX (`library_add.py:1101`), so a broken transformers can't "fall back" to itself.
+
+**Tests.**
+- `test_vlm_models.test_the_check_after_the_installation_imports_the_engine`: a fake `mlx_vlm` package with its `dist-info`, first importable (version 0.8.6), then raising `ImportError` (none).
+- `test_vlm_jobs.test_an_engine_that_is_there_but_does_not_import_is_installed_first`: the scan planned an installation; the job installs, the check still fails, and the PDF is converted with transformers.
+- `test_vlm_jobs.test_an_engine_that_was_there_at_the_scan_but_does_not_import_is_checked_at_start`: the scan planned none (`model_install` 0); at Start the engine doesn't import; the job installs once and converts with transformers, never with MLX. It failed before `58b7e82` (no installation, no check).
+- `test_vlm_jobs.test_an_engine_that_imports_is_checked_once_and_not_installed`: one check for the job, no installation, MLX runs.
+- `test_vlm_models.test_the_installation_with_the_uv_that_runs_the_app` now decides what to expect with `checked_version()`, the check that imports.
+
+On this Mac, `checked_version` finds `mlx` 0.8.6 and `transformers` 5.27.1.
+
+**Cost.** One new process for each job with a model, at its first PDF or image: importing MLX or PyTorch takes a few seconds, against minutes of conversion.
+
+#### Finding 4 — the form field after the server forgot a task
+
+**What the review said.** With a saved task, the client skips `model_field()`. If Serve answers `TaskGone`, the file is sent again with the default field name, even if the server names it otherwise; a server that ignores unknown fields would then run its default model, while the catalogue records the requested preset.
+
+**What we found.** Correct, and reproduced: with a saved task that the server forgot, and the server naming its field `vlm_preset`, the file went again without a preset (`asked` was `[None]`).
+
+**What changed.** `library_add.py:1188`: the check runs inside the upload loop, before each upload: the first one, and the one after `TaskGone`. If the server no longer takes the preset, the item needs review and the file is not sent.
+
+**Tests.** `test_docling_serve.test_a_forgotten_task_is_sent_again_with_the_field_that_the_server_names_now`: the file is sent once more, with the preset in the field that the server names now. The fake server reads the preset only from the field it names, as a real one ignores others.
+
+**Docs.** `services.md`: the check runs before each upload, also when a forgotten task is sent again.
+
+#### Finding 5 — found here: a scan given out twice
+
+**What happened.** `test_jobs.test_lists_in_pages` failed about 2 times in 20, before this work too. Its message showed the cause: a job ended `failed` with "The scan failed: IntegrityError: UNIQUE constraint failed: job_items.job_no, job_items.ordinal".
+
+**Cause.** `Jobs.give_out()` reads the jobs that are scanning, then skips those whose scan is in progress (`self.scanning`). A scan that ends between the two is no longer in progress, so it is given out again: the second scan plans the items again, fails on the unique key, and its error handler set the job to `failed`, over `waiting_for_start`. In the app, a quick scan could fail this way, rarely.
+
+**What changed** (`dd0255c`, `jobs.py:326`): a scan leaves a job that is no longer scanning alone, and a failed scan fails only a job that is still scanning (one that was cancelled, or scanned already, keeps its state). The fake work of the tests also waits for its request, which a test gives right after `create()`.
+
+**On CI.** The run on `be38a10` failed on the same race, slower machines making it likelier: `test_jobs.test_cancel` read `failed` for a cancelled job (the second scan's error overwrote the cancel), and `test_docling_serve.test_a_server_that_stops_taking_the_model` found its second job `failed` after its scan. Neither fails locally in 40 runs, with or without the fix; both are the case that the fix removes.
+
+**Tests.** `test_jobs.test_a_second_scan_of_a_scanned_job_changes_nothing`: a second scan of a job waiting for Start, and a failing one, change neither its state nor its items; it failed before the fix. `test_lists_in_pages` then passed 60 times in 60.
+
+#### State after the reply
+
+- **Python tests:** 230 pass, 1 skipped, with the groups `pdf` and `vlm`; 230 pass, 5 skipped, with the default groups only, as CI has.
+- **npm tests:** 63 pass. **Documentation site:** the strict build passes.
+- **CI** on `be38a10` failed on finding 5 (above); on `dd0255c`, with all the fixes, Desktop checks pass.
+- **Not done here**, as in §8.9: step 9 in the app (an installation by a job, Docling Serve with a model, a reconversion with another model and engine). The fixes of findings 2 to 4 are covered by tests with fake servers and fake packages, not yet by a real broken MLX or a real older Docling Serve.
