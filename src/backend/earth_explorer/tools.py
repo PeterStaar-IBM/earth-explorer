@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 
 from earth_explorer import pdf_models, services
+from earth_explorer import document_metadata
 from earth_explorer.assets import AssetStore, age_of, age_text, reference, search_key
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
@@ -1524,6 +1525,7 @@ async def list_assets(box: Toolbox, arguments: dict[str, Any], _notify: Notify) 
             "url": asset["origin"].get("url"), "tables": asset["versions"][-1].get("tables"),
             "saved": age_text(asset["versions"][-1]["created"]),
             **({"collections": [item["name"] for item in asset["collections"]]} if asset["collections"] else {}),
+            **({"metadata": metadata_for_model(asset["metadata"])} if asset.get("metadata") else {}),
         } for asset in found["documents"]["assets"]]
     if chosen:
         content["collection"] = {"name": chosen["name"], "description": chosen["description"], "topics": chosen["topics"]}
@@ -1547,7 +1549,8 @@ async def list_collections(box: Toolbox, arguments: dict[str, Any], _notify: Not
     except AppError as error:
         raise ToolError(str(error)) from error
     content: dict[str, Any] = {"collections": [{
-        "name": found["name"], "description": found["description"], "topics": found["topics"],
+        "collection_id": found["id"], "name": found["name"], "description": found["description"],
+        "topics": found["topics"],
         "documents": found["documents"], "tables": found["tables"],
     } for found in page["collections"]]}
     if page["has_more"]:
@@ -1578,14 +1581,18 @@ MAX_LISTED_JOBS = 20
 # What a model reads of a failed item: a fixed text for each code, never the text of an error, which can hold a
 # path, an address or a key (review L5). The user sees the whole reason in /jobs.
 MODEL_REASONS = {
-    "changed": "The file changed since the scan.",
+    "changed": "The file's size or content changed after the scan.",
     "gone": "The file or its download is not there any more.",
     "stopped": "Stopped.",
     "first_copy_failed": "Its first copy in this job was not added.",
     "in_trash": "Its document went to the trash after the scan.",
+    "no_converter": "No converter in the app can read it.",
+    "model_changed": "The weights of the model changed since the overview.",
+    "no_model": "The job's model can't run: its engine could not be installed, or its weights are missing.",
     "docling": "Docling could not convert this file.",
     "docling_serve": "Docling Serve could not convert this file.",
     "worker_stopped": "The converter stopped while it converted this file.",
+    "worker_mixup": "The converter's answer was not for this file.",
     "partial": "The result was not complete, so it was not saved.",
     "service_off": "Docling Serve is off, or its address is not approved.",
     "service_unreachable": "Docling Serve could not be reached.",
@@ -1620,7 +1627,8 @@ def job_for_model(job: dict[str, Any]) -> dict[str, Any]:
     """What a model sees of a job: counts and states, and names without the folders they are in."""
     counts = job["counts"]
     return {
-        "job": job["number"], "kind": job["kind"], "title": title_for_model(job["kind"], job["title"]),
+        "job": job["number"], "job_id": job.get("id"), "name": job.get("name"),
+        "kind": job["kind"], "title": title_for_model(job["kind"], job["title"]),
         "state": job["state"].replace("_", " "),
         "items": job["total"], "done": counts.get("done", 0), "failed": counts.get("failed", 0),
         "to_review": counts.get("needs_review", 0), "skipped": counts.get("skipped", 0),
@@ -1630,22 +1638,57 @@ def job_for_model(job: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
-    """Read only: the jobs and their counts, or the failed items of one job. Never paths or keys."""
+MAX_LISTED_ITEMS = 100
+
+
+def found_job(box: Toolbox, reference: Any) -> int:
+    """The number of a job that the model names: its number, its UUID, or the first 8 characters of its UUID."""
     if box.jobs is None:
         raise ToolError("Background jobs are not available.")
-    kind, number = arguments.get("kind"), arguments.get("job")
-    if number is not None:
-        if type(number) is not int:
-            raise ToolError("job is the number of a job, such as 12.")
+    try:
+        number = box.jobs.find(reference)
+        box.jobs.read(number)
+        return number
+    except AppError as error:
+        raise ToolError(f"{error} list_jobs shows the jobs.") from error
+
+
+def item_for_model(item: dict[str, Any], every: bool) -> dict[str, Any]:
+    """An item of a job: its name and why it failed; with every, also its state and the document it made. Never a
+    path: the reason is a fixed text for each kind of failure."""
+    name = item.get("name") or f"item {item['ordinal']}"
+    reason = MODEL_REASONS.get(item.get("code"), OTHER_REASON)
+    if not every:
+        return {"name": name, "reason": reason}
+    return {
+        "name": name, "state": item["state"].replace("_", " "),
+        **({"document_id": item["asset"]} if item.get("asset") else {}),
+        **({"reason": reason} if item["state"] in ("failed", "needs_review") else {}),
+    }
+
+
+async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Read only: the jobs and their counts, or the items of one job. Never paths or keys."""
+    if box.jobs is None:
+        raise ToolError("Background jobs are not available.")
+    kind, reference = arguments.get("kind"), arguments.get("job")
+    if reference is not None:
+        number = await asyncio.to_thread(found_job, box, reference)
+        which = arguments.get("items") or "failed"
+        if which not in ("failed", "all"):
+            raise ToolError("items is failed or all.")
+        cursor = arguments.get("cursor")
+        if cursor is not None and not isinstance(cursor, str):
+            raise ToolError("cursor is the cursor from the note of the last answer.")
         job = await asyncio.to_thread(box.jobs.read, number)
         describe = getattr(box.jobs.kinds.get(job["kind"]), "describe_items", None)
-        failed = await asyncio.to_thread(box.jobs.items_page, number, "failed", None, MAX_LISTED_JOBS, describe)
-        items = [{"name": item.get("name") or f"item {item['ordinal']}",
-                  "reason": MODEL_REASONS.get(item.get("code"), OTHER_REASON)} for item in failed["items"]]
-        content = {**job_for_model(job), "failed_items": items}
-        if failed["has_more"]:
-            content["note"] = f"These are the first {len(items)} failed items."
+        page = await asyncio.to_thread(box.jobs.items_page, number, "failed" if which == "failed" else None, cursor,
+                                       MAX_LISTED_ITEMS, describe)
+        items = [item_for_model(item, which == "all") for item in page["items"]]
+        content = {**job_for_model(job), f"{which}_items": items}
+        if page["has_more"]:
+            content["note"] = (f"There are more items: call list_jobs with job {job['id']}, items {which} and cursor "
+                               f"{page['next_cursor']}.")
         return content, f"Job #{number}: {job['state'].replace('_', ' ')}"
     if kind is not None and not isinstance(kind, str):
         raise ToolError("kind is the kind of job, such as library_add.")
@@ -1654,6 +1697,251 @@ async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) ->
     if page["has_more"]:
         content["note"] = f"These are the latest {len(page['jobs'])} jobs."
     return content, f"{len(page['jobs'])} {'job' if len(page['jobs']) == 1 else 'jobs'}"
+
+
+# An ID that the user gives in the chat: a UUID, its first 8 characters or more, maybe with a version (_v2).
+ID_TEXT = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f-]{0,28})?)(?:_v(\d+))?")
+
+
+def identified(box: Toolbox, wanted: str) -> list[dict[str, Any]]:
+    """Everything whose ID starts with wanted: jobs, collections, documents, tables and sessions."""
+    text = wanted.strip().lower().lstrip("#")
+    if text.isdigit() and len(text) <= 7 and box.jobs is not None:
+        try:
+            return [job_found(box.jobs.read(int(text)))]
+        except AppError:
+            return []
+    match = ID_TEXT.fullmatch(text)
+    if not match:
+        raise ToolError("Give an ID such as c43bdddd-5e7a-4658-922d-10217bae6968, its first 8 characters, a reference "
+                        "such as 3f0c1a2b_v1, or a job number such as #3.")
+    start, version = match[1], int(match[2]) if match[2] else None
+    span = (start, start + "~")
+    found: list[dict[str, Any]] = []
+    with box.assets.catalogue.reading() as db:
+        jobs = [row[0] for row in db.execute("SELECT job_no FROM jobs WHERE job_id >= ? AND job_id < ? LIMIT 5", span)]
+        collections = [row[0] for row in db.execute(
+            "SELECT collection_id FROM collections WHERE collection_id >= ? AND collection_id < ? LIMIT 5", span)]
+        assets = [row[0] for row in db.execute(
+            "SELECT asset_id FROM assets WHERE asset_id >= ? AND asset_id < ? LIMIT 5", span)]
+        sessions = db.execute("SELECT session_id, title, created FROM sessions WHERE session_id >= ? AND session_id < ? "
+                              "LIMIT 5", span).fetchall()
+    if box.jobs is not None:
+        found += [job_found(box.jobs.read(job_no)) for job_no in jobs]
+    for collection_id in collections:
+        collection = box.collections.read(collection_id[:8]) if box.collections else None
+        if collection and collection["state"] == "live":
+            found.append({"kind": "collection", "collection_id": collection["id"], "name": collection["name"],
+                          "documents": collection["documents"], "tables": collection["tables"],
+                          "use": "list_assets with collection for its members; propose_collection_change to add or "
+                                 "remove members"})
+    for asset_id in assets:
+        found.append(asset_found(box, asset_id, version))
+    found += [{"kind": "session", "session_id": row["session_id"], "title": row["title"], "started": row["created"]}
+              for row in sessions]
+    return found
+
+
+def job_found(job: dict[str, Any]) -> dict[str, Any]:
+    about = job_for_model(job)
+    return {"kind": "job", "job_kind": about.pop("kind"), **about,
+            "use": "list_jobs with job and items all for the documents that it made; propose_collection_change with "
+                   "job to put them in a collection"}
+
+
+def asset_found(box: Toolbox, asset_id: str, version: int | None) -> dict[str, Any]:
+    with box.assets.catalogue.reading() as db:
+        row = db.execute("SELECT kind, state, origin_type, current_number FROM assets WHERE asset_id = ?",
+                         (asset_id,)).fetchone()
+    asset = box.assets.read(asset_id)
+    number = version or row["current_number"]
+    table = row["kind"] == "table"
+    reference_text = f"{asset_id[:8]}_v{number}"
+    if row["state"] != "live" or asset is None:
+        return {"kind": "table" if table else "document", "asset_uuid": asset_id, "state": "in the trash"}
+    if row["origin_type"] == "collection":
+        return {"kind": "collection description", "document_id": reference_text, "title": asset["title"],
+                "use": "read_document"}
+    if table:
+        return {"kind": "table", "asset_id": reference_text, "title": asset["title"],
+                "use": "describe_table or query_table"}
+    return {"kind": "document", "document_id": reference_text, "title": asset["title"],
+            **({"collections": [item["name"] for item in asset["collections"]]} if asset["collections"] else {}),
+            **({"metadata": metadata_for_model(asset["metadata"])} if asset.get("metadata") else {}),
+            "use": "read_document; edit_document_metadata to change its title or metadata"}
+
+
+async def identify(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Read only: what an ID that the user gave stands for."""
+    wanted = arguments.get("id")
+    if not isinstance(wanted, str) or not wanted.strip():
+        raise ToolError("Give the ID, such as c43bdddd-5e7a-4658-922d-10217bae6968.")
+    found = await asyncio.to_thread(identified, box, wanted)
+    if not found:
+        return {"id": wanted, "found": [], "note": "No job, collection, document, table or session has this ID."}, \
+            "Nothing has this ID"
+    content: dict[str, Any] = {"id": wanted, "found": found}
+    if len(found) > 1:
+        content["note"] = "More than one thing starts with this ID: ask the user which one, or for more of the ID."
+    return content, ", ".join(item["kind"] for item in found)
+
+
+async def edit_document_metadata(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Sets or removes the title and metadata of documents. Never their content: no version or file changes."""
+    edits = arguments.get("documents")
+    if not isinstance(edits, list) or not edits or not all(isinstance(edit, dict) for edit in edits):
+        raise ToolError("documents is a list of {document, set, remove}.")
+    if len(edits) > document_metadata.MOST_DOCUMENTS:
+        raise ToolError(f"Change at most {document_metadata.MOST_DOCUMENTS} documents at a time.")
+
+    def apply() -> list[dict[str, Any]]:
+        done = []
+        for edit in edits:
+            try:
+                changed = document_metadata.change(box.assets.catalogue, edit.get("document"), edit.get("set"),
+                                                   edit.get("remove"))
+            except AppError as error:
+                done.append({"document": edit.get("document"), "error": str(error)})
+                continue
+            version = box.assets.read(changed["id"])
+            done.append({"document_id": reference(version, version["versions"][-1]) if version else changed["id"][:8],
+                         "title": changed["title"], "changes": changed["changes"]})
+        return done
+
+    done = await asyncio.to_thread(apply)
+    changed = [item for item in done if item.get("changes")]
+    failed = [item for item in done if "error" in item]
+    if failed and not changed and len(failed) == len(done):
+        raise ToolError("; ".join(f"{item['document']}: {item['error']}" for item in failed))
+    count = len(changed)
+    summary = f"Changed {count} {'document' if count == 1 else 'documents'}" if count else "Nothing changed"
+    return {"documents": done, "note": "Only the title and metadata changed, never the content. The library shows "
+                                      "them at once."}, summary + (f", {len(failed)} failed" if failed else "")
+
+
+def metadata_for_model(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The metadata of a document in a list: a list of references, which can be long, as its count."""
+    if "references" not in metadata:
+        return metadata
+    return {**{field: value for field, value in metadata.items() if field != "references"},
+            "references": f"{len(metadata['references'])} references"}
+
+
+# The JSON schema of each kind of metadata field.
+METADATA_TYPES = {
+    document_metadata.TEXT: {"type": "string"}, document_metadata.YEAR: {"type": "integer"},
+    document_metadata.LIST: {"type": "array", "items": {"type": "string"}},
+    document_metadata.CHOICE: {"type": "string", "enum": list(document_metadata.ENTRY_TYPES)},
+    document_metadata.AUTHORS: {"type": "array", "items": {
+        "type": "object", "required": ["last_name"],
+        "properties": {
+            "last_name": {"type": "string", "description": "The family name, or the name of a group"},
+            "first_name": {"type": "string", "description": "The given names, or the initials, as written"},
+            "orcid": {"type": "string", "description": "Such as 0000-0002-1825-0097"},
+            "affiliations": {"type": "array", "items": {"type": "string"},
+                             "description": "The affiliations of this author, each in full, as written"},
+            "equal_contribution": {"type": "boolean"}, "corresponding": {"type": "boolean"},
+        },
+    }},
+}
+
+
+# What each action of a job does, and the states in which it can.
+JOB_ACTIONS = {
+    "start": ("Start", ("waiting_for_start",), "It can start only when it waits for Start, after its scan."),
+    "cancel": ("Cancel", ("scanning", "waiting_for_start"), "Only a job that has not started can be cancelled: "
+                                                           "stop it instead."),
+    "stop": ("Stop", ("running",), "Only a running job can be stopped."),
+    "resume": ("Resume", ("stopped",), "Only a stopped job can be resumed."),
+    "retry": ("Retry", None, "Only the failed items, and those to review, of a job that has started can be retried."),
+}
+
+
+async def propose_job_action(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Changes nothing: the chat shows the job with a button for the action, and Cancel."""
+    action = arguments.get("action")
+    if action not in JOB_ACTIONS:
+        raise ToolError(f"action is one of {', '.join(JOB_ACTIONS)}.")
+    number = await asyncio.to_thread(found_job, box, arguments.get("job"))
+    job = await asyncio.to_thread(box.jobs.read, number)
+    verb, states, refusal = JOB_ACTIONS[action]
+    counts = job["counts"]
+    again = counts.get("failed", 0) + counts.get("needs_review", 0)
+    possible = (again and job["state"] not in ("scanning", "waiting_for_start", "dry_run", "cancelled")
+                if action == "retry" else job["state"] in states)
+    about = job_for_model(job)
+    if not possible:
+        raise ToolError(f"Job #{number} is {about['state']}. {refusal}")
+    name = job.get("name") or about["title"]
+    detail = {"start": f"{about['items']} items", "retry": f"{again} item{'' if again == 1 else 's'}",
+              "resume": f"{counts.get('stopped', 0)} stopped items"}.get(action)
+    proposal = {"job": number, "job_id": job["id"], "name": name, "action": action, "verb": verb,
+                "revision": job["revision"], "detail": detail}
+    return {
+        "job_proposal": proposal, "job_state": about["state"],
+        "note": "Shown to the user with a button and Cancel. Nothing changes until the user clicks it.",
+    }, f"{verb} job #{number}{f' ({detail})' if detail else ''}"
+
+
+async def propose_collection_change(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+    """Writes nothing: the chat shows the documents and tables with Add (or Remove) and Cancel."""
+    if box.collections is None:
+        raise ToolError("Collections are not available.")
+    action = arguments.get("action") or "add"
+    if action not in ("add", "remove"):
+        raise ToolError("action is add or remove.")
+    wanted, ids, job = arguments.get("collection"), arguments.get("ids") or [], arguments.get("job")
+    if not isinstance(wanted, str) or not wanted.strip():
+        raise ToolError("collection is the name or the ID of a collection.")
+    # Some models write & as &amp;.
+    wanted = html.unescape(wanted)
+    if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+        raise ToolError("ids is a list of documents or tables, such as ['3f0c1a2b_v1'].")
+
+    def gather() -> dict[str, Any]:
+        create = False
+        try:
+            collection = box.collections.read(wanted)
+        except AppError:
+            if action == "remove" or not arguments.get("create"):
+                raise ToolError(f"There is no collection “{wanted}”. list_collections shows them; with create true, "
+                                "a new one of that name is proposed.") from None
+            collection, create = {"id": None, "name": " ".join(wanted.split())}, True
+        chosen = list(ids)
+        if job is not None:
+            number = found_job(box, job)
+            cursor = None
+            while True:
+                page = box.jobs.items_page(number, None, cursor, MAX_LISTED_ITEMS,
+                                           getattr(box.jobs.kinds.get(box.jobs.read(number)["kind"]), "describe_items", None))
+                chosen += [item["asset_id"] for item in page["items"] if item.get("asset_id")]
+                if not page["has_more"]:
+                    break
+                cursor = page["next_cursor"]
+        if not chosen:
+            raise ToolError("Name the documents or tables (ids), or a job that added them (job).")
+        with box.assets.catalogue.reading() as db:
+            asset_ids = box.collections.asset_ids(db, chosen)
+            rows = {row[0]: row for row in db.execute(
+                f"SELECT asset_id, title, kind FROM assets WHERE asset_id IN ({', '.join('?' for _ in asset_ids)})",
+                asset_ids)}
+        tables = sum(rows[asset_id]["kind"] == "table" for asset_id in asset_ids)
+        documents = len(asset_ids) - tables
+        what = " and ".join(f"{count} {name}{'' if count == 1 else 's'}"
+                            for count, name in ((documents, "document"), (tables, "table")) if count)
+        return {"collection": collection["id"][:8] if collection["id"] else None, "name": collection["name"],
+                "create": create, "action": action, "what": what,
+                "members": [{"id": asset_id, "title": rows[asset_id]["title"] or asset_id[:8]} for asset_id in asset_ids]}
+
+    try:
+        proposal = await asyncio.to_thread(gather)
+    except AppError as error:
+        raise ToolError(str(error)) from error
+    what = proposal["what"]
+    return {
+        "proposal": proposal,
+        "note": "Shown to the user with a button and Cancel. Nothing changes until the user clicks it.",
+    }, f"{'Add' if action == 'add' else 'Remove'} {what} {'to' if action == 'add' else 'from'} “{proposal['name']}”"
 
 
 async def clear_map(_box: Toolbox, _arguments: dict[str, Any], notify: Notify) -> Outcome:
@@ -1917,7 +2205,7 @@ TOOLS = {tool.name: tool for tool in (
     ),
     Tool(
         "list_collections", "List collections", "Shows the collections of documents and tables, with their topics.",
-        "List the collections: named groups of documents and tables, with a short description, topics and the number "
+        "List the collections: named groups of documents and tables, with their ID (collection_id), a short description, topics and the number "
         "of members, 40 at a time. With topic, only the collections with that topic. Use list_assets with collection "
         "to see the members of one. It only reads.",
         {
@@ -1940,16 +2228,92 @@ TOOLS = {tool.name: tool for tool in (
         ("collection", "description"), (), propose_collection_description,
     ),
     Tool(
-        "list_jobs", "List jobs", "Shows the background jobs, such as documents that are being added, and why items failed.",
-        "List the background jobs, newest first, with their state and counts: how many items are done, failed or "
-        "waiting, and the minutes left. With job, the failed items of that job and why they failed. It only reads: "
-        "it can't start, stop or change a job. Use it when the user asks about work in the background, such as "
-        "'is the conversion of my papers done?'.",
+        "list_jobs", "List jobs",
+        "Shows the background jobs, such as documents that are being added, the documents they made and why items failed.",
+        "List the background jobs, newest first, with their number, UUID (job_id), name, state and counts: how many "
+        "items are done, failed or waiting, and the minutes left. With job, one job: its failed items and why they "
+        "failed, or with items all, every item with the document that it made (document_id), 100 at a time. It only "
+        "reads: to start, stop or retry a job, use propose_job_action. Use it when the user asks about work in the background, such "
+        "as 'is the conversion of my papers done?', or about the documents that a job added.",
         {
             "kind": {"type": "string", "description": "Only jobs of this kind, such as library_add"},
-            "job": {"type": "integer", "description": "The number of one job, for its failed items"},
+            "job": {"type": "string", "description": "One job: its number such as 3, its UUID, or the first 8 "
+                                                     "characters of its UUID"},
+            "items": {"type": "string", "enum": ["failed", "all"], "description": "With job: only the failed items "
+                                                                                 "(the default), or all"},
+            "cursor": {"type": "string", "description": "The cursor from the note of the last answer"},
         },
         (), (), list_jobs,
+    ),
+    Tool(
+        "edit_document_metadata", "Edit document metadata",
+        "Sets the title and metadata of documents, such as authors, year, journal and DOI. Never their content.",
+        "Set or remove the title and metadata of documents in the library: " + ", ".join(document_metadata.FIELDS) +
+        ". It never changes the content: the text, pages, pictures and tables stay as the converter made them, and "
+        "removing the title gives back the one it read. Use it when the user asks to give documents a title or "
+        "metadata, after reading what the document says with read_document: write only what the document shows. "
+        "Up to 50 documents at a time; list_assets shows their metadata. Give each author with "
+        "the affiliations that the document gives this author (by its numbers or marks), and references from its list "
+        "of references, often on its last pages.",
+        {
+            "documents": {
+                "type": "array", "description": "The documents and what to change in each",
+                "items": {
+                    "type": "object", "required": ["document"],
+                    "properties": {
+                        "document": {"type": "string", "description": "The document_id, such as fb2ffbbf_v1, or the UUID"},
+                        "set": {
+                            "type": "object", "description": "The fields to set, with their new values",
+                            "properties": {field: {**METADATA_TYPES[kind], "description": text}
+                                           for field, (kind, text) in document_metadata.FIELDS.items()},
+                        },
+                        "remove": {"type": "array", "items": {"type": "string", "enum": list(document_metadata.FIELDS)},
+                                   "description": "The fields to remove"},
+                    },
+                },
+            },
+        },
+        ("documents",), (), edit_document_metadata,
+    ),
+    Tool(
+        "propose_job_action", "Propose a job action",
+        "Proposes to start, cancel, stop, resume or retry a job, for the user to confirm.",
+        "Propose to start a job that waits for Start, cancel one that hasn't started, stop a running one, resume a "
+        "stopped one, or retry the failed items (and those to review) of one. It changes nothing: the user sees the "
+        "job with a button for it and Cancel. Use identify or list_jobs first, and say what the job is.",
+        {
+            "job": {"type": "string", "description": "The job: its number such as 3, its UUID, or the first 8 "
+                                                     "characters of its UUID"},
+            "action": {"type": "string", "enum": list(JOB_ACTIONS)},
+        },
+        ("job", "action"), (), propose_job_action,
+    ),
+    Tool(
+        "identify", "Identify an ID", "Tells what an ID is: a job, a collection, a document, a table or a session.",
+        "Find what an ID that the user gives stands for: a job, a collection, a document, a table or a session. "
+        "It takes a UUID such as c43bdddd-5e7a-4658-922d-10217bae6968, its first 8 characters, a reference such as "
+        "3f0c1a2b_v1, or a job number such as #3, and returns each match with its kind, name and the tool to use "
+        "next. Use it first whenever the user names something by an ID. It only reads.",
+        {"id": {"type": "string", "description": "The ID as the user gave it"}},
+        ("id",), (), identify,
+    ),
+    Tool(
+        "propose_collection_change", "Propose a collection change",
+        "Proposes documents and tables to add to a collection, or to take out of it, for the user to confirm.",
+        "Propose to add documents and tables to a collection, or to remove them from it: by their IDs, or all the "
+        "documents that a job added. It changes nothing: the user sees the list and clicks Add (or Remove) or Cancel. "
+        "With create true, a collection that doesn't exist yet is proposed with that name. Use identify first when "
+        "the user names a job, a collection or a document by an ID.",
+        {
+            "collection": {"type": "string", "description": "The name or the ID of the collection"},
+            "action": {"type": "string", "enum": ["add", "remove"], "description": "add (the default) or remove"},
+            "ids": {"type": "array", "items": {"type": "string"},
+                    "description": "Documents or tables: document_id or asset_id such as 3f0c1a2b_v1, or their UUIDs"},
+            "job": {"type": "string", "description": "A job whose documents to add: its number, UUID or first 8 "
+                                                     "characters of its UUID"},
+            "create": {"type": "boolean", "description": "True to propose a new collection of that name"},
+        },
+        ("collection",), (), propose_collection_change,
     ),
     Tool(
         "clear_map", "Clear map", "Removes the markers, circles and the highlighted place.",

@@ -34,7 +34,7 @@ from uuid import uuid4
 
 import duckdb
 
-from earth_explorer import paths
+from earth_explorer import document_metadata, paths
 from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
 from earth_explorer.settings import AppError
 from earth_explorer.store import pages, sources
@@ -282,6 +282,8 @@ def write_document_facts(db: sqlite3.Connection, key: dict[str, Any], origin: di
         "docling_core": details.get("docling_core") or package_version("docling-core"), "endpoint": details.get("endpoint"),
         "status": details.get("status", "success"),
         **({"job_no": details["job_no"], "ordinal": details["ordinal"]} if details.get("job_no") else {}),
+        # How it was made (plan of Docling's models, §3.6): only what the converter reported, else unknown.
+        **{name: details.get(name) for name in MADE_BY},
     })
     for ordinal, message in enumerate(details.get("warnings") or [], 1):
         insert(db, "conversion_warnings", {**key, "ordinal": ordinal, "message": str(message)[:500]})
@@ -301,7 +303,10 @@ FACT_TABLES = (
     ("table_versions", ""), ("table_columns", "ordinal"), ("column_options", "column_ordinal, ordinal"),
     ("searches", ""), ("search_tags", "ordinal"), ("search_kinds", "ordinal"), ("areas", "ordinal"),
     ("recipes", ""), ("recipe_inputs", "ordinal"), ("document_versions", ""), ("acquisitions", ""),
+    ("conversions", ""),
 )
+# The columns of conversions that say how a version was made, as the converter reported them.
+MADE_BY = ("pipeline", "model", "model_repo", "model_revision", "engine", "engine_version", "reported")
 
 
 def wikidata_kind(row: sqlite3.Row) -> dict[str, str]:
@@ -377,6 +382,12 @@ def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
         version["original_bytes"] = acquisition["bytes"]
     if document["pages"] is not None:
         version["pages"] = document["pages"]
+    # How it was made. The Docling Serve address stays in the catalogue.
+    if conversion := next(iter(facts["conversions"][key]), None):
+        version["conversion"] = {
+            name: conversion[name] for name in ("converter", "docling", "docling_core", "status", *MADE_BY)
+            if conversion[name] is not None
+        }
     return version
 
 
@@ -417,6 +428,7 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
             WHERE m.asset_id IN (SELECT value FROM json_each(?)) ORDER BY c.name_key""", (ids,)):
         memberships[member["asset_id"]].append(
             {"id": member["collection_id"], "name": member["name"], "path": member["path"]})
+    metadata = document_metadata.read(db, [row["asset_id"] for row in rows if row["kind"] == "document"])
     assets = []
     for row in rows:
         live = versions[row["asset_id"]]
@@ -428,6 +440,8 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
             "origin": origin_of(row, live, facts), "license": row["license"], "last_version": row["last_number"],
             "versions": [build(version, facts) for version in live],
             "collections": memberships[row["asset_id"]],
+            **({"metadata": {key: value for key, value in metadata.get(row["asset_id"], {}).items() if key != "title"},
+                "title_set": "title" in metadata.get(row["asset_id"], {})} if row["kind"] == "document" else {}),
         })
     return assets
 
@@ -435,13 +449,15 @@ def assemble(db: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, 
 def refresh_asset(db: sqlite3.Connection, asset_id: str) -> None:
     """The current version of an asset is its latest live one. An asset without one is in the trash.
 
-    A document has the title of its current version. A table version has no title of its own, so a table keeps its.
+    A document has the title of its current version, unless the user or a model gave it one (document_metadata.py). A table
+    version has no title of its own, so a table keeps its.
     """
     pages.raise_revision(db, "assets")
     db.execute("""
         UPDATE assets SET
           current_number = (SELECT max(number) FROM versions WHERE asset_id = ?1 AND state = 'live'),
           title = coalesce(
+            (SELECT json_extract(value, '$') FROM document_metadata WHERE asset_id = ?1 AND field = 'title'),
             (SELECT title FROM versions WHERE asset_id = ?1 AND state = 'live' ORDER BY number DESC LIMIT 1), title),
           updated = coalesce(
             (SELECT created FROM versions WHERE asset_id = ?1 AND state = 'live' ORDER BY number DESC LIMIT 1), updated),
@@ -529,6 +545,20 @@ def commit_move(db: sqlite3.Connection, operation: dict[str, Any]) -> None:
 
 # The folders in staging/ of conversions that run outside the store lock.
 CONVERTING = "convert_"
+
+
+PIPELINES = ("standard", "vlm", "simple", "import")
+
+
+def made_with(model: Any, pipeline: Any) -> tuple[str | None, str | None]:
+    """The filters of /library --model and --pipeline, checked. A model is named as Docling does, or as its CLI does."""
+    if model not in (None, ""):
+        if not isinstance(model, str) or len(model.strip()) > 100:
+            raise AppError("--model is the name of one of Docling's presets, such as granite_docling_v2_500m.")
+        model = model.strip().lower().replace("-", "_")
+    if pipeline not in (None, "") and pipeline not in PIPELINES:
+        raise AppError(f"--pipeline is one of {', '.join(PIPELINES)}.")
+    return model or None, pipeline or None
 
 
 class AssetStore:
@@ -1178,17 +1208,23 @@ class AssetStore:
     # Lists in pages, and one item by its reference
 
     def list_page(self, kind: str = STRUCTURED, cursor: Any = None, limit: Any = None,
-                  collection: str | None = None, query: Any = None) -> dict[str, Any]:
+                  collection: str | None = None, query: Any = None, model: Any = None,
+                  pipeline: Any = None) -> dict[str, Any]:
         """The assets of one kind, latest first, a page at a time. The first page also has the total count and size.
 
         The descriptions of collections are left out: they show with their collection. collection: only the members
         of the collection with this id. query: only the assets with this text in their title, their path or address,
-        or the name of a collection that they are in (case is ignored for A to Z).
+        or the name of a collection that they are in (case is ignored for A to Z). model and pipeline: only the
+        documents whose current version was converted with this preset, or this pipeline (plan of Docling's models,
+        §3.7).
         """
         query = query.strip()[:MAX_QUERY_LENGTH] if isinstance(query, str) else ""
+        model, pipeline = made_with(model, pipeline)
         name = f"assets:{kind}{':' + collection if collection else ''}"
         if query:
             name += f":q{hashlib.sha256(query.encode()).hexdigest()[:16]}"
+        if model or pipeline:
+            name += f":m{model or ''}:p{pipeline or ''}"
         size, key = pages.page_size(limit), ("updated", "asset_id")
         after = pages.decode(cursor, name, key)
         # Which assets: the same for the page and for the total.
@@ -1205,6 +1241,11 @@ class AssetStore:
                 " WHERE c.state = 'live' AND c.name LIKE ? ESCAPE '\\'))"
             )
             values += [pattern] * 3
+        for column, value in (("model", model), ("pipeline", pipeline)):
+            if value:
+                chosen += (f" AND EXISTS (SELECT 1 FROM conversions c WHERE c.asset_id = assets.asset_id"
+                           f" AND c.number = assets.current_number AND c.{column} = ?)")
+                values.append(value)
         condition, page_values = chosen, list(values)
         if after:
             condition += " AND (updated, asset_id) < (?, ?)"

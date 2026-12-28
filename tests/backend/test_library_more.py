@@ -248,6 +248,11 @@ class LibraryMoreTest(unittest.TestCase):
         box = tools.Toolbox(None, None, self.assets)
         reference = tools.reference(notes, old)
         self.assertIn(f"the document \"{old['title']}\" (document_id {reference}", models.screen_note(box, {"document": reference}))
+        # A picture or a table of it on its own: the model is told which one, and how to look at it.
+        note = models.screen_note(box, {"document": reference, "picture": 3})
+        self.assertIn("looking at picture 3 of this document", note)
+        self.assertIn("read_document and picture 3", note)
+        self.assertNotIn("looking at", models.screen_note(box, {"document": reference, "table": "3"}))
         self.assertEqual(tools.describe_document(box, *self.assets.resolve(reference, "unstructured"), 100)["title"], old["title"])
         self.assertEqual(box.document_title(reference), old["title"])
         self.assertEqual(box.document_title(tools.reference(notes, new)), "Bravo")
@@ -431,8 +436,15 @@ class LibraryMoreTest(unittest.TestCase):
         after = self.assets.read(notes["id"])
         self.assertEqual([version["number"] for version in after["versions"]], [1, 2])
         self.assertEqual(after["origin"], before["origin"])
+        # Each version says how it was made: added and reconverted with Docling's simple pipeline, in the app.
+        for version, converter in zip(after["versions"], ("app", "app"), strict=True):
+            made = version["conversion"]
+            self.assertEqual((made["converter"], made["pipeline"], made["reported"], made["status"]),
+                             (converter, "simple", "app", "success"))
+            self.assertTrue(made["docling"])
+            self.assertNotIn("model", made)
         item = next(iter(self.items(job_no, self.reconverting.describe_items).values()))
-        self.assertEqual((item["asset"], item["detail"]), (f"{notes['id'][:8]}_v2", "Markdown · version 1 · in the app"))
+        self.assertEqual((item["asset"], item["detail"]), (f"{notes['id'][:8]}_v2", "Markdown · version 1"))
         # A document that was added as a DCLX has nothing to convert again.
         kept = self.root / "kept"
         kept.mkdir()
@@ -441,6 +453,8 @@ class LibraryMoreTest(unittest.TestCase):
         job = self.run_job(self.add("~/papers/kept.dclx", again=True))
         self.assertEqual(job["state"], "done")
         imported = next(asset for asset in self.assets.all("unstructured") if asset["origin"].get("path", "").endswith("kept.dclx"))
+        self.assertEqual((imported["versions"][-1]["conversion"]["converter"], imported["versions"][-1]["conversion"]["pipeline"]),
+                         ("import", "import"))
         job_no = self.reconverting.create(self.jobs, {"ids": [imported["id"][:8]]})
         self.jobs.wait(job_no)
         self.assertEqual(self.jobs.read(job_no)["message"], "Nothing to do.")

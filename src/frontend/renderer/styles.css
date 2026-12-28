@@ -91,6 +91,11 @@ body {
   background: var(--accent);
 }
 
+.card-list[hidden],
+.row-details[hidden] {
+  display: none;
+}
+
 .model-list,
 .card-list {
   display: grid;
@@ -210,59 +215,9 @@ body {
   left: 1.05rem;
 }
 
-#sessions-view > * {
-  max-width: 1000px;
-}
-
-.sessions {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.86rem;
-}
-
-.sessions th,
-.sessions td {
-  border-bottom: 1px solid var(--border);
-  padding: 0.55rem 0.6rem;
-  text-align: left;
-  vertical-align: top;
-}
-
-.sessions th {
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.sessions td:nth-child(2) {
-  white-space: nowrap;
-}
-
-.sessions td:last-child {
-  overflow-wrap: anywhere;
-}
-
-.sessions tbody tr {
-  cursor: pointer;
-}
-
-.sessions tbody tr:hover {
-  background: #0f2342;
-}
-
-.page .session-id,
-.page .session-id:not(:disabled):hover {
-  background: none;
-  color: var(--accent);
-  padding: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.78rem;
-  text-align: left;
-}
-
-#session-details h3 {
-  margin: 0.6rem 0;
-  font-size: 0.95rem;
-  overflow-wrap: anywhere;
+.document-thumb.session-day {
+  font-size: 0.6rem;
+  text-align: center;
 }
 
 .session-json {
@@ -367,75 +322,53 @@ body {
   text-decoration: underline;
 }
 
-.models {
-  display: grid;
-  gap: 0.3rem;
-  margin: 0.3rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.model-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.2rem 0.75rem;
-  border-radius: 8px;
-  padding-right: 0.6rem;
-}
-
-.model-row:hover {
-  background: #0f2342;
-}
-
+/* Models, Services and Tools as rows of the Library. A model in use is marked; a heading for each server. */
 .model-row.active {
-  background: #19446f;
+  background: rgba(79, 195, 255, 0.1);
 }
 
-.page .model-choice,
-.page .model-choice:not(:disabled):hover {
-  flex: 1 1 260px;
+.document-thumb.model-number {
+  font-size: 0.8rem;
+}
+
+.document-thumb.model-number.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.document-thumb.job-mark.off {
+  font-size: 0.6rem;
+}
+
+.row-section + .row-section {
+  margin-top: 1.4rem;
+}
+
+.row-group {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.4rem;
+  margin-bottom: 0.3rem;
+}
+
+.row-group-title {
   display: flex;
-  gap: 0.75rem;
-  background: none;
-  color: var(--text);
-  text-align: left;
+  align-items: baseline;
+  gap: 0.8rem;
 }
 
-.page .model-choice:disabled {
-  opacity: 0.55;
-  cursor: default;
+.row-group-title h3 {
+  margin: 0;
+  font-size: 1rem;
 }
 
-.model-number {
-  min-width: 1.5rem;
-  color: var(--muted);
-  text-align: right;
+.row-group-title .server-actions {
+  margin-left: auto;
 }
 
-.model-name {
-  flex: 1;
+.row-group p {
+  margin: 0.2rem 0 0;
+  font-size: 0.82rem;
   overflow-wrap: anywhere;
-}
-
-.model-use {
-  color: #8fe0b0;
-  white-space: nowrap;
-}
-
-.model-about {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.badge {
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0.05rem 0.5rem;
-  color: var(--muted);
-  font-size: 0.76rem;
 }
 
 .thinking {
@@ -479,6 +412,35 @@ body {
 .server-form[hidden],
 .server-form [hidden] {
   display: none !important;
+}
+
+.metadata-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 1rem;
+}
+
+.metadata-fields .wide {
+  grid-column: 1 / -1;
+}
+
+/* A BibTeX entry in Details, to read and select. */
+.detail-table pre.bibtex {
+  margin: 0;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.rename-form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.rename-form input {
+  flex: 1;
+  min-width: 0;
 }
 
 .server-form h3 {
@@ -689,12 +651,6 @@ body {
   pointer-events: none;
 }
 
-.session-actions {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
 .msg.note {
   max-width: none;
   color: var(--muted);
@@ -758,6 +714,11 @@ body {
   margin: 0.4rem 0 0;
   color: var(--muted);
   font-size: 0.9rem;
+}
+
+.session-id code {
+  font-size: 0.85em;
+  user-select: all;
 }
 
 .session-bar {
@@ -1039,7 +1000,7 @@ body {
   font-size: 0.84rem;
 }
 
-.chat-form input,
+.chat-form textarea,
 .url-form input,
 .server-form input:not([type="checkbox"]) {
   min-width: 0;
@@ -1053,11 +1014,23 @@ body {
   outline: none;
 }
 
-.chat-form input:focus,
+.chat-form textarea:focus,
 .url-form input:focus,
 .server-form input:not([type="checkbox"]):focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(79, 195, 255, 0.2);
+}
+
+/* The message wraps and the box grows with it, up to a third of the window; then it scrolls. */
+.chat-form textarea {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  resize: none;
+  line-height: 1.4;
+  max-height: 33vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 .chat-form :disabled {
@@ -1080,8 +1053,327 @@ body {
   max-width: 1000px;
 }
 
-#asset-table h3 {
-  margin: 0.6rem 0 0.2rem;
+/* Details of a document, a table, a collection or a job (detail-view.js): folded below its bar. */
+.detail-about {
+  margin: 0.2rem 0 0.4rem;
+  font-size: 0.86rem;
+}
+
+.detail-about summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+/* Metadata, tables, pictures and Details of an open document: folded next to each other below its bar, like the
+   summary of a <details>. One opens at a time, in a panel that scrolls instead of pushing the viewer down. */
+.document-folds {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 1.4rem;
+  margin: 0.2rem 0 0.3rem;
+  font-size: 0.86rem;
+}
+
+.fold-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.6rem;
+}
+
+.page button.fold,
+.page button.fold:not(:disabled):hover {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  padding: 0;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.page button.fold:hover {
+  color: var(--text);
+}
+
+.fold::before {
+  content: "▸";
+  display: inline-block;
+  width: 1em;
+}
+
+.page button.fold[aria-expanded="true"] {
+  color: var(--text);
+}
+
+.fold[aria-expanded="true"]::before {
+  content: "▾";
+}
+
+.fold-panel {
+  font-size: 0.86rem;
+  max-height: 45vh;
+  overflow-y: auto;
+  margin-bottom: 0.4rem;
+}
+
+.fold-panel[hidden] {
+  display: none;
+}
+
+.fold-panel > p {
+  margin: 0.2rem 0 0.4rem;
+}
+
+.document-reference .long-value {
+  max-height: 6.2em;
+  overflow-y: auto;
+}
+
+.document-reference summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.author-line {
+  margin: 0;
+}
+
+.author-line sup {
+  color: var(--muted);
+  margin-left: 0.1em;
+}
+
+.author-line .orcid {
+  font-size: 0.75rem;
+}
+
+.affiliation-list {
+  margin: 0.2rem 0 0;
+  padding-left: 1.6rem;
+  color: var(--muted);
+}
+
+/* The tables and the pictures of a document, as tables: a number, a page, a short caption, and what to do. */
+.fold-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.fold-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-0);
+  color: var(--muted);
+  font-weight: normal;
+  text-align: left;
+  white-space: nowrap;
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.fold-table td {
+  padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.fold-table .fold-number,
+.fold-table .fold-size {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+/* A caption in at most two lines: the whole of it on hover. */
+.fold-table .fold-caption > div {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.fold-table td.fold-action {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.save-control input {
+  width: 16rem;
+}
+
+.fold-thumbnail img {
+  display: block;
+  width: 7rem;
+  height: 4.5rem;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 4px;
+}
+
+.page button.picture-open,
+.page button.picture-open:not(:disabled):hover {
+  padding: 0;
+  background: none;
+  border-radius: 4px;
+  cursor: zoom-in;
+}
+
+.page button.picture-open:focus-visible {
+  outline: 2px solid var(--accent);
+}
+
+.page button.text-button.page-link {
+  padding: 0;
+  font-size: inherit;
+}
+
+/* A picture or a table of a document on its own, below its bar. */
+.part-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.part-body {
+  padding: 0.6rem 0;
+  font-size: 0.9rem;
+}
+
+/* A picture on its own: in the middle, at least 40rem wide (or as wide as there is room), so that a small one such
+   as a logo is not a stamp, and at most as high as most of the window. Its shape stays: object-fit. */
+.part-picture {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.part-picture img {
+  display: block;
+  min-width: min(100%, 40rem);
+  max-width: 100%;
+  max-height: 72vh;
+  height: auto;
+  object-fit: contain;
+  background: #fff;
+  border-radius: 6px;
+}
+
+.part-picture figcaption,
+.part-caption {
+  margin: 0.6rem 0;
+  max-width: 60rem;
+}
+
+.part-picture figcaption,
+.part-picture + p {
+  text-align: center;
+}
+
+.part-table {
+  max-height: 75vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.fold-table.data-rows td {
+  font-variant-numeric: tabular-nums;
+}
+
+.fold-table tr.opening-row {
+  cursor: pointer;
+}
+
+.fold-table tr.opening-row:hover td {
+  background: rgba(79, 195, 255, 0.06);
+}
+
+.save-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.picture-label {
+  display: inline-block;
+  margin: 0 0.3rem 0.2rem 0;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+/* The authors in the metadata form: one row each. */
+.author-field {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.author-rows {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.author-row {
+  display: grid;
+  grid-template-columns: 8rem 9rem 10rem minmax(10rem, 1fr) auto auto auto auto;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.metadata-form .author-mark {
+  display: inline-flex;
+  flex-direction: row;
+  gap: 0.25rem;
+  align-items: center;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.reference-list {
+  margin: 0.3rem 0 0;
+  padding-left: 1.6rem;
+  max-height: 14rem;
+  overflow-y: auto;
+}
+
+/* Details as a table of names and values: the names in one narrow column, the values beside them. */
+.detail-table {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.2rem 1rem;
+  margin: 0.4rem 0 0.7rem;
+  padding: 0.5rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.detail-table dt {
+  color: var(--muted);
+}
+
+.detail-table dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+
+code.detail-id,
+code.row-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.92em;
+}
+
+code.row-id {
+  color: var(--muted);
+}
+
+.document-thumb.asset-rows {
+  font-size: 0.65rem;
 }
 
 .table-sql {
@@ -1444,18 +1736,6 @@ body {
   overflow-wrap: anywhere;
 }
 
-.document-tables {
-  margin-top: 0.5rem;
-  font-size: 0.86rem;
-}
-
-.document-tables summary {
-  cursor: pointer;
-}
-
-.document-table-list .asset-version input {
-  min-width: 16rem;
-}
 
 /* The DocLang viewer. */
 .document-viewer {
@@ -1468,66 +1748,74 @@ body {
   background: var(--bg-0);
 }
 
-/* An open document: the whole view, under one bar with the way back, the title and what to show. */
-#library-view.reading {
+/* A detail in any view (detail-view.js): the view's header, intro and forms make room for one bar with the way
+   back, the title, and what the detail can do. */
+.page.detailing > .page-header,
+.page.detailing > .page-intro,
+.page.detailing > .server-form {
+  display: none;
+}
+
+/* An open document: the whole view, under its bar. */
+#library-view.detailing {
   display: flex;
   flex-direction: column;
   padding: 0.6rem 0.9rem 0.9rem;
 }
 
-#library-view.reading > * {
+#library-view.detailing > * {
   max-width: none;
   width: 100%;
 }
 
-#library-view.reading > .library-header,
-#library-view.reading > .page-intro {
-  display: none;
-}
-
-#library-view.reading > #document-details:not([hidden]) {
+#library-view.detailing > #document-details:not([hidden]) {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
-#library-view.reading .document-viewer {
+#library-view.detailing .document-viewer {
   flex: 1;
   height: auto;
   min-height: 20rem;
   margin-top: 0.5rem;
 }
 
-.document-bar {
+.detail-bar {
   display: flex;
   align-items: center;
   gap: 0.7rem;
+  margin-bottom: 0.6rem;
 }
 
-.document-heading {
+.detail-bar .form-actions {
+  margin: 0;
+}
+
+.detail-heading {
   flex: 1;
   min-width: 0;
 }
 
-.document-heading h3,
-.document-heading .document-origin {
+.detail-heading h3,
+.detail-heading .detail-origin {
   margin: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.document-heading h3 {
+.detail-heading h3 {
   font-size: 0.98rem;
 }
 
-.document-heading .document-origin {
+.detail-heading .detail-origin {
   margin-top: 0.1rem;
   font-size: 0.8rem;
 }
 
-.page button.document-back {
+.page button.detail-back {
   flex: none;
   width: 1.9rem;
   height: 1.9rem;
@@ -1540,7 +1828,7 @@ body {
   line-height: 1;
 }
 
-.page button.document-back:not(:disabled):hover {
+.page button.detail-back:not(:disabled):hover {
   background: rgba(79, 195, 255, 0.12);
   color: var(--text);
 }
@@ -1585,25 +1873,83 @@ body {
   margin-left: 0.3rem;
 }
 
-.job progress {
+/* One job: its bar, the progress, the overview (folded after Start), and its files as rows of the Library. */
+.job-progress {
+  margin: 0.4rem 0 0.8rem;
+}
+
+.document-main .job-progress {
+  margin: 0.35rem 0 0;
+  max-width: 34rem;
+}
+
+.document-main .job-progress-text {
+  font-size: 0.82rem;
+}
+
+.job-progress progress {
   width: 100%;
+  height: 0.5rem;
   accent-color: var(--accent);
 }
 
-.job-items {
-  padding-left: 1.4rem;
+.job-progress p {
+  margin: 0.3rem 0 0;
 }
 
-.job-item {
+.job-progress-text {
+  font-variant-numeric: tabular-nums;
+}
+
+.job-overview {
+  margin: 0.4rem 0;
+}
+
+.job-overview p {
+  margin: 0.25rem 0;
+}
+
+.job-items-head {
   display: flex;
-  gap: 0.6rem;
   align-items: baseline;
-  padding: 0.15rem 0;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1rem;
+  border-bottom: 1px solid var(--border);
 }
 
-.job-item.failed .model-detail,
-.job-item.needs_review .model-detail {
+.job-items-head h4 {
+  margin: 0.4rem 0;
+  font-weight: 600;
+}
+
+/* The picture of a job or a file that has no page yet: how far it is, or a mark of its state. */
+.document-thumb.job-mark {
+  font-size: 0.75rem;
+}
+
+.document-thumb.job-mark.done {
+  color: #7ee2a8;
+}
+
+.document-thumb.job-mark.running {
+  color: var(--accent);
+}
+
+.document-thumb.job-mark.failed,
+.document-thumb.job-mark.needs_review,
+.document-thumb.job-mark.done_with_errors,
+.job-item-reason {
   color: #ffb3a7;
+}
+
+.job-item.waiting .document-title,
+.job-item.planned .document-title {
+  color: var(--muted);
+}
+
+.document-thumb.collection-count {
+  font-size: 0.75rem;
 }
 
 .job-formats {
@@ -1619,16 +1965,16 @@ body {
   margin: 0.3rem 0;
 }
 
-.job-card progress {
-  width: 100%;
-  accent-color: var(--accent);
+.job-card .job-progress {
+  margin: 0.4rem 0;
 }
 
 .source-path {
   overflow-wrap: anywhere;
 }
 
-.server-form textarea {
+.server-form textarea,
+.server-form select {
   min-width: 0;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -1640,7 +1986,8 @@ body {
   resize: vertical;
 }
 
-.server-form textarea:focus {
+.server-form textarea:focus,
+.server-form select:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(79, 195, 255, 0.2);
@@ -1727,6 +2074,11 @@ body {
   margin-top: 0.4rem;
 }
 
+.proposal-members {
+  margin: 0.2rem 0;
+  padding-left: 1.2rem;
+}
+
 .collection-proposal p {
   margin: 0.3rem 0;
 }
@@ -1767,12 +2119,19 @@ body {
   padding: 0.55rem 0.4rem;
   border-bottom: 1px solid rgba(164, 197, 255, 0.07);
   border-radius: 6px;
+}
+
+.document-row.opens {
   cursor: pointer;
 }
 
-.document-row:hover,
+.document-row.opens:hover,
 .document-row:focus-within {
   background: rgba(164, 197, 255, 0.06);
+}
+
+.document-title {
+  font-weight: 600;
 }
 
 .page button.document-title {
@@ -1925,7 +2284,7 @@ body {
   overflow-wrap: anywhere;
 }
 
-.chat-form input.dropping {
+.chat-form textarea.dropping {
   outline: 1.5px dashed var(--accent);
   outline-offset: 1px;
   background: rgba(79, 195, 255, 0.07);
@@ -1987,4 +2346,12 @@ body {
 
 .job-card-links button:hover {
   text-decoration: underline;
+}
+
+/* Continue, under an answer that stopped at the most steps with tools. */
+.msg.continue-answer {
+  align-self: flex-start;
+  padding: 0;
+  background: none;
+  border: none;
 }

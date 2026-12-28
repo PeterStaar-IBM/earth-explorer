@@ -2,7 +2,7 @@
 // Sessions that aren't on screen keep working, and are up to date when they are shown again.
 function createConversation({
   id, title = null, started = false, call, debug, onChange, onMap, onTable, onDocument, onChart, onCollection,
-  home = () => "", screen = () => null,
+  onLibraryChanged, onContinue, home = () => "", screen = () => null,
 }) {
   const element = document.createElement("section");
   element.className = "chat-log";
@@ -100,6 +100,23 @@ function createConversation({
     return bubble;
   }
 
+  // An answer stopped at the most steps with tools: a button lets it go on, with as many steps again.
+  function addContinue(steps) {
+    const note = document.createElement("div");
+    note.className = "msg continue-answer";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "text-button";
+    button.textContent = "Continue";
+    button.title = `Let the model go on, with up to ${steps} more steps with tools`;
+    button.addEventListener("click", () => {
+      button.disabled = true;
+      onContinue?.();
+    });
+    note.append(button);
+    element.append(note);
+  }
+
   function addMessage(text, role = "bot") {
     addBubble(text, role);
     element.scrollTop = element.scrollHeight;
@@ -176,6 +193,10 @@ function createConversation({
           open.textContent = "Open document";
           open.addEventListener("click", () => onDocument?.(output.document_id));
           step.append(open);
+        } else if (output?.job_proposal && Number.isInteger(output.job_proposal.job)) {
+          step.append(drawJobProposal(output.job_proposal, restored));
+        } else if (Array.isArray(output?.proposal?.members)) {
+          step.append(drawMembersProposal(output.proposal, restored));
         } else if (output?.proposal && typeof output.proposal.collection === "string") {
           step.append(drawProposal(output.proposal, restored));
         }
@@ -254,6 +275,116 @@ function createConversation({
     return box;
   }
 
+  // An action on a job that a model proposed: nothing changes until the button is clicked. Start sends the revision
+  // of the overview that the model read, so a job whose overview changed since then is not started.
+  function drawJobProposal({ job, name, action, verb, revision, detail }, restored) {
+    const box = document.createElement("div");
+    box.className = "collection-proposal";
+    const label = `${verb} job #${job} “${name}”${detail ? ` (${detail})` : ""}`;
+    const actions = document.createElement("p");
+    box.append(actions);
+    if (restored) {
+      actions.className = "model-detail";
+      actions.textContent = `Proposed: ${label}.`;
+      return box;
+    }
+    const apply = document.createElement("button");
+    apply.type = "button";
+    apply.textContent = label;
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "text-button";
+    cancel.textContent = "Cancel";
+    actions.append(apply, " · ", cancel);
+    cancel.addEventListener("click", () => {
+      actions.replaceChildren("Nothing changed.");
+    });
+    apply.addEventListener("click", async () => {
+      apply.disabled = true;
+      cancel.disabled = true;
+      try {
+        const changed = await call("changeJob", action, job, action === "start" ? revision : undefined);
+        const done = `Job #${job} is ${String(changed.state).replaceAll("_", " ")}.`;
+        actions.replaceChildren(done);
+        record({ type: "app", text: done });
+      } catch (error) {
+        apply.disabled = false;
+        cancel.disabled = false;
+        actions.append(` ${error.message}`);
+      }
+    });
+    return box;
+  }
+
+  // Documents and tables that a model proposed to add to a collection, or to take out: nothing changes until the
+  // button is clicked. A collection that doesn't exist yet is made first.
+  function drawMembersProposal({ collection, name, create, action, members, what: counted }, restored) {
+    const box = document.createElement("div");
+    box.className = "collection-proposal";
+    const list = document.createElement("ul");
+    list.className = "model-detail proposal-members";
+    for (const { title } of members.slice(0, 12)) {
+      const item = document.createElement("li");
+      item.textContent = title;
+      list.append(item);
+    }
+    if (members.length > 12) {
+      const item = document.createElement("li");
+      item.textContent = `and ${members.length - 12} more`;
+      list.append(item);
+    }
+    const what = counted || `${members.length} ${members.length === 1 ? "document or table" : "documents and tables"}`;
+    const actions = document.createElement("p");
+    box.append(list, actions);
+    const verb = action === "remove" ? `Remove ${what} from “${name}”` : `Add ${what} to ${create ? "a new collection " : ""}“${name}”`;
+    if (restored) {
+      actions.className = "model-detail";
+      actions.textContent = `Proposed: ${verb}.`;
+      return box;
+    }
+    const apply = document.createElement("button");
+    apply.type = "button";
+    apply.textContent = verb;
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.className = "text-button";
+    cancel.textContent = "Cancel";
+    actions.append(apply, " · ", cancel);
+    cancel.addEventListener("click", () => {
+      actions.replaceChildren("Nothing changed.");
+    });
+    apply.addEventListener("click", async () => {
+      apply.disabled = true;
+      cancel.disabled = true;
+      try {
+        let target = collection;
+        if (create && !target) {
+          target = (await call("changeCollection", { action: "new", name })).id.slice(0, 8);
+        }
+        let changed = null;
+        const ids = members.map(({ id }) => id);
+        // At most 500 at a time, as the backend takes them.
+        for (let start = 0; start < ids.length; start += 500) {
+          changed = await call("changeCollection", { action, collection: target, ids: ids.slice(start, start + 500) });
+        }
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "text-button";
+        open.textContent = "Open the collection";
+        open.addEventListener("click", () => onCollection?.(changed.id.slice(0, 8)));
+        const done = `${action === "remove" ? "Removed" : "Added"} ${what}. “${changed.name}” now has `
+          + `${changed.documents} document${changed.documents === 1 ? "" : "s"} and ${changed.tables} table${changed.tables === 1 ? "" : "s"}.`;
+        actions.replaceChildren(`${done} `, open);
+        record({ type: "app", text: done });
+      } catch (error) {
+        apply.disabled = false;
+        cancel.disabled = false;
+        actions.append(` ${error.message}`);
+      }
+    });
+    return box;
+  }
+
   // Returns a function that tells whether this search is still wanted.
   function beginSearch() {
     const search = ++latestSearch;
@@ -303,6 +434,8 @@ function createConversation({
       updateChat(() => step.finish(summary, ok, output, false, shown));
     }
 
+    // The name of each tool call, by its id.
+    const toolNames = new Map();
     function handle(event) {
       if (event.thinking) {
         if (!thinking) {
@@ -328,6 +461,7 @@ function createConversation({
         bubble = null;
         work = event.tool.title;
         setStatus(`${work}…`);
+        toolNames.set(event.tool.id, event.tool.name);
         updateChat(() => steps.set(event.tool.id, addStep(event.tool)));
       } else if (event.status) {
         work = event.status.replace(/…$/, "");
@@ -338,9 +472,15 @@ function createConversation({
       } else if (event.tool_result) {
         const { id: stepId, summary, ok, content, shown } = event.tool_result;
         finishStep(stepId, summary, ok, JSON.parse(content), shown);
+        // The model changed the title or metadata of documents: an open document shows them at once.
+        if (ok && toolNames.get(stepId) === "edit_document_metadata") {
+          onLibraryChanged?.();
+        }
         setStatus(`Waiting for ${model}…`);
       } else if (event.chart) {
         updateChat(() => [...steps.values()].at(-1)?.addChart(event.chart));
+      } else if (event.stopped) {
+        updateChat(() => addContinue(event.stopped.steps));
       } else {
         // The main process saves this in the session log.
         changeMap(event);
@@ -396,6 +536,9 @@ function createConversation({
         steps.set(entry.id, addStep(entry));
       } else if (entry.type === "chart") {
         steps.get(entry.id)?.addChart(entry.chart);
+      } else if (entry.type === "stopped") {
+        bubble = null;
+        addContinue(entry.steps);
       } else if (entry.type === "tool_result") {
         steps.get(entry.id)?.finish(entry.summary, entry.ok, entry.output, true, entry.shown);
       } else if (entry.type === "tool") {

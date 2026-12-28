@@ -7,6 +7,7 @@ tests that need no models run: the others are skipped.
 import asyncio
 import http.server
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -21,6 +22,7 @@ from earth_explorer import library_add, pdf_models, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import LibraryAdd, route_for, time_text
+from earth_explorer.store import sources
 from earth_explorer.workers import Worker, worker_environment
 
 MODELS = pdf_models.missing() is None
@@ -82,6 +84,58 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(time_text(600), "about 5 minutes")
 
 
+def default_vlm():
+    """The choice for granite_docling_v2_500m, the default preset (npm run setup -- --vlm), when it runs without an
+    installation: with MLX, or with transformers if EARTH_EXPLORER_TEST_VLM is 1, as that takes minutes. Else None."""
+    from earth_explorer import vlm_models
+
+    try:
+        choice = vlm_models.choose(vlm_models.DEFAULT)
+    except Exception:  # Not downloaded, or Docling's VLM packages not installed.
+        return None
+    if choice.install:
+        choice = choice.fallback
+    if choice and choice.engine == "transformers" and os.environ.get("EARTH_EXPLORER_TEST_VLM") != "1":
+        return None
+    return choice
+
+
+DEFAULT_VLM = default_vlm()
+
+
+@unittest.skipUnless(DEFAULT_VLM, "granite_docling_v2_500m is not ready with MLX: run npm run setup -- --vlm, or set "
+                                  "EARTH_EXPLORER_TEST_VLM=1 to test it with transformers")
+class VlmTest(unittest.TestCase):
+    """A real conversion with a vision-language model (plan of Docling's models, step 4)."""
+
+    def test_a_pdf_and_an_image_with_one_model(self):
+        from earth_explorer import converter
+
+        folder = Path(tempfile.mkdtemp())
+        samples.pdf(folder / "report.pdf")
+        samples.scanned_pdf(folder / "scan.pdf")
+        import pypdfium2
+
+        document = pypdfium2.PdfDocument(str(folder / "scan.pdf"))
+        document[0].render(scale=1.5).to_pil().save(folder / "scan.png")
+        document.close()
+        model = DEFAULT_VLM.request()
+        with mock.patch.object(pdf_models, "missing", return_value="The standard models are not needed."):
+            pdf = converter.convert_file(folder / "report.pdf", "pdf", folder / "report.dclx", model=model)
+            image = converter.convert_file(folder / "scan.png", "image", folder / "scan.dclx", model=model)
+        for found in (pdf, image):
+            self.assertEqual((found["pipeline"], found["model"], found["engine"], found["model_revision"]),
+                             ("vlm", "granite_docling_v2_500m", DEFAULT_VLM.engine, DEFAULT_VLM.revision))
+            self.assertTrue(found["engine_version"])
+        self.assertEqual((pdf["pages"], image["pages"]), (2, 1))
+        with zipfile.ZipFile(folder / "report.dclx") as archive:
+            self.assertTrue({"pages/1.png", "pages/2.png"} <= set(archive.namelist()))
+            self.assertIn("Basin", archive.read("document.xml").decode())
+        # One converter, and one pipeline with one model, for the PDF and the image.
+        used = converter.vlm_converter(**model)
+        self.assertEqual(len(used.initialized_pipelines), 1)
+
+
 @unittest.skipUnless(MODELS, NO_MODELS)
 class PdfTest(unittest.TestCase):
     worker: Worker
@@ -133,9 +187,77 @@ class PdfTest(unittest.TestCase):
         self.assertEqual(set(found), {"Tarim Basin", "Scanned report on the Tarim Basin"})
         report = found["Tarim Basin"]["versions"][-1]
         self.assertEqual((report["format"], report["pages"]), ("pdf", 2))
+        # The standard pipeline, with the layout model and the commit of its weights.
+        made = report["conversion"]
+        self.assertEqual((made["converter"], made["pipeline"], made["model_repo"], made["reported"]),
+                         ("app_models", "standard", "docling-project/docling-layout-heron", "app"))
+        self.assertEqual(made["model_revision"], pdf_models.revision_of(pdf_models.LAYOUT))
+        self.assertRegex(made["model_revision"], r"^[0-9a-f]{40}$")
         with zipfile.ZipFile(self.assets.document_path(found["Tarim Basin"], report)) as archive:
             self.assertTrue({"pages/1.png", "pages/2.png"} <= set(archive.namelist()))
             self.assertIn("Junggar Basin", archive.read("document.xml").decode())
+
+    def test_known_pdfs_are_linked_without_models(self):
+        # A link needs no converter: content that is in the library is linked even when no model can read PDFs. Only
+        # the files that must be converted are skipped (plan of Docling's models, step 1).
+        adding = LibraryAdd(self.assets, self.worker)
+        jobs = Jobs(self.assets.catalogue, [adding.kind])
+        jobs.start_runner()
+        self.addCleanup(jobs.close)
+
+        def add(*given, **options):
+            job_no = adding.create(jobs, {"sources": list(given), **options}, "session-1")
+            jobs.wait(job_no)
+            items = {item["label"]: item for item in jobs.items_page(job_no, limit=100,
+                                                                    describe=adding.describe_items)["items"]}
+            return job_no, items
+
+        def run(job_no):
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            jobs.wait(job_no, seconds=300)
+            return jobs.read(job_no)
+
+        report = self.papers / "report.pdf"
+        samples.pdf(report)
+        self.assertEqual(run(add(str(report))[0])["state"], "done")
+        copies = self.root / "user" / "copies"
+        copies.mkdir()
+        shutil.copy(report, copies / "report copy.pdf")
+        # Two copies of a PDF that is not in the library: both need a converter, also the second.
+        other = report.read_bytes() + b"% another PDF\n"
+        for name in ("new.pdf", "new again.pdf"):
+            (copies / name).write_bytes(other)
+        with mock.patch.object(library_add.pdf_models, "missing", return_value="PDFs need Docling's models."):
+            job_no, items = add("~/copies")
+            self.assertEqual({name: (item["state"], item["reason"]) for name, item in items.items()}, {
+                "report copy.pdf": ("planned", "Already in the library as “Tarim Basin”."),
+                "new.pdf": ("skipped", "PDFs need Docling's models."),
+                "new again.pdf": ("skipped", "PDFs need Docling's models."),
+            })
+            self.assertEqual((run(job_no)["state"], jobs.read(job_no)["counts"]), ("done", {"done": 1, "skipped": 2}))
+            # Unchanged, into a collection: linked. With --again it must be converted: no converter.
+            job_no, items = add(str(report), collection="Basins")
+            self.assertEqual(items["report.pdf"]["state"], "planned")
+            self.assertEqual(run(job_no)["state"], "done")
+            _, items = add(str(report), again=True)
+            self.assertEqual((items["report.pdf"]["state"], items["report.pdf"]["reason"]),
+                             ("skipped", "PDFs need Docling's models."))
+        [document] = self.assets.list_page("unstructured")["assets"]
+        with self.assets.catalogue.reading() as db:
+            self.assertEqual(len(sources.sources_of(db, document["id"])), 2)
+        self.assertEqual(adding.collections.read("Basins")["documents"], 1)
+
+        # A link whose document is gone at Start must be converted, and only Docling in the app may do it.
+        shutil.copy(report, copies / "third copy.pdf")
+        with mock.patch.object(library_add.pdf_models, "missing", return_value="PDFs need Docling's models."):
+            job_no, items = add(str(copies / "third copy.pdf"))
+            self.assertEqual(items["third copy.pdf"]["state"], "planned")
+            with mock.patch.object(self.assets, "link_source", return_value=sources.Decision("new")):
+                self.assertEqual(run(job_no)["state"], "failed")
+        failed = jobs.items_page(job_no, limit=10, describe=adding.describe_items)["items"][0]
+        self.assertEqual((failed["state"], failed["reason"]), (
+            "failed", "It was planned as a link, but now it must be converted, and Docling in the app can't. "
+                      "PDFs need Docling's models."))
 
     def read(self, box, url):
         async def call():

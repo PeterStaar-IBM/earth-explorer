@@ -13,6 +13,15 @@
 - **Ask for many places at once:** with a model, try `show the airports in Switzerland`
 - **Mine PDFs for places:** optional command-line tools extract location names from documents
 
+> [!WARNING]
+> **This code depends on three pull requests that are not merged yet.** It is pinned to their branches, so a forced push or a deleted branch upstream breaks `npm run setup`. Once each is merged, move its pin to a release (or the merge commit):
+>
+> | Pull request | What Earth Explorer needs from it | Pinned in |
+> | --- | --- | --- |
+> | [docling-project/docling#6042](https://github.com/docling-project/docling/pull/6042) | Flat documents, with the same inline content and section levels in all backends | `src/backend/pyproject.toml` (`docling`, `docling-slim`: branch `fix/flat-document-structure`) |
+> | [docling-project/docling-core#1184](https://github.com/docling-project/docling-core/pull/1184) | Notes and paragraphs kept in place when a document is flattened | `src/backend/pyproject.toml` (`docling-core`: branch `fix/flatten-keep-heading-notes`) |
+> | [doclang-project/viewer#62](https://github.com/doclang-project/viewer/pull/62) | The `reveal` message, to show a table or picture of a document, and answers to a host on a `file://` page | `src/scripts/fetch-doclang-viewer.sh` (`COMMIT`, branch `host-reveal`) |
+
 ## Quick start
 
 You need [Node.js](https://nodejs.org/) 26.14 or a later 26.x release, and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.13 or later. uv takes care of Python for you.

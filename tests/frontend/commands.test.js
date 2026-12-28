@@ -100,7 +100,7 @@ test("/jobs and /library have subcommands", () => {
   }
   for (const action of ["show", "start", "cancel", "stop", "resume", "retry"]) {
     assert.deepEqual(parseInput(`/jobs ${action} 12`), { name: "jobs", subcommand: action, argument: "12" });
-    assert.match(parseInput(`/jobs ${action}`).error, new RegExp(`^Usage: /jobs ${action} <number>$`));
+    assert.match(parseInput(`/jobs ${action}`).error, new RegExp(`^Usage: /jobs ${action} <number or UUID>$`));
   }
   assert.deepEqual(parseInput("/jobs show #7"), { name: "jobs", subcommand: "show", argument: "#7" });
   for (const input of ["/library", "/documents", "/library list"]) {
@@ -126,6 +126,10 @@ test("/library add takes quoted paths and options", () => {
   assert.throws(() => libraryRequest("~/a --fast"), /Unknown option --fast/);
   assert.throws(() => libraryRequest("~/a --only"), /--only needs a value/);
   assert.throws(() => libraryRequest("--flat"), /Give a file or folder/);
+  // The model of Docling for PDFs and images: the backend checks the name.
+  assert.deepEqual(libraryRequest("~/a --model granite-docling-v2-2b"), { sources: ["~/a"], model: "granite-docling-v2-2b" });
+  assert.deepEqual(libraryRequest("~/a --model=granite_docling_v2_500m").model, "granite_docling_v2_500m");
+  assert.throws(() => libraryRequest("~/a --model"), /--model needs a value, such as --model granite_docling_v2_500m/);
 });
 
 test("/collections has subcommands, and takes a quoted name first", () => {
@@ -160,6 +164,11 @@ test("/library delete and /library reconvert take ids, --version and --via", () 
   assert.deepEqual(documentRequest("08ea0d35 --via=app", true), { ids: ["08ea0d35"], via: "app" });
   assert.throws(() => documentRequest("08ea0d35 --via app"), /Unknown option --via/);
   assert.throws(() => documentRequest("08ea0d35 --via cloud", true), /--via is app or service/);
+  assert.deepEqual(documentRequest("08ea0d35 --model granite-docling-v2-2b --again", true),
+    { ids: ["08ea0d35"], model: "granite-docling-v2-2b", again: true });
+  assert.throws(() => documentRequest("08ea0d35 --model --again", true), /--model needs a value/);
+  // Delete takes neither.
+  assert.throws(() => documentRequest("08ea0d35 --model x"), /Unknown option --model/);
   assert.throws(() => documentRequest("08ea0d35 --version two"), /--version needs the number/);
   assert.throws(() => documentRequest("--version 2"), /Give the id of a document/);
 });
@@ -190,4 +199,36 @@ test("a dropped path goes in quotes when it has a space, so that /library add re
   assert.deepEqual(paths.map(quotePath),
     ["/data/1996", '"/data/Geo96 Abstracts.pdf"', `"/data/it's here"`, `'/data/"quoted" name'`]);
   assert.deepEqual(libraryRequest(paths.map(quotePath).join(" ")).sources, paths);
+});
+
+test("--model completes with the presets of this computer, and /library list filters", () => {
+  const { listRequest } = require("../../src/frontend/renderer/commands.js");
+  const presets = [
+    { preset: "granite_docling_v2_500m", engine: "mlx", install: true },
+    { preset: "granite_docling_v2_2b", engine: "mlx", install: false },
+    { preset: "smoldocling", engine: "transformers", install: false },
+  ];
+  assert.deepEqual(suggestCommands("/library add ~/a --model ", presets).map(({ text }) => text),
+    ["/library add ~/a --model granite_docling_v2_500m ", "/library add ~/a --model granite_docling_v2_2b ",
+      "/library add ~/a --model smoldocling "]);
+  // The CLI's spelling, and the descriptions.
+  assert.deepEqual(suggestCommands("/library reconvert 08ea0d35 --model granite-docling-v2-2", presets)
+    .map(({ text, description }) => [text, description]),
+  [["/library reconvert 08ea0d35 --model granite_docling_v2_2b ", "MLX"]]);
+  assert.equal(suggestCommands("/library add ~/a --model=s", presets)[0].description, "transformers");
+  assert.equal(suggestCommands("/library add ~/a --model g", presets)[0].description,
+    "MLX: the job installs mlx-vlm first");
+  assert.deepEqual(suggestCommands("/library --model gr", presets).length, 2);
+  // Not after another option, nor without presets.
+  assert.deepEqual(suggestCommands("/library add ~/a --only ", presets), []);
+  assert.deepEqual(suggestCommands("/library add ~/a --model "), []);
+  // /library list, and options right after /library.
+  assert.deepEqual(parseInput("/library --model granite_docling_v2_2b"),
+    { name: "library", subcommand: "list", argument: "--model granite_docling_v2_2b" });
+  assert.deepEqual(parseInput("/library list --pipeline vlm"), { name: "library", subcommand: "list", argument: "--pipeline vlm" });
+  assert.deepEqual(parseInput("/library"), { name: "library", subcommand: "list", argument: "" });
+  assert.deepEqual(listRequest("--model granite-docling-v2-2b --pipeline=vlm"), { model: "granite-docling-v2-2b", pipeline: "vlm" });
+  assert.deepEqual(listRequest(""), {});
+  assert.throws(() => listRequest("--model"), /--model needs a value/);
+  assert.throws(() => listRequest("--flat"), /Unknown option --flat. Use --model or --pipeline/);
 });

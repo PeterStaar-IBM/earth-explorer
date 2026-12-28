@@ -217,7 +217,10 @@ function startBackend(root, home = dataHome(root)) {
     editAsset: (asset, columns, rows) => request("/api/assets/edit", { asset, columns, rows }),
     copyAsset: (asset) => request("/api/assets/copy", { asset }),
     deleteAsset: (id, version) => request("/api/assets/delete", { id, version }),
-    library: (cursor, collection, query) => request(`/api/library${pageQuery(cursor, { collection, query })}`),
+    library: (cursor, collection, query, model, pipeline) =>
+      request(`/api/library${pageQuery(cursor, { collection, query, model, pipeline })}`),
+    // The presets that --model can use on this computer, for the completion and /services.
+    vlmModels: () => request("/api/vlm-models"),
     // Collections of documents and tables, named by their name or short id.
     collections: (cursor, topic) => request(`/api/collections${pageQuery(cursor, { topic })}`),
     collectionMembers: (collection, cursor, kind) =>
@@ -229,8 +232,10 @@ function startBackend(root, home = dataHome(root)) {
     viewDocument: (reference) => request("/api/library/view", { reference }),
     thumbnail: (reference) => request("/api/library/thumbnail", { reference }),
     picture: (reference, number) => request("/api/library/picture", { reference, number }),
+    tableRows: (reference, table) => request("/api/library/table-rows", { reference, table }),
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),
     deleteDocument: (id, version) => request("/api/library/delete", { id, version }),
+    editMetadata: (document, set, remove) => request("/api/library/metadata", { document, set, remove }),
     useModel: (name) => request("/api/models/use", { name }),
     // Background work (jobs.py): a page of jobs, one job, a page of its items, and a change.
     jobs: (kind, cursor, hidden) => request(`/api/jobs?${new URLSearchParams({
@@ -254,12 +259,15 @@ function startBackend(root, home = dataHome(root)) {
   };
 }
 
-// A job number for a path: never anything else.
+// A job for a path: its number, or its UUID or the first 8 characters of it. Never anything else.
 function jobNumber(number) {
-  if (!Number.isInteger(number) || number < 1) {
-    throw new Error("Give the number of a job, such as 12.");
+  if (Number.isInteger(number) && number >= 1) {
+    return number;
   }
-  return number;
+  if (typeof number === "string" && /^[0-9a-f]{8}[0-9a-f-]{0,28}$/i.test(number)) {
+    return number.toLowerCase();
+  }
+  throw new Error("Give the number of a job, such as 12, or its UUID.");
 }
 
 // The page of a list after the cursor, or its first page; with filters such as a collection, when they are text.

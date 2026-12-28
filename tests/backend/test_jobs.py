@@ -4,9 +4,12 @@ import asyncio
 import json
 import os
 import tempfile
+import sqlite3
 import threading
 import time
 import unittest
+import uuid
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -15,7 +18,7 @@ from earth_explorer import jobs as jobs_module
 from earth_explorer import tools
 from earth_explorer.jobs import ItemFailed, Jobs, Kind, add_item
 from earth_explorer.settings import AppError
-from earth_explorer.store import pages
+from earth_explorer.store import database, pages
 from earth_explorer.store.database import Catalogue
 
 
@@ -39,6 +42,11 @@ class FakeWork:
         )
 
     def plan(self, jobs, job_no):
+        # A test gives the request right after create(), and the runner may scan before that: wait for it.
+        for _ in range(200):
+            if job_no in self.requests:
+                break
+            time.sleep(0.01)
         request = self.requests[job_no]
         if request == "fail":
             raise AppError("The folder is gone.")
@@ -128,6 +136,68 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.jobs.wait(job_no), "done")
         self.assertEqual(self.item_states(job_no), ["done", "done", "skipped"])
         self.assertEqual(sorted(ordinal for _, ordinal, _ in self.work.ran), [1, 2])
+
+    def test_each_job_has_a_uuid_besides_its_number(self):
+        first, second = self.ask(["a"]), self.ask(["b"])
+        ids = [self.jobs.read(job_no)["id"] for job_no in (first, second)]
+        self.assertEqual([str(uuid.UUID(id_)) for id_ in ids], ids)
+        self.assertNotEqual(*ids)
+        self.assertEqual(self.jobs.list_page(None, None, None, False)["jobs"][0]["id"], ids[1])
+
+    def test_a_job_is_found_by_its_number_or_uuid(self):
+        job_no = self.ask(["a"])
+        job_id = self.jobs.read(job_no)["id"]
+        for reference in (job_no, str(job_no), f"#{job_no}", job_id, job_id[:8], job_id[:8].upper(), job_id[:13]):
+            self.assertEqual(self.jobs.find(reference), job_no)
+        for reference in ("nothing", "abc", None, "abcdefg", "abcdefgh"):
+            with self.assertRaises(AppError):
+                self.jobs.find(reference)
+        with self.assertRaisesRegex(AppError, "There is no job"):
+            self.jobs.find("00000000")
+
+    def test_a_job_gets_a_name_for_people_when_its_scan_ends(self):
+        named = threading.Event()
+        asked = []
+
+        def namer(found):
+            asked.append(found)
+            named.set()
+            return "Things to do"
+
+        self.work.kind.name_facts = lambda db, job_no: {"job": job_no}
+        jobs = Jobs(self.catalogue, [self.work.kind, self.other.kind], namer=namer)
+        jobs.start_runner()
+        self.addCleanup(jobs.close)
+        job_no = jobs.create(self.work.name, "Things")
+        self.work.requests[job_no] = ["a"]
+        jobs.wake()
+        self.assertEqual(jobs.wait(job_no), "waiting_for_start")
+        self.assertTrue(named.wait(5))
+        for _ in range(50):
+            if jobs.read(job_no)["name"]:
+                break
+            time.sleep(0.05)
+        self.assertEqual((jobs.read(job_no)["name"], asked), ("Things to do", [{"job": job_no, "dry_run": False}]))
+
+    def test_migration_15_gives_the_jobs_from_before_a_uuid(self):
+        sql = (database.MIGRATIONS / "0015_job_ids.sql").read_text()
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE jobs (job_no INTEGER PRIMARY KEY)")
+            db.executemany("INSERT INTO jobs VALUES (?)", [(n,) for n in range(1, 51)])
+            db.executescript(sql)
+            ids = [row[0] for row in db.execute("SELECT job_id FROM jobs")]
+            self.assertEqual(len(set(ids)), 50)
+            for id_ in ids:
+                self.assertEqual(uuid.UUID(id_).version, 4)
+                self.assertEqual(str(uuid.UUID(id_)), id_)
+            # A job saved without a UUID gets one; none loses or changes it.
+            db.execute("INSERT INTO jobs (job_no) VALUES (51)")
+            [added] = db.execute("SELECT job_id FROM jobs WHERE job_no = 51").fetchone()
+            for change in ("NULL", "'other'"):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    db.execute(f"UPDATE jobs SET job_id = {change} WHERE job_no = 51")
+        self.assertEqual(uuid.UUID(added).version, 4)
+        self.assertNotIn(added, ids)
 
     def test_every_kind_waits_for_start(self):
         job_no = self.ask(["a"], self.other)
@@ -312,6 +382,19 @@ class JobsTest(unittest.TestCase):
         self.assertEqual(self.jobs.wait(job_no, ("cancelled",)), "cancelled")
         self.assertEqual(self.jobs.read(job_no)["message"], "Not started within 24 hours.")
 
+    def test_a_second_scan_of_a_scanned_job_changes_nothing(self):
+        # The runner reads the scanning jobs, then checks the ones in progress: a scan that ends in between was given
+        # out again, added its items twice, and failed the job (IntegrityError). It must change nothing.
+        job_no = self.ask(["a", "b"])
+        self.assertEqual(self.jobs.wait(job_no), "waiting_for_start")
+        self.jobs.scan(job_no)
+        job = self.jobs.read(job_no)
+        self.assertEqual((job["state"], job["counts"]), ("waiting_for_start", {"planned": 2}))
+        # A scan that fails after the job left scanning does not fail it either.
+        self.work.requests[job_no] = "fail"
+        self.jobs.scan(job_no)
+        self.assertEqual(self.jobs.read(job_no)["state"], "waiting_for_start")
+
     def test_lists_in_pages(self):
         numbers = [self.ask(["a"]) for _ in range(3)] + [self.ask(["a"], self.other)]
         for job_no in numbers:
@@ -330,7 +413,8 @@ class JobsTest(unittest.TestCase):
             self.jobs.read(999)
         # Clear finished jobs hides them in the views; they stay.
         self.jobs.cancel(numbers[0])
-        self.assertEqual(self.jobs.hide_finished(), 1)
+        states = [(job["number"], job["state"], job.get("message")) for job in self.jobs.list_page()["jobs"]]
+        self.assertEqual(self.jobs.hide_finished(), 1, states)
         self.assertNotIn(numbers[0], [job["number"] for job in self.jobs.list_page()["jobs"]])
         self.assertIn(numbers[0], [job["number"] for job in self.jobs.list_page(hidden=True)["jobs"]])
 
@@ -357,10 +441,41 @@ class JobsTest(unittest.TestCase):
         content, summary = asyncio.run(tools.list_jobs(box, {"job": job_no}, lambda _: None))
         self.assertEqual(content["failed_items"], [{"name": "item 2", "reason": "Docling could not convert this file."}])
         self.assertEqual(summary, f"Job #{job_no}: done with errors")
-        for wrong in ({"job": "1"}, {"kind": 3}):
+        # By its UUID or the start of it, as the user gives it in the chat, with every item and the document it made.
+        job_id = self.jobs.read(job_no)["id"]
+        for reference in (job_id, job_id[:8], str(job_no), f"#{job_no}"):
+            every, _ = asyncio.run(tools.list_jobs(box, {"job": reference, "items": "all"}, lambda _: None))
+            self.assertEqual((every["job_id"], [item["state"] for item in every["all_items"]]), (job_id, ["done", "failed"]))
+        for wrong in ({"job": "99"}, {"job": "nothing"}, {"job": 1, "items": "some"}, {"kind": 3}):
             with self.assertRaises(tools.ToolError):
                 asyncio.run(tools.list_jobs(box, wrong, lambda _: None))
         self.assertNotIn("start", tools.TOOLS["list_jobs"].properties)
+
+    def test_the_model_proposes_job_actions_and_changes_nothing(self):
+        box = SimpleNamespace(jobs=self.jobs)
+        propose = lambda arguments: asyncio.run(tools.propose_job_action(box, arguments, lambda _: None))  # noqa: E731
+        job_no = self.ask(["a", "b"])
+        self.jobs.wait(job_no)
+        job = self.jobs.read(job_no)
+        content, summary = propose({"job": job["id"][:8], "action": "start"})
+        self.assertEqual({key: content["job_proposal"][key] for key in ("job", "job_id", "action", "revision")},
+                         {"job": job_no, "job_id": job["id"], "action": "start", "revision": job["revision"]})
+        self.assertEqual(summary, f"Start job #{job_no} (2 items)")
+        self.assertEqual(self.jobs.read(job_no)["state"], "waiting_for_start")
+        # Only what the state allows: a job that waits can't be stopped, resumed or retried.
+        for action in ("stop", "resume", "retry", "explode"):
+            with self.assertRaises(tools.ToolError):
+                propose({"job": job["id"], "action": action})
+        self.assertEqual(propose({"job": str(job_no), "action": "cancel"})[1], f"Cancel job #{job_no}")
+        self.work.behaviour[job_no, 2] = "fail"
+        self.jobs.start(job_no, job["revision"])
+        self.jobs.wait(job_no)
+        self.assertEqual(propose({"job": f"#{job_no}", "action": "retry"})[1], f"Retry job #{job_no} (1 item)")
+        for action in ("start", "cancel", "stop"):
+            with self.assertRaises(tools.ToolError):
+                propose({"job": job_no, "action": action})
+        with self.assertRaises(tools.ToolError):
+            propose({"job": "ffffffff", "action": "retry"})
 
     def test_the_model_gets_no_paths(self):
         # Review L5: the title is a last name, and messages and reasons are fixed texts that the app writes.
@@ -383,7 +498,7 @@ class JobsTest(unittest.TestCase):
             {"ordinal": 3, "reason": "New: /Volumes/Secret Project/c.pdf", "code": "something_new"},
         ], "has_more": False}
         box = SimpleNamespace(jobs=SimpleNamespace(
-            list_page=lambda *_: {"jobs": jobs, "has_more": False}, read=lambda number: jobs[number - 1],
+            list_page=lambda *_: {"jobs": jobs, "has_more": False}, read=lambda number: jobs[number - 1], find=int,
             kinds={}, items_page=lambda *_: failed))
         listed, _ = asyncio.run(tools.list_jobs(box, {}, lambda _: None))
         self.assertEqual([(found["title"], found["message"]) for found in listed["jobs"]], [

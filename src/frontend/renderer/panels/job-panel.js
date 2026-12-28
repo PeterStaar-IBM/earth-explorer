@@ -1,6 +1,6 @@
 // The Jobs view: background work of all kinds. A job shows its overview and waits for Start; then its progress.
 // The view asks the backend again once a second while it is open and a job is active, and never when it is hidden.
-const { createJobPanel, jobLine, jobStateText } = (() => {
+const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (() => {
   const POLL_MS = 1000;
   const ACTIVE = new Set(["scanning", "waiting_for_start", "running"]);
 
@@ -64,6 +64,47 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
     return parts.join(" · ");
   }
 
+  // The progress of a job: pages finished of the pages to convert when the backend counts them, else files.
+  // { value, max, text, current }: text such as "184 of 397 pages · 4 of 8 files · 21 min left".
+  function progressOf(job) {
+    const counts = job.counts ?? {};
+    const files = (counts.done ?? 0) + (counts.failed ?? 0) + (counts.needs_review ?? 0);
+    const pages = job.progress?.unit === "pages" ? job.progress : null;
+    const parts = [
+      ...(pages ? [`${pages.done.toLocaleString("en")} of ${plural(pages.total, ["page", "pages"])}`] : []),
+      `${files.toLocaleString("en")} of ${plural(job.total ?? 0, job.items_name ?? ["item", "items"])}`,
+    ];
+    const failed = (counts.failed ?? 0) + (counts.needs_review ?? 0);
+    if (failed) {
+      parts.push(`${failed.toLocaleString("en")} failed`);
+    }
+    const left = pages ? pages.seconds_left ?? job.seconds_left : job.seconds_left;
+    if (job.state === "running" && left) {
+      parts.push(`about ${duration(left)} left`);
+    }
+    const current = (job.progress?.current ?? []).map(({ name, pages: count }) =>
+      count ? `${name} (${plural(count, ["page", "pages"])})` : name);
+    return {
+      value: pages ? pages.done : files, max: Math.max(1, pages ? pages.total : job.total ?? 0),
+      text: parts.join(" · "), current: current.length ? `Now: ${current.join(", ")}` : "",
+    };
+  }
+
+  // The bar with its line, and the file that is being converted.
+  function progressBlock(job) {
+    const found = progressOf(job);
+    const bar = document.createElement("progress");
+    bar.max = found.max;
+    bar.value = found.value;
+    bar.setAttribute("aria-label", found.text);
+    return create("div", "job-progress", bar, create("p", "job-progress-text", found.text),
+      found.current && job.state === "running" ? create("p", "model-detail", found.current) : null);
+  }
+
+  // A mark for each state of an item.
+  const MARKS = { done: "✓", running: "●", waiting: "○", planned: "○", failed: "!", needs_review: "!", stopped: "–",
+    skipped: "–" };
+
   function createJobPanel({ element, call, onOpenItem, onChange }) {
     const list = element.querySelector(".card-list");
     const message = element.querySelector(".page-message");
@@ -76,6 +117,10 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
     let onlyFailed = false;
     let timer = null;
     let drawing = 0;
+    let overviewOpen = false;
+    let shownJob = null;
+    // The first page of each converted file (detail-view.js).
+    const drawPicture = createThumbnails(element, call);
 
     const visible = () => !element.classList.contains("hidden-view");
 
@@ -110,22 +155,20 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
       return create("div", "form-actions", ...buttons);
     }
 
+    // One row, as in the Library: a picture with how far it is, its name, one line, and the bar while it runs.
     function drawCard(job) {
-      const card = create("section", "server job");
-      const open = button(jobLine(job), "text-button job-title", () => openJob(job.number));
-      card.append(create("header", "server-title", open, create("span", `model-status${job.state === "done" ? " ready" : ""}`,
-        jobStateText(job.state))));
-      card.append(create("p", "model-detail", `${job.kind_title} · ${new Date(job.created).toLocaleString()}`));
-      if (job.message) {
-        card.append(create("p", "model-detail", job.message));
-      }
-      if (job.state === "running" && job.total) {
-        const bar = document.createElement("progress");
-        bar.max = job.total;
-        bar.value = (job.counts.done ?? 0) + (job.counts.failed ?? 0) + (job.counts.needs_review ?? 0);
-        card.append(bar);
-      }
-      return card;
+      const found = progressOf(job);
+      const label = job.state === "running" ? `${Math.floor((100 * found.value) / found.max)}%`
+        : MARKS[job.state] ?? MARKS[{ done_with_errors: "failed", waiting_for_start: "waiting" }[job.state]] ?? "·";
+      return listRow({
+        picture: labelPicture(label, `job-mark ${job.state}`),
+        title: job.name ?? jobName(job.title),
+        line: [rowId(job.id ?? `#${job.number}`), " · ", [`#${job.number}`, job.kind_title, jobStateText(job.state), ...(job.state === "running" ? [] : [found.text]),
+          new Date(job.created).toLocaleString()].filter(Boolean).join(" · ")],
+        below: job.state === "running" && job.total ? [progressBlock(job)] : [],
+        onOpen: () => openJob(job.number),
+        className: "job",
+      });
     }
 
     async function loadList(cursor = null, quiet = false) {
@@ -133,6 +176,7 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
       opened = null;
       details.hidden = true;
       listBox.hidden = false;
+      closeDetail(element);
       if (!quiet) {
         message.textContent = cursor ? "" : "Loading the jobs…";
       }
@@ -203,14 +247,22 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
       return form;
     }
 
+    // One row, as in the Library: the first page once it is converted, else a mark of its state; the name; what
+    // differs from file to file, and the state when it is not done; and why it failed, below.
     function drawItem(item) {
-      const row = create("li", `job-item ${item.state}`);
-      const label = item.asset
-        ? button(item.label ?? `Item ${item.ordinal}`, "text-button", () => onOpenItem?.(item))
-        : create("span", "", item.label ?? `Item ${item.ordinal}`);
-      row.append(label, create("span", "model-detail", [item.detail, jobStateText(item.state), item.reason]
-        .filter(Boolean).join(" · ")));
-      return row;
+      const name = item.label ?? `Item ${item.ordinal}`;
+      const state = { running: "converting", waiting: "", planned: "", done: "" }[item.state] ?? jobStateText(item.state);
+      const failed = item.reason && !["done", "waiting", "planned", "running"].includes(item.state);
+      return listRow({
+        picture: item.asset && item.state === "done"
+          ? drawPicture({ reference: item.asset, pages: item.pages }, (item.format ?? "").slice(0, 4).toUpperCase() || "✓")
+          : labelPicture(MARKS[item.state] ?? "·", `job-mark ${item.state}`),
+        title: name,
+        line: [...(item.asset_id ? [rowId(item.asset_id), " · "] : []), [item.detail, state].filter(Boolean).join(" · ")],
+        onOpen: item.asset ? () => onOpenItem?.(item) : null,
+        note: failed ? create("p", "job-item-reason", item.reason) : null,
+        className: `job-item ${item.state}`,
+      });
     }
 
     async function openJob(number, quiet = false) {
@@ -223,11 +275,37 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
         if (current !== drawing) {
           return;
         }
+        const firstShown = details.hidden;
         listBox.hidden = true;
         details.hidden = false;
         itemCursor = items.next_cursor;
         const overview = job.overview ?? {};
-        const lines = (overview.lines ?? []).map((line) => create("p", "", line));
+        // Details: the job's number, what it works on, when it ran, and the overview. Before Start the overview is
+        // the page, so Details is open; after it, it folds away under the progress, and stays as you left it.
+        const waiting = job.state === "waiting_for_start" || job.state === "scanning" || !job.started;
+        const time = (value) => (value ? new Date(value).toLocaleString() : null);
+        const overviewBox = detailsBox({
+          open: waiting || (overviewOpen && opened === shownJob),
+          rows: [
+            ["ID", idValue(job.id ?? "")],
+            ["Number", `#${job.number}`],
+            ["Name", job.name],
+            ["Kind", job.kind_title],
+            ["Asked for", job.title],
+            ["State", jobStateText(job.state)],
+            ["Created", time(job.created)],
+            ["Started", time(job.started)],
+            ["Ended", time(job.ended)],
+            ["Session", job.session],
+            ["Overview", (overview.lines ?? [])],
+          ],
+        });
+        overviewBox.addEventListener("toggle", () => {
+          overviewOpen = overviewBox.open;
+        });
+        shownJob = opened;
+        const counts = job.counts ?? {};
+        const failures = (counts.failed ?? 0) + (counts.needs_review ?? 0);
         const failedToggle = create("label", "model-detail");
         const box = document.createElement("input");
         box.type = "checkbox";
@@ -237,7 +315,8 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
           openJob(number);
         });
         failedToggle.append(box, " Only the failed");
-        const itemList = create("ol", "job-items", ...items.items.map(drawItem));
+        failedToggle.hidden = !failures && !onlyFailed;
+        const itemList = create("div", "card-list document-rows job-items", ...items.items.map(drawItem));
         const more = button("Show more", "text-button", async () => {
           const next = await call("jobItems", number, onlyFailed ? "failed" : null, itemCursor);
           itemCursor = next.next_cursor;
@@ -245,16 +324,31 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
           more.hidden = !next.has_more;
         });
         more.hidden = !items.has_more;
+        const name = job.name ?? jobName(job.title);
+        const bar = detailBar({
+          title: name, label: "All jobs", back: () => loadList(),
+          origin: `${job.kind_title} · #${job.number} · ${jobStateText(job.state)}${name !== job.title ? ` · ${job.title}` : ""}`,
+          tools: [actions(job)],
+        });
+        const focused = details.contains(document.activeElement);
         details.replaceChildren(
-          button("← All jobs", "text-button", () => loadList()),
-          create("h3", "", jobLine(job)),
-          create("p", "model-detail", `${job.kind_title} · ${jobStateText(job.state)}${job.message ? ` · ${job.message}` : ""}`),
-          ...lines,
+          bar,
+          ...(job.started ? [progressBlock(job)] : []),
+          ...(job.message ? [create("p", "model-detail", job.message)] : []),
+          overviewBox,
           ...(job.state === "waiting_for_start" && overview.formats?.length ? [formatChoices(job)] : []),
           ...(job.state === "waiting_for_start" && job.kind === "library_add" ? [collectionChoice(job)] : []),
-          actions(job),
-          failedToggle, itemList, more,
+          create("div", "job-items-head", create("h4", "", plural(job.total ?? 0, job.items_name ?? ["item", "items"])),
+            failedToggle),
+          itemList, more,
         );
+        openDetail(element, () => loadList());
+        if (firstShown) {
+          bar.back.focus();
+        } else if (focused && !details.contains(document.activeElement)) {
+          // A refresh drew the page again: keep the focus in it.
+          bar.back.focus({ preventScroll: true });
+        }
         if (!quiet) {
           message.textContent = "";
         }
@@ -285,9 +379,9 @@ const { createJobPanel, jobLine, jobStateText } = (() => {
     };
   }
 
-  return { createJobPanel, jobLine, jobStateText };
+  return { createJobPanel, jobLine, jobStateText, progressOf, progressBlock };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { jobLine, jobStateText };
+  module.exports = { jobLine, jobStateText, progressOf };
 }

@@ -23,7 +23,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
-from earth_explorer import formats, paths, pdf_models, services
+from earth_explorer import formats, job_names, paths, pdf_models, services, vlm_models, workers
 from earth_explorer.assets import AssetStore, PartialNotSaved
 from earth_explorer.collection_store import CollectionStore, checked_name
 from earth_explorer.documents import DocumentError, download
@@ -58,6 +58,7 @@ SKIPPED = {
     "partial": "being written", "not_regular": "not a regular file", "unreadable": "can't be read",
     "too_many": "over the limit of 50,000 files", "data_home": "the data of Earth Explorer",
     "download_failed": "could not be downloaded", "unclear_format": "format not clear",
+    "converted": "already converted with this model",
 }
 # Downloads at the same time, and the folders in staging/ where they wait for Start.
 MAX_DOWNLOADS = 4
@@ -77,6 +78,7 @@ class Request:
     again: bool = False
     collection: str | None = None
     dry_run: bool = False
+    model: str | None = None
 
 
 def words(value: Any, name: str) -> list[str]:
@@ -85,6 +87,46 @@ def words(value: Any, name: str) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(word, str) and 0 < len(word) <= 100 for word in value):
         raise AppError(f"{name} must be a list of format names, such as pdf, docx.")
     return value
+
+
+def read_model(payload: dict[str, Any]) -> str | None:
+    """The preset of --model, as Docling names it, or None for the standard pipeline. An unknown name is refused at
+    once; whether the preset can run is for the scan to say (plan of Docling's models, §3.5)."""
+    model = payload.get("model")
+    if model is None:
+        return None
+    if not isinstance(model, str) or not 0 < len(model.strip()) <= 100:
+        raise AppError("--model is the name of one of Docling's presets, such as granite_docling_v2_500m.")
+    try:
+        return vlm_models.resolve(model)
+    except vlm_models.Unavailable as error:
+        raise AppError(str(error)) from None
+    except ImportError:
+        raise AppError("Docling is not installed: run npm run setup.") from None
+
+
+def choice_values(choice: vlm_models.Choice | None, problem: str | None) -> dict[str, Any]:
+    """The columns of the options that keep the choice of a job's model."""
+    fallback = choice.fallback if choice else None
+    return {"model_engine": choice and choice.engine, "model_repo": choice and choice.repo,
+            "model_revision": choice and choice.revision, "model_problem": problem,
+            "model_install": int(bool(choice and choice.install)), "model_needs": choice and choice.needs_version,
+            "model_fallback_repo": fallback and fallback.repo, "model_fallback_revision": fallback and fallback.revision}
+
+
+def saved_choice(options: sqlite3.Row) -> dict[str, str] | None:
+    """The model that Start approved, as the worker gets it; None without a choice."""
+    if not options["model"] or not options["model_engine"]:
+        return None
+    return {"preset": options["model"], "engine": options["model_engine"], "repo": options["model_repo"],
+            "revision": options["model_revision"]}
+
+
+def save_choice(db: sqlite3.Connection, table: str, job_no: int, converters: "Converters") -> None:
+    if converters.model:
+        values = choice_values(converters.choice, converters.model_problem)
+        db.execute(f"UPDATE {table} SET {', '.join(f'{name} = ?' for name in values)} WHERE job_no = ?",
+                   (*values.values(), job_no))
 
 
 def read_request(payload: dict[str, Any]) -> Request:
@@ -106,7 +148,7 @@ def read_request(payload: dict[str, Any]) -> Request:
     return Request(
         [item.strip() for item in given], formats.formats_named(words(payload.get("only"), "only")),
         formats.formats_named(words(payload.get("skip"), "skip")), via=via,
-        collection=collection.strip() if collection else None, **flags,
+        collection=collection.strip() if collection else None, model=read_model(payload), **flags,
     )
 
 
@@ -158,7 +200,8 @@ def digest(path: Path) -> str:
     return sha.hexdigest()
 
 
-CHANGED = "The file changed since the scan. Add it again to see it in an overview."
+CHANGED = ("The file changed after the scan: its size or content is not what the overview showed. Add it again to see "
+           "it in a new overview.")
 
 
 def copy_checked(source: Path, target: Path, sha256: str) -> None:
@@ -179,17 +222,34 @@ class Converters:
     Docling Serve, which is checked only when a file needs it, and then once."""
 
     def __init__(self, app: bool = True, models: str | None = None, serve: tuple[str, str | None] | None = None,
-                 serve_off: str = "Docling Serve is off: turn it on in /services.", check: bool = True) -> None:
+                 serve_off: str = "Docling Serve is off: turn it on in /services.", check: bool = True,
+                 model: str | None = None, choice: vlm_models.Choice | None = None,
+                 model_problem: str | None = None) -> None:
         self.app, self.models, self.serve_config, self.serve_off, self.check = app, models, serve, serve_off, check
         self.checked: tuple[str | None, str | None] | None = None
+        # The preset of --model, and the choice for it, or why there is none.
+        self.model, self.choice, self.model_problem = model, choice, model_problem
+        # Whether Docling Serve takes the preset: its address, or None and why not.
+        self.serve_checked: tuple[str | None, str | None] | None = None
 
     @classmethod
-    def now(cls) -> "Converters":
-        """From /services. Without a services.yaml, Docling in the app on and Docling Serve off."""
+    def now(cls, model: str | None = None) -> "Converters":
+        """From /services. Without a services.yaml, Docling in the app on and Docling Serve off. With a model, its
+        choice on this computer (vlm_models.choose)."""
         url = services.service_url("docling_serve").rstrip("/")
         off = ("Docling Serve is off: turn it on in /services." if not services.is_enabled("docling_serve")
                else services.serve_problem(url) or "")
-        return cls(services.is_enabled("docling_app"), pdf_models.missing(), services.docling_serve(), off)
+        choice, problem = vlm_models.choose_or_reason(model) if model else (None, None)
+        return cls(services.is_enabled("docling_app"), pdf_models.missing(), services.docling_serve(), off,
+                   model=model, choice=choice, model_problem=problem)
+
+    @classmethod
+    def saved(cls, options: sqlite3.Row) -> "Converters":
+        """In the app, for an item after Start: the model that Start approved, not a new choice."""
+        model = saved_choice(options)
+        choice = vlm_models.Choice(model["preset"], model["engine"], model["repo"], model["revision"]) if model else None
+        return cls(services.is_enabled("docling_app"), pdf_models.missing(), check=False, model=options["model"],
+                   choice=choice, model_problem=options["model_problem"])
 
     def serve(self) -> tuple[str | None, str | None]:
         """The address of Docling Serve, or None and why it can't be used: off, not approved, or not reachable."""
@@ -209,6 +269,22 @@ class Converters:
         return self.checked
 
 
+    def serve_model(self) -> tuple[str | None, str | None]:
+        """The address of Docling Serve when it is shown to take the model (plan of Docling's models, §3.4), or None
+        and why not."""
+        if self.serve_checked is None:
+            url, why = self.serve()
+            if url and self.check and self.serve_config:
+                try:
+                    with DoclingServe(url, self.serve_config[1]) as client:
+                        client.model_field(self.model or "")
+                except ServeError as error:
+                    url, why = None, (f"Docling Serve at {host_of(url)} can't be shown to accept --model {self.model}: "
+                                      f"{str(error).rstrip('.')}.")
+            self.serve_checked = url, why
+        return self.serve_checked
+
+
 def route_for(format_name: str, via: str | None, converters: Converters | None = None) -> tuple[str | None, str | None]:
     """The converter of a format (plan §4.2): a route, or why there is none. --via app or service allows only that
     converter, with no fallback. Without converters: Docling in the app, and Docling Serve off."""
@@ -224,9 +300,24 @@ def route_for(format_name: str, via: str | None, converters: Converters | None =
         url, why = found.serve()
         return ("service", None) if url else (None, why)
 
+    off = "Docling in the app is off: turn it on in /services."
+    if group == formats.PAGES and found.model:
+        # With a model: in the app with its choice, else on Docling Serve if it takes the preset; never with the
+        # standard pipeline in its place (plan of Docling's models, §3.4 and §3.5).
+        if via != "service" and found.app and found.choice:
+            return "app_models", None
+        local = found.model_problem if found.app else off
+        if via == "app":
+            return None, local
+        url, why = found.serve_model()
+        if url:
+            return "service", None
+        if via == "service":
+            return None, why
+        # Docling Serve that is on but refuses the model is said too; one that is off is not.
+        return None, f"{local} {why}" if found.serve_config and why else local
     if via == "service":
         return serve()
-    off = "Docling in the app is off: turn it on in /services."
     if group == formats.TEXT:
         if found.app:
             return "app", None
@@ -259,13 +350,26 @@ def host_of(url: str) -> str:
     return f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname or url
 
 
-def route_text(route: str, url: str | None = None) -> str:
+def route_model(route: str, model: str | None, names: list[str | None]) -> str | None:
+    """For files on Docling Serve with a model: ", with granite_docling_v2_2b", or "; PDFs and images with …" when
+    other formats go there too. None when no PDF or image goes there."""
+    pages = [formats.GROUP_OF.get(name) == formats.PAGES for name in names]
+    if route != "service" or not model or not any(pages):
+        return None
+    return f", with {model}" if all(pages) else f"; PDFs and images with {model}"
+
+
+def route_text(route: str, url: str | None = None, model: dict[str, str] | None = None,
+               preset: str | None = None) -> str:
     """How the overview names a route. Files that go to Docling Serve name its server (plan §10): url, the address that
-    the scan found, which Start approves."""
+    the scan found, which Start approves. model: the job's choice, for PDFs and images in the app. preset: what
+    route_model says of the job's model on Docling Serve."""
+    if route == "app_models" and model:
+        return f"in the app with {model['preset']} ({vlm_models.ENGINE_NAMES[model['engine']]})"
     if route == "service":
         url = url or services.service_url("docling_serve")
         where = "on this computer" if services.on_this_computer(url) else f"at {urlsplit(url).hostname}: the files are sent there"
-        return f"{ROUTES[route]} {where}"
+        return f"{ROUTES[route]} {where}{preset or ''}"
     return ROUTES[route]
 
 
@@ -276,15 +380,51 @@ def page_count(path: Path, format_name: str | None) -> int | None:
     return 1 if format_name == "image" else None
 
 
-def time_text(pages: int) -> str:
-    """About how long Docling's models take for these pages (measured in step 6, plan §4.3)."""
-    seconds = pdf_models.SECONDS_TO_LOAD + pages * pdf_models.SECONDS_PER_PAGE
-    return "less than a minute" if seconds < 60 else f"about {plural(round(seconds / 60), 'minute')}"
+def time_text(pages: int, model: dict[str, str] | None = None) -> str:
+    """About how long Docling's models take for these pages (measured in step 6, plan §4.3), or the job's VLM (step 4
+    of the plan of Docling's models)."""
+    seconds = (vlm_models.estimate(model, pages) if model
+               else pdf_models.SECONDS_TO_LOAD + pages * pdf_models.SECONDS_PER_PAGE)
+    if seconds < 60:
+        return "less than a minute"
+    minutes = round(seconds / 60)
+    return f"about {plural(minutes, 'minute')}" if minutes < 120 else f"about {plural(round(minutes / 60), 'hour')}"
 
 
-def pages_line(rows: list[sqlite3.Row]) -> list[str]:
-    pages = sum(row["pages"] or 0 for row in rows if row["route"] == "app_models")
-    return [f"{plural(pages, 'page')} for Docling's models: {time_text(pages)}."] if pages else []
+def pages_line(rows: list[sqlite3.Row], options: sqlite3.Row | None = None) -> list[str]:
+    """The pages for Docling's models and their time; with a model, what the job installs first. Without pypdfium2 (a
+    plain install) the pages of a PDF are not known: there is no time then, but what is installed is still said."""
+    models = [row for row in rows if row["route"] == "app_models"]
+    pages = sum(row["pages"] or 0 for row in models)
+    if not models:
+        return []
+    model = saved_choice(options) if options is not None else None
+    if not model:
+        return [f"{plural(pages, 'page')} for Docling's models: {time_text(pages)}."] if pages else []
+    engine = vlm_models.ENGINE_NAMES[model["engine"]]
+    lines = [f"{plural(pages, 'page')} for {model['preset']} with {engine}: {time_text(pages, model)}."] if pages else []
+    if options["model_install"]:
+        later = (", else it runs with transformers, which is slower" if options["model_fallback_repo"] else "")
+        lines.append(f"{vlm_models.install_text(model['engine'])}{later}.")
+    return lines
+
+
+def model_overview(options: sqlite3.Row) -> dict[str, Any] | None:
+    """The job's model for the app: the preset, and the engine and weights that Start approves, or why not."""
+    if not options["model"]:
+        return None
+    return {"preset": options["model"], "engine": options["model_engine"], "repo": options["model_repo"],
+            "revision": options["model_revision"], "install": bool(options["model_install"]),
+            "problem": options["model_problem"]}
+
+
+def model_problem_line(options: sqlite3.Row, rows: list[sqlite3.Row]) -> list[str]:
+    """Why the PDFs and images that were skipped can't be converted with the model that was asked for."""
+    skipped = any(row["error_code"] == "no_converter" and formats.GROUP_OF.get(row["format"]) == formats.PAGES
+                  for row in rows)
+    if skipped and options["model"] and not options["model_engine"] and options["model_problem"]:
+        return [options["model_problem"]]
+    return []
 
 
 def size_text(size: int) -> str:
@@ -317,6 +457,10 @@ class Found:
     final_url: str | None = None
     content_type: str | None = None
     pages: int | None = None
+    # Why no converter can read it; it is skipped for that only if it must be converted, not linked.
+    no_converter: str | None = None
+    # For a second copy in the same scan: the first copy.
+    first: "Found | None" = None
 
     def skip(self, code: str, reason: str) -> "Found":
         self.state, self.code, self.reason = "skipped", code, reason
@@ -357,6 +501,36 @@ UNCERTAIN_UPLOAD = ("Docling Serve may already have this file. No task ID was sa
                     "Retry sends the file again and may duplicate a conversion.")
 
 
+FINISHED_ITEMS = ("done", "failed", "needs_review")
+
+
+def job_progress(table: str, label: str, db: sqlite3.Connection, job_no: int) -> dict[str, Any] | None:
+    """How far a job that converts is: pages finished of the pages to convert, when every file to convert has a page
+    count, else files. The time left goes by the seconds of each page so far, as the pages of files differ; and the
+    files that are being converted now, with their pages."""
+    rows = db.execute(f"""
+        SELECT i.pages, j.state, {label} AS label, i.route FROM {table} i
+        JOIN job_items j ON j.job_no = i.job_no AND j.ordinal = i.ordinal
+        WHERE i.job_no = ? AND j.state != 'skipped'""", (job_no,)).fetchall()
+    converted = [row for row in rows if row["route"] not in ("link", None)]
+    if not converted:
+        return None
+    current = [{"name": last_name(row["label"]) if table == "library_add_items" else row["label"], "pages": row["pages"]}
+               for row in rows if row["state"] == "running"]
+    if not all(row["pages"] for row in converted):
+        return {"unit": "files", "done": sum(row["state"] in FINISHED_ITEMS for row in rows), "total": len(rows),
+                "current": current}
+    done = sum(row["pages"] for row in converted if row["state"] in FINISHED_ITEMS)
+    total = sum(row["pages"] for row in converted)
+    took = db.execute(f"""
+        SELECT sum((julianday(a.ended) - julianday(a.started)) * 86400), sum(i.pages) FROM job_attempts a
+        JOIN {table} i ON i.job_no = a.job_no AND i.ordinal = a.ordinal
+        WHERE a.job_no = ? AND a.outcome = 'done' AND i.route NOT IN ('link') AND i.pages""", (job_no,)).fetchone()
+    left = sum(row["pages"] for row in converted if row["state"] not in FINISHED_ITEMS and row["state"] != "stopped")
+    seconds = round(took[0] / took[1] * left) if took[0] and took[1] and left else None
+    return {"unit": "pages", "done": done, "total": total, "seconds_left": seconds, "current": current}
+
+
 class LibraryAdd:
     """The kind library_add: its request, scan, overview and items."""
 
@@ -368,12 +542,25 @@ class LibraryAdd:
         # The item that the worker converts now, so that Stop can end the worker.
         self.converting: tuple[int, int] | None = None
         self.lock = threading.Lock()
+        # The installation of the group vlm, once at a time; and why it failed, by (options table, job), until Retry.
+        self.installing = threading.Lock()
+        self.install_failed: dict[tuple[str, int], str] = {}
+        # The jobs whose engine imported in a new process: checked once for each job.
+        self.engine_checked: set[tuple[str, int]] = set()
         self.kind = Kind(
             KIND, "Add to the library", ("file", "files"), self.plan, self.run, lane=self.lane, overview=self.overview,
             stop=self.stop, worker=self.worker_of, dry_run=self.dry_run, describe_items=self.describe_items,
             select=self.select, ready=self.ready, restore_result=restore_publication,
-            before_retry=partial(approve_resend, "library_add_items"),
+            before_retry=partial(self.before_retry, "library_add"),
+            progress=partial(job_progress, "library_add_items", "i.relative_path"),
+            name_facts=job_names.facts,
         )
+
+    def before_retry(self, kind: str, db: sqlite3.Connection, job_no: int) -> None:
+        """Retry may resend a reviewed upload, and tries again an installation that failed."""
+        approve_resend(f"{kind}_items", db, job_no)
+        self.install_failed.pop((f"{kind}_options", job_no), None)
+        self.engine_checked.discard((f"{kind}_options", job_no))
 
     def close(self) -> None:
         self.worker.close()
@@ -393,8 +580,10 @@ class LibraryAdd:
 
         def setup(db: sqlite3.Connection, job_no: int) -> None:
             db.execute(
-                "INSERT INTO library_add_options (job_no, flat, dry_run, again, via, collection) VALUES (?, ?, ?, ?, ?, ?)",
-                (job_no, int(request.flat), int(request.dry_run), int(request.again), request.via, request.collection))
+                "INSERT INTO library_add_options (job_no, flat, dry_run, again, via, collection, model) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (job_no, int(request.flat), int(request.dry_run), int(request.again), request.via, request.collection,
+                 request.model))
             db.executemany("INSERT INTO library_add_filters (job_no, mode, format) VALUES (?, ?, ?)",
                            [(job_no, "only", name) for name in sorted(request.only)]
                            + [(job_no, "skip", name) for name in sorted(request.skip)])
@@ -446,7 +635,7 @@ class LibraryAdd:
             self.download_all(job_no, [item for item in found if item.address])
         seen: dict[str, Found] = {}
         progress["files"] = 0
-        converters = Converters.now()
+        converters = Converters.now(options["model"])
         for item in found:
             if item.state == "planned":
                 self.examine(item, filters, options, seen, converters)
@@ -460,6 +649,7 @@ class LibraryAdd:
             if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] != "scanning":
                 return
             db.execute("UPDATE library_add_options SET service_url = ? WHERE job_no = ?", (server, job_no))
+            save_choice(db, "library_add_options", job_no, converters)
             for ordinal, item in enumerate(found, 1):
                 add_item(db, job_no, ordinal, item.state, item.reason, item.code)
                 db.execute(
@@ -564,7 +754,8 @@ class LibraryAdd:
 
     def examine(self, item: Found, filters: dict[str, set[str]], options: sqlite3.Row, seen: dict[str, Found],
                 converters: Converters) -> None:
-        """The format, size, route and SHA-256 of one file."""
+        """The format, size, route and SHA-256 of one file. A file without a converter is not skipped here: its
+        content may be in the library already, and a link needs no converter (decide_all)."""
         name = item.locator.name
         if name.startswith(LOCK_PREFIXES) or name.lower().endswith(PARTIAL):
             item.skip("partial", "Another program is writing this file.")
@@ -594,11 +785,9 @@ class LibraryAdd:
         if (filters["only"] and detected.format not in filters["only"]) or detected.format in filters["skip"]:
             item.skip("excluded", "Left out by --only or --skip.")
             return
-        item.route, reason = route_for(detected.format, options["via"], converters)
-        if not item.route:
-            item.skip("no_converter", reason)
-            return
-        item.pages = page_count(item.locator, detected.format)
+        item.route, item.no_converter = route_for(detected.format, options["via"], converters)
+        if item.route:
+            item.pages = page_count(item.locator, detected.format)
         try:
             item.sha256 = digest(item.locator)
         except OSError:
@@ -607,15 +796,21 @@ class LibraryAdd:
         # Two copies in the same scan: the second is linked to the document that the first becomes.
         first = seen.setdefault(item.sha256, item)
         if first is not item and not options["again"]:
-            item.route, item.expected = "link", "link"
+            item.route, item.expected, item.first = "link", "link", first
 
     def decide_all(self, jobs: Jobs, found: list[Found], again: bool, collection: bool) -> None:
         """What each file would do, as the library is now. The store decides again when it saves. With a collection,
-        an unchanged file is not converted, but put in the collection."""
+        an unchanged file is not converted, but put in the collection. Only a file that must be converted needs a
+        converter."""
         with jobs.catalogue.reading() as db:
             for item in found:
-                if item.state != "planned" or item.expected == "link":
+                if item.state != "planned":
                     continue
+                if item.expected == "link":
+                    if not (item.first and item.first.code == "no_converter"):
+                        continue
+                    # Its first copy is not converted: it is decided on its own, as if it were the first.
+                    item.route, item.expected, item.first = None, None, None
                 decision = sources.decide(db, "web" if item.address else "file", item.address or str(item.locator),
                                           item.sha256, again)
                 item.expected, item.expected_asset = decision.expected, decision.asset_id
@@ -628,6 +823,8 @@ class LibraryAdd:
                     item.skip("in_trash", f"“{title}” is in the trash. Restore it, or add it with --again.")
                 elif decision.expected == "link":
                     item.route, item.reason = "link", f"Already in the library as “{title}”."
+                if item.state == "planned" and not item.route:
+                    item.skip("no_converter", item.no_converter or "No converter can read this format.")
 
     # The overview
 
@@ -657,8 +854,10 @@ class LibraryAdd:
             if route == "link":
                 continue
             names = ", ".join(f"{count:,} {formats.describe(name)['name']}" for name, count in counts.most_common())
-            lines.append(f"· {names}: {route_text(route, self.options(db, job_no)['service_url'])}")
-        lines += pages_line(to_do)
+            preset = route_model(route, options["model"], list(counts))
+            lines.append(f"· {names}: {route_text(route, options['service_url'], saved_choice(options), preset)}")
+        lines += pages_line(to_do, options)
+        lines += model_problem_line(options, rows)
         changes = [plural(expected[name], *words_for) for name, words_for in (
             ("new", ("new document", "new documents")), ("version", ("new version", "new versions")),
             ("split", ("changed copy: becomes a new document", "changed copies: become new documents")),
@@ -687,7 +886,7 @@ class LibraryAdd:
                                    "AND outcome IS NOT NULL GROUP BY outcome", (job_no,)).fetchall())
         return {
             "lines": lines, "roots": roots, "dry_run": bool(options["dry_run"]), "via": options["via"],
-            "outcomes": outcomes,
+            "outcomes": outcomes, "model": model_overview(options),
             "again": bool(options["again"]), "collection": options["collection"],
             "bytes": sum(row["bytes"] or 0 for row in to_do),
             "formats": [{**formats.describe(name), "count": count, "route": route, "selected": selected.get(name, True)}
@@ -756,13 +955,15 @@ class LibraryAdd:
         described = {}
         for row in db.execute(f"SELECT * FROM library_add_items WHERE job_no = ? AND ordinal IN ({marks})",
                               (job_no, *ordinals)):
+            # The route is in the overview, for each format: a row says what differs from file to file.
             parts = [formats.describe(row["format"])["name"] if row["format"] else None,
+                     plural(row["pages"], "page") if row["pages"] else None,
                      size_text(row["bytes"]) if row["bytes"] is not None else None,
-                     ROUTES.get(row["route"]) if row["route"] else None]
+                     "already in the library" if row["route"] == "link" else None]
             described[row["ordinal"]] = {
                 # The path below its root (or the address) for the app; the name only for a model.
                 "label": row["relative_path"], "name": last_name(row["relative_path"]),
-                "detail": " · ".join(part for part in parts if part),
+                "detail": " · ".join(part for part in parts if part), "format": row["format"], "pages": row["pages"],
                 **({"asset": f"{row['result_asset'][:8]}_v{row['result_number']}", "asset_id": row["result_asset"],
                     "version": row["result_number"], "outcome": row["outcome"]}
                    if row["result_asset"] and row["result_number"] else {}),
@@ -824,12 +1025,13 @@ class LibraryAdd:
         """Converts one item by its route: in the worker, or on Docling Serve. Returns the staged folder with the
         DCLX, and what the version records. A failure moves the folder to the trash, and raises ItemFailed.
         sha256: what the file must be; Docling Serve then gets a checked copy."""
+        model = None if row["route"] == "service" else self.model_for(jobs, item, table, row["format"])
         folder = self.assets.stage_document()
         try:
             if row["route"] == "service":
                 details = self.convert_on_serve(jobs, item, table, row, source, folder, sha256)
             else:
-                details = self.convert_in_worker(item, row["format"], source, folder, web_page)
+                details = self.convert_in_worker(item, row["format"], source, folder, web_page, model, row["pages"])
         except BaseException:
             self.assets.discard_staged(folder, "failed_")
             raise
@@ -838,11 +1040,90 @@ class LibraryAdd:
             raise ItemFailed("Stopped.", "stopped")
         return folder, details
 
-    def convert_in_worker(self, item: Item, format_name: str, source: Path, folder: Path,
-                          web_page: bool) -> dict[str, Any]:
+    def model_for(self, jobs: Jobs, item: Item, table: str, format_name: str | None) -> dict[str, str] | None:
+        """The model that Start approved for a PDF or an image, after the installation that it needs; None for the
+        standard pipeline. ItemFailed when the job's model can't run: never the standard pipeline in its place."""
+        if formats.GROUP_OF.get(format_name) != formats.PAGES:
+            return None
+        options_table = table.replace("_items", "_options")
+        with jobs.catalogue.reading() as db:
+            options = db.execute(f"SELECT * FROM {options_table} WHERE job_no = ?", (item.job_no,)).fetchone()
+        if not options["model"]:
+            return None
+        if options["model_engine"]:
+            options = self.install_engine(jobs, item, options_table)
+        model = saved_choice(options)
+        if not model:
+            raise ItemFailed(options["model_problem"] or f"{options['model']} can't run on this computer.",
+                             "no_model", review=True)
+        return model
+
+    def install_engine(self, jobs: Jobs, item: Item, table: str) -> sqlite3.Row:
+        """Installs the group vlm once for the job, before its first conversion with the model (plan of Docling's
+        models, §3.2), while no conversion runs. If MLX can't be installed, the transformers weights of the scan stand
+        in; else the items with the model need review. Returns the options as they are then.
+
+        An engine that the scan found installed is checked once for the job too: it must import in a new process, as
+        the worker will import it. One that doesn't is installed as if the scan had found none (implementation review
+        3)."""
+        key = table, item.job_no
+
+        def read() -> sqlite3.Row:
+            with jobs.catalogue.reading() as db:
+                return db.execute(f"SELECT * FROM {table} WHERE job_no = ?", (item.job_no,)).fetchone()
+
+        with self.installing:
+            options = read()
+            engine, needed = options["model_engine"], options["model_needs"]
+            if not engine or key in self.engine_checked:
+                return options
+            why = self.install_failed.get(key)
+            # What imports in a new process, as the worker will: a package that is there can still fail to import.
+            ready = why is None and vlm_models.version_at_least(vlm_models.checked_version(engine), needed)
+            if ready and not options["model_install"]:
+                self.engine_checked.add(key)
+                return options
+            if why is None and not ready:
+                if item.stopped.is_set():
+                    raise ItemFailed("Stopped.", "stopped")
+                jobs.catalogue.write(lambda db: change_job(
+                    db, item.job_no, message=f"Installing {vlm_models.DISTRIBUTIONS[engine]}…"))
+                with self.worker.lock:
+                    # The worker restarts with the new packages.
+                    self.worker.end()
+                    why = vlm_models.install(engine, needed)
+            name = vlm_models.DISTRIBUTIONS[engine]
+            if why is None:
+                self.engine_checked.add(key)
+                values: dict[str, Any] = {"model_install": 0}
+                # Done: "Installing …" goes away, as a success needs no line of its own.
+                message = None
+            elif options["model_fallback_repo"] and engine == "mlx":
+                values = {"model_install": 0, "model_engine": "transformers", "model_repo": options["model_fallback_repo"],
+                          "model_revision": options["model_fallback_revision"], "model_needs": None}
+                message = f"{name} could not be installed, so {options['model']} runs with transformers, slower. {why}"
+            else:
+                self.install_failed[key] = why
+                raise ItemFailed(f"{name} could not be installed, and {options['model']} needs it. {why} Run "
+                                 f"{vlm_models.SETUP} {options['model']}, then retry the job.", "no_model", review=True)
+
+            def save(db: sqlite3.Connection) -> None:
+                db.execute(f"UPDATE {table} SET {', '.join(f'{column} = ?' for column in values)} WHERE job_no = ?",
+                           (*values.values(), item.job_no))
+                change_job(db, item.job_no, message=message[:500] if message else None)
+
+            jobs.catalogue.write(save)
+            return read()
+
+    def convert_in_worker(self, item: Item, format_name: str, source: Path, folder: Path, web_page: bool,
+                          model: dict[str, str] | None = None, pages: int | None = None) -> dict[str, Any]:
         with self.lock:
             self.converting = (item.job_no, item.ordinal)
         try:
+            if model:
+                return self.worker.convert(source, format_name, folder / "document.dclx",
+                                           vlm_models.seconds_for(model, pages), model=model,
+                                           memory_limit=vlm_models.memory_limit(model, self.worker.memory_limit))
             return self.worker.convert(source, format_name, folder / "document.dclx",
                                        TIME_LIMITS.get(format_name, TIME_LIMIT), web_page=web_page)
         except WorkerStopped as error:
@@ -850,6 +1131,9 @@ class LibraryAdd:
                 raise ItemFailed("Stopped.", "stopped") from None
             raise ItemFailed(str(error), "worker_stopped", worker_stopped=True) from None
         except ConversionFailed as error:
+            # The weights of the model that Start approved are gone: as a changed file, it needs review.
+            if error.code == "model_changed":
+                raise ItemFailed(str(error), "model_changed", review=True) from None
             raise ItemFailed(str(error), "docling") from None
         finally:
             with self.lock:
@@ -869,8 +1153,11 @@ class LibraryAdd:
         url, key = config
         # Only to the server that the overview named, and that you approved with Start (review L2).
         with jobs.catalogue.reading() as db:
-            approved = db.execute(f"SELECT service_url FROM {table.removesuffix('_items')}_options WHERE job_no = ?",
-                                  (item.job_no,)).fetchone()[0]
+            approved, model = db.execute(
+                f"SELECT service_url, model FROM {table.removesuffix('_items')}_options WHERE job_no = ?",
+                (item.job_no,)).fetchone()
+        # The job's model, for PDFs and images: the server is asked for the preset, never its own default.
+        preset = model if formats.GROUP_OF.get(row["format"]) == formats.PAGES else None
         if not approved:
             raise ItemFailed("This job was planned before the app kept the approved address of Docling Serve. The file "
                              "was not sent. Add it again to see the address in an overview.", "service_unapproved",
@@ -900,10 +1187,20 @@ class LibraryAdd:
             with DoclingServe(url, key) as client:
                 for attempt in range(2):
                     if not task:
+                        # Checked again before each upload, also after the server forgot a saved task: it may have
+                        # changed since the overview, and may name the field otherwise (implementation review 4).
+                        field = "vlm_pipeline_preset"
+                        if preset:
+                            try:
+                                field = client.model_field(preset)
+                            except Rejected as error:
+                                raise ItemFailed(f"Docling Serve at {host_of(url)} does not take --model {preset} any "
+                                                 f"more: {error} The file was not sent.", "docling_serve",
+                                                 review=True) from None
                         with jobs.side_effect(item):
                             save_task(None, sending=True)
                             try:
-                                task = client.submit(source)
+                                task = client.submit(source, preset, field)
                             except (NotSent, Rejected):
                                 save_task(None)
                                 raise
@@ -912,7 +1209,9 @@ class LibraryAdd:
                                 raise ItemFailed(UNCERTAIN_UPLOAD, "service_sending", review=True) from error
                             save_task(task)
                     try:
-                        client.wait(task, TIME_LIMITS.get(row["format"], TIME_LIMIT), item.stopped)
+                        seconds = (vlm_models.serve_seconds(preset, row["pages"]) if preset
+                                   else TIME_LIMITS.get(row["format"], TIME_LIMIT))
+                        client.wait(task, seconds, item.stopped)
                         if item.stopped.is_set():
                             raise ItemFailed("Stopped.", "stopped")
                         result = client.result(task, result_folder / "docling.json")
@@ -936,7 +1235,9 @@ class LibraryAdd:
             raise ItemFailed(str(error), "docling_serve") from None
         finally:
             self.assets.discard_staged(result_folder, "serve_")
-        return {**details, **result, "docling": version, "endpoint": url}
+        # What was asked for (§3.6): the result does not say which pipeline, model, weights or engine ran.
+        asked = {"pipeline": "vlm", "model": preset, "reported": "request"} if preset else {}
+        return {**details, **result, "docling": version, "endpoint": url, **asked}
 
     @staticmethod
     def check_file(kind: str, path: Path, row: sqlite3.Row) -> None:
@@ -982,13 +1283,25 @@ class LibraryAdd:
         if decision.expected == "trash":
             raise ItemFailed("Its document went to the trash after the scan. Restore it, or add it with --again.",
                              "in_trash", review=True)
+        if row["route"] == "link":
+            # Planned as a link, but the library changed since the scan: it must be converted now. Only in the app:
+            # Start approved no Docling Serve for it.
+            route, why = route_for(row["format"], "app", Converters.saved(options))
+            if route not in ("app", "app_models", "keep"):
+                raise ItemFailed(f"It was planned as a link, but now it must be converted, and Docling in the app "
+                                 f"can't. {why or ''}".strip(), "no_converter")
         folder, details = self.convert_item(jobs, item, "library_add_items", row, path, web_page=kind == "web",
                                             sha256=row["sha256"])
         # The original inside the DCLX is what was converted: it must be what the scan saw, and you started. Docling in
         # the app reads the file itself, so a change after check_file is found here, before it is saved.
         if details.get("original_sha256") != row["sha256"]:
             self.assets.discard_staged(folder, "changed_")
-            raise ItemFailed(CHANGED, "changed", review=True)
+            # Only a file that differs now changed; else the converter answered for another file, and it is converted
+            # again by a new worker.
+            self.check_file(kind, path, row)
+            self.worker.end()
+            raise ItemFailed("The converter's answer was not for this file. It is converted again.", "worker_mixup",
+                             worker_stopped=True)
         details.update(format=row["format"], converter="import" if row["route"] == "keep" else row["route"],
                        job_no=item.job_no, ordinal=item.ordinal)
         if kind == "web":
@@ -1014,6 +1327,22 @@ RECONVERT = "library_reconvert"
 EXTRACTED = "reconvert_"
 
 
+def converted_with(jobs: Jobs, asset_id: str, sha256: str, choice: vlm_models.Choice) -> int | None:
+    """The latest version of a document that this model made from the same original, fully (plan of Docling's models,
+    §3.7): the same preset, weights and engine, as another engine can give other output. An unknown revision never
+    matches. None when there is none, and the version must be converted."""
+    with jobs.catalogue.reading() as db:
+        found = db.execute("""
+            SELECT c.number FROM conversions c
+            JOIN acquisitions a ON a.asset_id = c.asset_id AND a.number = c.number
+            JOIN versions v ON v.asset_id = c.asset_id AND v.number = c.number
+            WHERE c.asset_id = ? AND v.state = 'live' AND a.original_sha256 = ? AND c.status = 'success'
+              AND c.pipeline = 'vlm' AND c.model = ? AND c.model_repo = ? AND c.model_revision = ? AND c.engine = ?
+            ORDER BY c.number DESC LIMIT 1""",
+            (asset_id, sha256, choice.preset, choice.repo, choice.revision, choice.engine)).fetchone()
+    return found[0] if found else None
+
+
 class LibraryReconvert:
     """The kind library_reconvert: converts the original inside a document's DCLX again, into a new version. It
     shares the worker of library_add, so that one Docling runs."""
@@ -1025,20 +1354,27 @@ class LibraryReconvert:
             RECONVERT, "Convert again", ("document", "documents"), self.plan, self.run,
             lane=self.lane, overview=self.overview, stop=adding.stop,
             worker=self.worker_of, describe_items=self.describe_items, restore_result=restore_publication,
-            before_retry=partial(approve_resend, "library_reconvert_items"),
+            before_retry=partial(adding.before_retry, RECONVERT),
+            progress=partial(job_progress, "library_reconvert_items",
+                             "(SELECT title FROM assets a WHERE a.asset_id = i.asset_id)"),
         )
 
     def create(self, jobs: Jobs, payload: dict[str, Any], session_id: str | None = None) -> int:
         via = payload.get("via")
         if via not in (None, "app", "service"):
             raise AppError("--via is app or service.")
+        model = read_model(payload)
+        again = payload.get("again", False)
+        if type(again) is not bool:
+            raise AppError("again is true or false.")
         found = self.assets.named_documents(payload.get("ids"), payload.get("version"))
         chosen = [(asset, numbers[-1]) for asset, numbers in found]
         self.adding.tidy(jobs)
         title = chosen[0][0]["title"] if len(chosen) == 1 else f"{chosen[0][0]['title']} and {plural(len(chosen) - 1, 'more', 'more')}"
 
         def setup(db: sqlite3.Connection, job_no: int) -> None:
-            db.execute("INSERT INTO library_reconvert_options (job_no, via) VALUES (?, ?)", (job_no, via))
+            db.execute("INSERT INTO library_reconvert_options (job_no, via, model, again) VALUES (?, ?, ?, ?)",
+                       (job_no, via, model, int(again)))
             for ordinal, (asset, number) in enumerate(chosen, 1):
                 add_item(db, job_no, ordinal)
                 db.execute("INSERT INTO library_reconvert_items (job_no, ordinal, asset_id, number) VALUES (?, ?, ?, ?)",
@@ -1049,12 +1385,13 @@ class LibraryReconvert:
     def plan(self, jobs: Jobs, job_no: int) -> None:
         """Takes each original out of its DCLX, and finds its format and converter."""
         with jobs.catalogue.reading() as db:
-            via = db.execute("SELECT via FROM library_reconvert_options WHERE job_no = ?", (job_no,)).fetchone()[0]
+            via, model, again = db.execute("SELECT via, model, again FROM library_reconvert_options WHERE job_no = ?",
+                                           (job_no,)).fetchone()
             rows = db.execute("SELECT * FROM library_reconvert_items WHERE job_no = ? ORDER BY ordinal",
                               (job_no,)).fetchall()
         from earth_explorer.converter import ConversionError, extract_original, file_digest
 
-        converters = Converters.now()
+        converters = Converters.now(model)
         results = []
         for row in rows:
             asset = self.assets.read(row["asset_id"])
@@ -1087,6 +1424,11 @@ class LibraryReconvert:
                 continue
             route, reason = route_for(detected.format, via, converters)
             state, code = ("planned", None) if route else ("skipped", "no_converter")
+            earlier = (converted_with(jobs, row["asset_id"], sha256, converters.choice)
+                       if route == "app_models" and converters.choice and not again else None)
+            if earlier:
+                state, code, reason = ("skipped", "converted", f"Version {earlier} was converted with this model "
+                                       "from the same original. Add --again to convert it anyway.")
             results.append((row["ordinal"], state, code, reason, detected.format, route, str(original),
                             page_count(original, detected.format) if route else None))
 
@@ -1096,6 +1438,7 @@ class LibraryReconvert:
             if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] != "scanning":
                 return
             db.execute("UPDATE library_reconvert_options SET service_url = ? WHERE job_no = ?", (server, job_no))
+            save_choice(db, "library_reconvert_options", job_no, converters)
             for ordinal, state, code, reason, format_name, route, extracted, pages in results:
                 db.execute("UPDATE job_items SET state = ?, error_code = ?, reason = ? WHERE job_no = ? AND ordinal = ?",
                            (state, code, reason, job_no, ordinal))
@@ -1113,14 +1456,19 @@ class LibraryReconvert:
         planned = [row for row in rows if row["state"] != "skipped" and row["route"]]
         by_route = Counter(row["route"] for row in planned)
         lines = [f"{plural(len(planned), 'document')} to convert again, each into a new version:"] if planned else []
-        url = db.execute("SELECT service_url FROM library_reconvert_options WHERE job_no = ?", (job_no,)).fetchone()[0]
-        lines += [f"· {plural(count, 'document')} {route_text(route, url)}" for route, count in by_route.items()]
-        lines += pages_line(planned)
+        options = db.execute("SELECT * FROM library_reconvert_options WHERE job_no = ?", (job_no,)).fetchone()
+        lines += [f"· {plural(count, 'document')} " + route_text(
+            route, options["service_url"], saved_choice(options),
+            route_model(route, options["model"], [row["format"] for row in planned if row["route"] == route]))
+                  for route, count in by_route.items()]
+        lines += pages_line(planned, options)
+        lines += model_problem_line(options, rows)
         skipped = Counter(row["error_code"] for row in rows if row["state"] == "skipped")
         if skipped:
             lines.append("Skipped: " + ", ".join(f"{count} {SKIPPED.get(code, code)}" for code, count in skipped.items()) + ".")
         done = sum(1 for row in rows if row["result_number"])
-        return {"lines": lines, "collection": None, "outcomes": {"version": done} if done else {}, "formats": []}
+        return {"lines": lines, "collection": None, "outcomes": {"version": done} if done else {}, "formats": [],
+                "model": model_overview(options), "again": bool(options["again"])}
 
     def describe_items(self, db: sqlite3.Connection, job_no: int, ordinals: list[int]) -> dict[int, dict[str, Any]]:
         if not ordinals:
@@ -1131,9 +1479,10 @@ class LibraryReconvert:
                 SELECT r.*, a.title FROM library_reconvert_items r JOIN assets a ON a.asset_id = r.asset_id
                 WHERE r.job_no = ? AND r.ordinal IN ({marks})""", (job_no, *ordinals)):
             parts = [formats.describe(row["format"])["name"] if row["format"] else None, f"version {row['number']}",
-                     ROUTES.get(row["route"]) if row["route"] else None]
+                     plural(row["pages"], "page") if row["pages"] else None]
             described[row["ordinal"]] = {
                 "label": row["title"], "name": row["title"], "detail": " · ".join(part for part in parts if part),
+                "format": row["format"], "pages": row["pages"],
                 **({"asset": f"{row['asset_id'][:8]}_v{row['result_number']}", "asset_id": row["asset_id"],
                     "version": row["result_number"], "outcome": "version"} if row["result_number"] else {}),
             }

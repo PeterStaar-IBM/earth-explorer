@@ -13,7 +13,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import models, paths, services, tools
+from earth_explorer import document_metadata, job_names, models, paths, services, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
 from earth_explorer.documents import archive_for_viewer, page_thumbnail
@@ -72,7 +72,8 @@ async def lifespan(app: FastAPI):
         app.state.library_reconvert = LibraryReconvert(app.state.library_add)
         # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
         app.state.toolbox.worker = app.state.library_add.worker
-        app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind])
+        app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind],
+                              namer=job_names.name_for)
         app.state.toolbox.jobs = app.state.jobs
         # Downloads and originals of jobs that ended before this start go to the trash.
         app.state.library_add.tidy(app.state.jobs)
@@ -194,11 +195,13 @@ async def save_tool(request: Request, payload: dict[str, Any]) -> dict[str, Any]
 
 
 def asset_page(request: Request, kind: str, cursor: str | None = None, limit: int | None = None,
-               collection: str | None = None, query: str | None = None) -> dict[str, Any]:
+               collection: str | None = None, query: str | None = None, model: str | None = None,
+               pipeline: str | None = None) -> dict[str, Any]:
     """A page of a list, with the sessions that used each asset on it; or only the members of a collection, or only
     the assets that have a text in their title, path or collection."""
     chosen = request.app.state.collections.read(collection) if collection else None
-    found = request.app.state.assets.list_page(kind, cursor, limit, chosen["id"] if chosen else None, query)
+    found = request.app.state.assets.list_page(kind, cursor, limit, chosen["id"] if chosen else None, query, model,
+                                               pipeline)
     if chosen:
         found["collection"] = chosen
     return {"result": request.app.state.sessions.attach(found)}
@@ -266,8 +269,17 @@ def found_document(request: Request, reference: Any) -> tuple[dict[str, Any], di
 
 @app.get("/api/library")
 def list_library(request: Request, cursor: str | None = None, limit: int | None = None,
-                 collection: str | None = None, query: str | None = None) -> dict[str, Any]:
-    return asset_page(request, "unstructured", cursor, limit, collection, query)
+                 collection: str | None = None, query: str | None = None, model: str | None = None,
+                 pipeline: str | None = None) -> dict[str, Any]:
+    return asset_page(request, "unstructured", cursor, limit, collection, query, model, pipeline)
+
+
+@app.get("/api/vlm-models")
+async def vlm_models_here() -> dict[str, Any]:
+    """The presets that --model can use on this computer, and the MLX line (plan of Docling's models, §3.8)."""
+    from earth_explorer import vlm_models
+
+    return {"result": await asyncio.to_thread(vlm_models.here)}
 
 
 @app.post("/api/library/add")
@@ -297,7 +309,7 @@ async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, 
         name = re.sub(r"[^\w .-]+", "_", asset["title"]).strip()[:100] or "document"
         return {
             "name": f"{name}.dclx", "pages": pages, "data": base64.b64encode(data).decode(),
-            "tables": box.library.tables(path),
+            "tables": box.library.tables(path), "pictures": box.library.pictures(path),
         }
 
     return {"result": await asyncio.to_thread(read)}
@@ -337,6 +349,29 @@ async def document_picture(request: Request, payload: dict[str, Any]) -> dict[st
     return {"result": await asyncio.to_thread(request.app.state.toolbox.library.picture, path, number)}
 
 
+@app.post("/api/library/table-rows")
+async def document_table_rows(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """A table of a document, to show: its rows (the first one is its header), caption and page. Nothing is saved."""
+    asset, version = found_document(request, payload.get("reference"))
+    number = payload.get("table")
+    if type(number) is not int:
+        raise AppError("Give the number of a table.")
+    path = request.app.state.assets.document_path(asset, version)
+    library = request.app.state.toolbox.library
+
+    def read() -> dict[str, Any]:
+        rows = library.table(path, number)
+        about = library.tables(path)[number - 1]
+        return {"table": number, "page": about["page"], "caption": about["caption"], "rows": rows[:MAX_SHOWN_ROWS + 1],
+                "total_rows": max(0, len(rows) - 1)}
+
+    return {"result": await asyncio.to_thread(read)}
+
+
+# The rows of a table of a document that the Library shows; all of them are in Save as table.
+MAX_SHOWN_ROWS = 2000
+
+
 @app.post("/api/library/table")
 async def document_table(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     asset, version = found_document(request, payload.get("reference"))
@@ -345,6 +380,16 @@ async def document_table(request: Request, payload: dict[str, Any]) -> dict[str,
         raise AppError("Give the number of a table and a name of at most 200 characters.")
     saved, saved_version, _ = await tools.save_document_table(request.app.state.toolbox, asset, version, number, title.strip())
     return {"result": {"reference": tools.reference(saved, saved_version)}}
+
+
+@app.post("/api/library/metadata")
+def edit_metadata(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """The title and metadata of a document, from the Library view: {"document", "set", "remove"}. Never its content.
+    Answers with the document, as by-reference does."""
+    changed = document_metadata.change(request.app.state.assets.catalogue, payload.get("document"), payload.get("set"),
+                                       payload.get("remove"), set_by="user")
+    asset = request.app.state.assets.read(changed["id"])
+    return asset_by_reference(request, f"{asset['id'][:8]}_v{asset['versions'][-1]['number']}", "unstructured")
 
 
 @app.post("/api/library/delete")
@@ -422,10 +467,9 @@ def change_collection(request: Request, payload: dict[str, Any]) -> dict[str, An
 
 # Background work (jobs.py): all kinds; /library jobs is the kind library_add.
 
-def job_number(number: Any) -> int:
-    if type(number) is not int:
-        raise AppError("Give the number of a job, such as 12.")
-    return number
+def job_number(request: Request, reference: Any) -> int:
+    """A job by its number, its UUID or the first 8 characters of its UUID."""
+    return request.app.state.jobs.find(reference)
 
 
 @app.get("/api/jobs")
@@ -434,15 +478,16 @@ def list_jobs(request: Request, kind: str | None = None, cursor: str | None = No
     return {"result": request.app.state.jobs.list_page(kind, cursor, limit, hidden)}
 
 
-@app.get("/api/jobs/{number}")
-def read_job(request: Request, number: int) -> dict[str, Any]:
-    return {"result": request.app.state.jobs.read(number)}
+@app.get("/api/jobs/{reference}")
+def read_job(request: Request, reference: str) -> dict[str, Any]:
+    return {"result": request.app.state.jobs.read(job_number(request, reference))}
 
 
-@app.get("/api/jobs/{number}/items")
-def job_items(request: Request, number: int, state: str | None = None, cursor: str | None = None,
+@app.get("/api/jobs/{reference}/items")
+def job_items(request: Request, reference: str, state: str | None = None, cursor: str | None = None,
               limit: int | None = None) -> dict[str, Any]:
     jobs = request.app.state.jobs
+    number = job_number(request, reference)
     with jobs.catalogue.reading() as db:
         kind = jobs.kinds.get(jobs.job_row(db, number)["kind"])
     describe = getattr(kind, "describe_items", None)
@@ -455,7 +500,7 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     jobs, action = request.app.state.jobs, payload.get("action")
     if action == "hide":
         return {"result": {"hidden": jobs.hide_finished(payload.get("kind"))}}
-    number = job_number(payload.get("job"))
+    number = job_number(request, payload.get("job"))
     if action == "start":
         jobs.start(number, payload.get("revision"))
     elif action == "select":

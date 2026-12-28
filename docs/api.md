@@ -34,7 +34,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/services` | – | The services, their addresses, whether they work, and whether a key is set (never the key) |
+| `GET /api/services` | – | The services, their addresses, whether they work, and whether a key is set (never the key). Docling in the app also has `presets` and `mlx`, as `GET /api/vlm-models` |
 | `POST /api/services/save` | `{"id": …, "enabled": …, "url": …, "key": …}` | Changes a service |
 | `GET /api/tools` | – | The tools, whether they are on, and the services they need |
 | `POST /api/tools/save` | `{"name": …, "enabled": …}` | Turns a tool on or off |
@@ -56,24 +56,27 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/library` | `cursor`, `limit`, `collection`, `query` | A page of documents, as `GET /api/assets`. The description documents of collections are not in it. `query` keeps the documents with that text in their title, their path or address, or the name of one of their collections (at most 200 characters; `%` and `_` are plain text) |
+| `GET /api/library` | `cursor`, `limit`, `collection`, `query`, `model`, `pipeline` | A page of documents, as `GET /api/assets`. The description documents of collections are not in it. `query` keeps the documents with that text in their title, their path or address, or the name of one of their collections (at most 200 characters; `%` and `_` are plain text). `model` (a preset of Docling, also as the CLI writes it) and `pipeline` (`standard`, `vlm`, `simple` or `import`) keep the documents whose current version was made with it |
+| `GET /api/vlm-models` | – | `{"presets": [{"preset", "engine", "install"}, …], "mlx": <a line>}`: the presets that `--model` can use on this computer, with the engine that the app would use and whether a job installs it first; the Granite Docling v2 models first |
 | `POST /api/library/add` | `{"url": …}` | Reads and converts a web page. Answers with its `reference` and the first page |
-| `POST /api/library/add` | `{"sources": [<path or address>, …], "only": [<format>, …], "skip": […], "flat": …, "via": …, "again": …, "collection": …, "dry_run": …, "session": …}` | Files and folders: makes a `library_add` job, which scans them and waits for Start. Answers with `{"job": <number>}`. The backend resolves each path itself: `~` and relative paths start in the home folder |
+| `POST /api/library/add` | `{"sources": [<path or address>, …], "only": [<format>, …], "skip": […], "flat": …, "via": …, "again": …, "collection": …, "dry_run": …, "model": …, "session": …}` | Files and folders: makes a `library_add` job, which scans them and waits for Start. Answers with `{"job": <number>}`. The backend resolves each path itself: `~` and relative paths start in the home folder. `model`: one of Docling's VLM presets for PDFs and images, such as `granite_docling_v2_2b` (or `granite-docling-v2-2b`); an unknown name is refused at once, and the overview says whether it can run, with which engine, and what the job installs first |
 | `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, and its tables |
 | `POST /api/library/thumbnail` | `{"reference": …}` | `{"image"}`: a WebP picture of the first page image, at most 96 × 128 pixels, as a `data:` address; `null` for a document without page images. It is kept in `thumbnails/<id>_v<n>.webp` (an empty file for none), as a version never changes |
 | `POST /api/library/picture` | `{"reference": …, "number": …}` | `{"page", "caption", "width", "height", "image"}`: a picture of the document as `read_document` gives it to a model, at most 1,600 pixels, as a `data:` address. The chat shows it when the model looked at it |
+| `POST /api/library/table-rows` | `{"reference": …, "table": <number>}` | A table of the document to show: its rows (the first is the header, at most 2000 more), caption and page. Nothing is saved |
 | `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
+| `POST /api/library/metadata` | `{"document": …, "set": {<field>: <value>}, "remove": [<field>]}` | Sets or removes the title and metadata of a document (`document_metadata.py`), as the user. Never its content. Answers with the document, as `GET /api/assets/by-reference/{reference}` |
 | `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page. Refused while a job writes to the document |
 | `POST /api/library/delete` | `{"ids": [<id>, …], "version": …, "check": …, "expected": …}` | `/library delete`: ids are full ids, their first 8 characters, or references. With `"check": true`, only `{"documents": [...]}`: each with its `title`, the `versions` that would move, `all`, `bytes`, `sessions`, `collections` and `busy` (a job that writes to it). Without, moves them and answers `{"moved": <versions>}`. `expected`, `{<full id>: [<version numbers>]}`, is what the confirmation showed, and is required without `check`: if the documents or their versions are not the same now, nothing moves ("… changed since you were asked … Ask again."). Refused for tables, descriptions of collections, and while a job writes to a document |
-| `POST /api/library/reconvert` | `{"ids": [...], "version": …, "via": …, "session": …}` | Makes a `library_reconvert` job, which takes the originals out of the DCLX files and waits for Start. Answers with `{"job": <number>}` |
+| `POST /api/library/reconvert` | `{"ids": [...], "version": …, "via": …, "model": …, "again": …, "session": …}` | Makes a `library_reconvert` job, which takes the originals out of the DCLX files and waits for Start. Answers with `{"job": <number>}`. `model` as for `/api/library/add`. With a model, a version that the same preset, weights and engine already made fully from the same original is skipped, unless `again` is true |
 
 ### Jobs
 
 | Route | Input | Result |
 | --- | --- | --- |
 | `GET /api/jobs` | `kind`, `cursor`, `limit`, `hidden` | A page of jobs, newest first, each with its counts and an estimate of the time left. `hidden=true` also lists the cleared jobs |
-| `GET /api/jobs/{number}` | – | One job, with its overview and its `revision` |
-| `GET /api/jobs/{number}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
+| `GET /api/jobs/{reference}` | – | One job, by its number, its UUID or the first 8 characters of its UUID, with its overview and its `revision`. `number` counts up; `id` is its UUID; `name` is its name for people (empty until it is named). `progress` (also in the list): for a job that converts, `{"unit": "pages" or "files", "done", "total", "seconds_left", "current": [{"name", "pages"}]}`, or empty |
+| `GET /api/jobs/{reference}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
 | `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …, "selection": …}` | `start` (needs the `revision` of the overview that was shown), `select` (a `selection` such as `{"formats": {"docx": false}}`, or `{"collection": "Tarim Basin"}` (empty for none), changes the overview and its revision), `cancel`, `stop`, `resume`, `retry`; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
 
 ### Collections
@@ -126,21 +129,24 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `backend:viewDocument` | `viewDocument(reference)` | `POST /api/library/view` |
 | `backend:thumbnail` | `thumbnail(reference)` | `POST /api/library/thumbnail` |
 | `backend:picture` | `picture(reference, number)` | `POST /api/library/picture` |
+| `backend:tableRows` | `tableRows(reference, table)` | `POST /api/library/table-rows` |
 | `backend:documentTable` | `documentTable(reference, table, title)` | `POST /api/library/table` |
 | `assets:list` | `assets(cursor, collection)` | `GET /api/assets`, with the sessions that use each table |
 | `assets:byReference` | `assetByReference(reference)` | `GET /api/assets/by-reference/{reference}` |
 | `assets:delete` | `deleteAsset(id, version)` | `POST /api/assets/delete` |
 | `backend:jobs` | `jobs(kind, cursor, hidden)` | `GET /api/jobs` |
-| `backend:job` | `job(number)` | `GET /api/jobs/{number}` |
-| `backend:jobItems` | `jobItems(number, state, cursor)` | `GET /api/jobs/{number}/items` |
+| `backend:job` | `job(reference)` | `GET /api/jobs/{reference}` |
+| `backend:jobItems` | `jobItems(reference, state, cursor)` | `GET /api/jobs/{reference}/items` |
 | `backend:changeJob` | `changeJob(action, job, revision, kind, selection)` | `POST /api/jobs/change` |
 | `backend:collections` | `collections(cursor, topic)` | `GET /api/collections` |
 | `backend:collectionMembers` | `collectionMembers(collection, cursor, kind)` | `GET /api/collections/members` |
 | `backend:changeCollection` | `changeCollection(body)` | `POST /api/collections/change` |
-| `library:list` | `library(cursor, collection, query)` | `GET /api/library` |
+| `library:list` | `library(cursor, collection, query, model, pipeline)` | `GET /api/library` |
+| `library:vlmModels` | `vlmModels()` | `GET /api/vlm-models` |
 | `library:byReference` | `documentByReference(reference)` | `GET /api/assets/by-reference/{reference}?kind=unstructured` |
 | `library:add` | `addDocument(url)` | `POST /api/library/add` |
 | `library:delete` | `deleteDocument(id, version)` | `POST /api/library/delete` |
+| `library:metadata` | `editMetadata(document, set, remove)` | `POST /api/library/metadata` |
 | `library:addFiles` | `addFiles(request)` | `POST /api/library/add` with `sources` |
 | `library:deleteDocuments` | `deleteDocuments(body)` | `POST /api/library/delete` with `ids` |
 | `library:reconvert` | `reconvert(body)` | `POST /api/library/reconvert` |
@@ -157,4 +163,4 @@ A collection is named by its name (case not counted) or the first 8 characters o
 
 ## The DocLang viewer
 
-The viewer is served by the main process at `doclang-viewer://viewer/`, from `vendor/doclang-viewer/` only, with a Content-Security-Policy that reaches nothing outside that folder (`src/frontend/main/viewer-protocol.js`). The Library view loads it in a frame and gives it the document with `postMessage`.
+The viewer is served by the main process at `doclang-viewer://viewer/`, from `vendor/doclang-viewer/` only, with a Content-Security-Policy that reaches nothing outside that folder (`src/frontend/main/viewer-protocol.js`). The Library view loads it in a frame and gives it the document with `postMessage`. To show a table or a picture, the Library posts `doclang-viewer:reveal` with its kind, its number and its page: the viewer selects the Nth `<table>` or `<picture>` of the markup, as a click on it, or goes to the page (version 2 of the viewer's API).

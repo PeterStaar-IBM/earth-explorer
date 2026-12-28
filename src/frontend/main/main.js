@@ -93,7 +93,7 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim(), findSession(id, page).recorder.trace);
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "thumbnail", "picture", "documentTable", "jobs", "job", "jobItems", "changeJob", "collections", "collectionMembers", "changeCollection"]) {
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "thumbnail", "picture", "tableRows", "documentTable", "jobs", "job", "jobItems", "changeJob", "collections", "collectionMembers", "changeCollection"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }
   handle("backend:chat", async ([chatId, id, model, messages, screen], page) => {
@@ -161,9 +161,12 @@ function registerHandlers(backend) {
   handle("assets:byReference", ([reference]) => backend.byReference(reference, "structured"));
   handle("library:byReference", ([reference]) => backend.byReference(reference, "unstructured"));
   handle("assets:delete", ([id, version]) => backend.deleteAsset(id, version));
-  handle("library:list", ([cursor, collection, query]) => backend.library(cursor, collection, query));
+  handle("library:list", ([cursor, collection, query, model, pipeline]) =>
+    backend.library(cursor, collection, query, model, pipeline));
+  handle("library:vlmModels", () => backend.vlmModels());
   handle("library:add", ([url]) => backend.addDocument(url));
   handle("library:delete", ([id, version]) => backend.deleteDocument(id, version));
+  handle("library:metadata", ([document, set, remove]) => backend.editMetadata(document, set, remove));
   // Files and folders: the backend resolves and checks each path itself.
   handle("library:addFiles", ([body]) => {
     if (!body || typeof body !== "object" || Array.isArray(body)) {

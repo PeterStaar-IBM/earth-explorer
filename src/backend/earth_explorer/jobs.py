@@ -39,6 +39,11 @@ MAX_WORKER_STOPS = 2
 MAX_TRIES = 3
 
 ACTIVE = ("scanning", "waiting_for_start", "running")
+# A job by its number, or by its UUID or its first 8 characters or more.
+NUMBER = re.compile(r"#?\d{1,7}")
+ID_START = re.compile(r"[0-9a-f]{8}(?:-?[0-9a-f-]{0,28})")
+# At start, the jobs from before without a name get one, up to this many.
+NAME_AT_START = 20
 ENDED = ("dry_run", "done", "done_with_errors", "failed", "stopped", "cancelled")
 OPEN_ITEMS = ("waiting", "retry_wait", "running")
 SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
@@ -112,6 +117,11 @@ class Kind:
     restore_result: Callable[[sqlite3.Connection, sqlite3.Row], bool] | None = None
     # A change of what the overview selects, such as a format check box: returns the new revision (change_overview).
     select: Callable[["Jobs", int, Any], int] | None = None
+    # What a name for people is made from, when the scan ends (job_names.py), or None for no name.
+    name_facts: Callable[[sqlite3.Connection, int], dict[str, Any] | None] | None = None
+    # How far a job is, for its progress bar: {"unit", "done", "total", "seconds_left", "current"}, or None to count
+    # the items.
+    progress: Callable[[sqlite3.Connection, int], dict[str, Any] | None] | None = None
 
 
 def later(delta: timedelta) -> str:
@@ -137,8 +147,11 @@ def change_job(db: sqlite3.Connection, job_no: int, **values: Any) -> None:
 
 
 class Jobs:
-    def __init__(self, catalogue: Catalogue, kinds: list[Kind], lanes: dict[str, int] | None = None) -> None:
+    def __init__(self, catalogue: Catalogue, kinds: list[Kind], lanes: dict[str, int] | None = None,
+                 namer: Callable[[dict[str, Any]], str] | None = None) -> None:
         self.catalogue = catalogue
+        # Names a job for people from its facts (job_names.name_for), or None for no names.
+        self.namer = namer
         self.kinds = {kind.name: kind for kind in kinds}
         self.lanes = {**LANES, **(lanes or {})}
         self.pool = ThreadPoolExecutor(max_workers=sum(self.lanes.values()), thread_name_prefix="job")
@@ -154,6 +167,13 @@ class Jobs:
     def start_runner(self) -> None:
         """Recovers what a crash or a restart stopped, and starts the runner thread."""
         self.recover()
+        # The jobs from before names, the latest first: those that a list shows.
+        with self.catalogue.reading() as db:
+            unnamed = [row[0] for row in db.execute(
+                "SELECT job_no FROM jobs WHERE name IS NULL AND state NOT IN ('scanning', 'failed', 'cancelled') "
+                "ORDER BY job_no DESC LIMIT ?", (NAME_AT_START,))]
+        for job_no in unnamed:
+            self.name_later(job_no)
         self.thread = threading.Thread(target=self.run_forever, name="job-runner", daemon=True)
         self.thread.start()
 
@@ -306,7 +326,11 @@ class Jobs:
     def scan(self, job_no: int) -> None:
         try:
             with self.catalogue.reading() as db:
-                kind = self.kinds[db.execute("SELECT kind FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0]]
+                kind_name, state = db.execute("SELECT kind, state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()
+            # give_out() may give out a scan that has just ended: its job is no longer scanning, and is left alone.
+            if state != "scanning":
+                return
+            kind = self.kinds[kind_name]
             kind.plan(self, job_no)
 
             def done(db: sqlite3.Connection) -> None:
@@ -322,12 +346,46 @@ class Jobs:
                     change_job(db, job_no, state="waiting_for_start", expires=later(WAIT_FOR_START))
 
             self.catalogue.write(done)
+            self.name_later(job_no)
         except Exception as error:
             message = str(error) if isinstance(error, AppError) else f"The scan failed: {type(error).__name__}: {error}"
-            self.catalogue.write(lambda db: change_job(db, job_no, state="failed", ended=now(), message=message[:500]))
+
+            def failed(db: sqlite3.Connection) -> None:
+                # Only a job that is still scanning: one that was cancelled, or scanned already, keeps its state.
+                if db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0] == "scanning":
+                    change_job(db, job_no, state="failed", ended=now(), message=message[:500])
+
+            self.catalogue.write(failed)
         finally:
             self.scanning.discard(job_no)
             self.wake()
+
+    def name_later(self, job_no: int) -> None:
+        """Gives a job a name for people, in a thread of its own: a model may take seconds. A job keeps a name that
+        it has."""
+        if not self.namer:
+            return
+
+        def name() -> None:
+            try:
+                with self.catalogue.reading() as db:
+                    row = db.execute("SELECT kind, name, state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()
+                    kind = self.kinds.get(row["kind"]) if row and row["name"] is None else None
+                    found = kind.name_facts(db, job_no) if kind and kind.name_facts else None
+                if not found:
+                    return
+                # A dry run is only looked at: its names go to no model (implementation review 1).
+                named = self.namer({**found, "dry_run": row["state"] == "dry_run"})
+
+                def save(db: sqlite3.Connection) -> None:
+                    db.execute("UPDATE jobs SET name = ? WHERE job_no = ? AND name IS NULL", (named, job_no))
+                    pages.raise_revision(db, "jobs")
+
+                self.catalogue.write(save)
+            except Exception:  # noqa: BLE001 - a name is a nicety: the job works without one.
+                pass
+
+        threading.Thread(target=name, name=f"job-name-{job_no}", daemon=True).start()
 
     def expire(self) -> None:
         def change(db: sqlite3.Connection) -> None:
@@ -396,8 +454,9 @@ class Jobs:
         def change(db: sqlite3.Connection) -> int:
             stamp = now()
             job_no = db.execute(
-                "INSERT INTO jobs (kind, state, title, session_id, created, updated, revision) "
-                "VALUES (?, 'scanning', ?, ?, ?, ?, 1) RETURNING job_no", (kind, title, session_id, stamp, stamp),
+                "INSERT INTO jobs (job_id, kind, state, title, session_id, created, updated, revision) "
+                "VALUES (?, ?, 'scanning', ?, ?, ?, ?, 1) RETURNING job_no",
+                (str(uuid4()), kind, title, session_id, stamp, stamp),
             ).fetchone()[0]
             if setup:
                 setup(db, job_no)
@@ -407,6 +466,25 @@ class Jobs:
         job_no = self.catalogue.write(change)
         self.wake()
         return job_no
+
+    def find(self, reference: Any) -> int:
+        """The number of the job that a reference names: its number (12 or "#12"), its UUID, or the first 8 or more
+        characters of its UUID, when no other job starts with them."""
+        if type(reference) is int:
+            return reference
+        text = str(reference).strip().lower() if isinstance(reference, str) else ""
+        if NUMBER.fullmatch(text):
+            return int(text.lstrip("#"))
+        if not ID_START.fullmatch(text):
+            raise AppError("Give the number of a job, such as 12, or its UUID, or its first 8 characters.")
+        with self.catalogue.reading() as db:
+            found = [row[0] for row in db.execute(
+                "SELECT job_no FROM jobs WHERE job_id >= ? AND job_id < ? LIMIT 2", (text, text + "~"))]
+        if not found:
+            raise AppError(f"There is no job {text}.")
+        if len(found) > 1:
+            raise AppError(f"More than one job starts with {text}: give more of its UUID, or its number.")
+        return found[0]
 
     def job_row(self, db: sqlite3.Connection, job_no: Any) -> sqlite3.Row:
         row = db.execute("SELECT * FROM jobs WHERE job_no = ?", (job_no,)).fetchone() if type(job_no) is int else None
@@ -534,13 +612,14 @@ class Jobs:
         open_count = sum(counts.get(state, 0) for state in OPEN_ITEMS)
         lanes = max(1, min(self.lanes.get("worker", 1), open_count)) if open_count else 1
         return {
-            "number": job["job_no"], "kind": job["kind"], "kind_title": kind.title if kind else job["kind"],
+            "number": job["job_no"], "id": job["job_id"], "name": job["name"], "kind": job["kind"], "kind_title": kind.title if kind else job["kind"],
             "items_name": list(kind.items) if kind else ["item", "items"], "state": job["state"], "title": job["title"],
             "session": job["session_id"], "created": job["created"], "started": job["started"], "ended": job["ended"],
             "revision": job["revision"], "expires": job["expires"], "message": job["message"],
             "hidden": job["hidden"] is not None, "counts": counts,
             "total": sum(count for state, count in counts.items() if state != "skipped"),
             "seconds_left": round(seconds[0] * open_count / lanes) if seconds[0] and open_count else None,
+            "progress": kind.progress(db, job["job_no"]) if kind and kind.progress else None,
         }
 
     def read(self, job_no: Any) -> dict[str, Any]:

@@ -4,7 +4,7 @@ A test checks that every file of `src/` that Git knows is in this document (`tes
 
 ```
 src/
-  backend/     the Python backend (FastAPI), and the PDF tools
+  backend/     the Python backend (FastAPI), and the PDF tool
   frontend/
     main/      the Electron main process
     renderer/  the window: globe, chat and views
@@ -22,7 +22,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 
 | File | What it does |
 | --- | --- |
-| `src/backend/pyproject.toml` | The Python package, its dependencies and the optional groups (`pdf` for PDFs and images in the library, `documents` for the PDF tools) |
+| `src/backend/pyproject.toml` | The Python package, its dependencies and the optional groups (`pdf` for PDFs and images in the library, `documents` for the PDF tool) |
 | `src/backend/.python-version` | The Python version that uv uses |
 | `src/backend/uv.lock` | The exact versions of all Python packages |
 | `src/backend/earth_explorer/__init__.py` | Makes `earth_explorer` a package |
@@ -43,9 +43,12 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/formats.py` | The formats of documents that the library reads, and how the format of a file is found |
 | `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
 | `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, Stop and the lock around each step that changes the library, and what a restart does |
+| `src/backend/earth_explorer/document_metadata.py` | The title and metadata of documents (authors, year, countries, basins…) that a model or the user gives, never their content, with every change kept |
+| `src/backend/earth_explorer/job_names.py` | A name for people for a job: the chat model in use proposes it from the given folder's name and the file names when it runs on this computer and the job is not a dry run, or the app says "8 PDFs from update111" |
 | `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
 | `src/backend/earth_explorer/library_add.py` | `/library add` and `/library reconvert`: the kinds of job that scan files, folders and addresses, make the overview, and convert each file |
 | `src/backend/earth_explorer/pdf_models.py` | Whether Docling's models for PDFs and images are installed, page counts, and the download that `npm run setup -- --pdf` runs |
+| `src/backend/earth_explorer/vlm_models.py` | Docling's vision-language models: the presets, the engine that the app chooses (MLX on a Mac with Apple Silicon, else transformers), the exact weights that a job uses, and their download by setup |
 | `src/backend/earth_explorer/serve_client.py` | A small client of Docling Serve's asynchronous API: send a file, wait for its task, and get Docling's JSON |
 | `src/backend/earth_explorer/workers.py` | Starts the worker process, and ends it when it stops, takes too long or uses too much memory |
 | `src/backend/earth_explorer/sessions.py` | Writes the session logs, and keeps their index in the catalogue |
@@ -65,10 +68,13 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0009_session_titles.sql` | Empties the index of the sessions, so that the next start makes it again with the new titles |
 | `src/backend/earth_explorer/store/migrations/0010_approved_server.sql` | The address of Docling Serve that a job approved with Start |
 | `src/backend/earth_explorer/store/migrations/0011_service_sending.sql` | The mark of an upload to Docling Serve whose task id is not saved yet |
+| `src/backend/earth_explorer/store/migrations/0012_conversion_records.sql` | How each version was made: the pipeline, the model, its revision and the engine |
+| `src/backend/earth_explorer/store/migrations/0013_model_choice.sql` | The model of a `/library add` or `/library reconvert` job: the preset, the engine and the weights that Start approves, the installation and its fallback; and `--again` for reconvert |
+| `src/backend/earth_explorer/store/migrations/0014_installed_message.sql` | Takes "… is installed." away from the jobs that said it |
+| `src/backend/earth_explorer/store/migrations/0015_job_ids.sql` | A UUID for each job, besides its number, and the triggers that make sure of it |
+| `src/backend/earth_explorer/store/migrations/0016_job_names.sql` | A name for people for each job |
+| `src/backend/earth_explorer/store/migrations/0017_document_metadata.sql` | The title and metadata of documents, and their changes |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
-| `src/backend/scripts/extract_locations_gliner2.py` | Finds place names in Docling JSON with GLiNER2 |
-| `src/backend/scripts/extract_locations_nuextract2.py` | The same with NuExtract 2.0 |
-| `src/backend/scripts/extract_locations_gpt_oss_lmstudio.py` | The same with gpt-oss in LM Studio |
 
 ## Main process: `src/frontend/main/`
 
@@ -102,14 +108,15 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/chart-view.js` | Draws charts |
 | `src/frontend/renderer/table-view.js` | Shows and edits the rows of a table |
 | `src/frontend/renderer/list-pager.js` | "Show more" below a list, and "New items · Refresh" when it changed |
-| `src/frontend/renderer/panels/model-panel.js` | The Models view |
-| `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views |
-| `src/frontend/renderer/panels/asset-panel.js` | The Assets view |
+| `src/frontend/renderer/detail-view.js` | What the views share, as the Library first did it: the ID in a row, the folded Details of a detail, the bar of a detail with ←, rows with a picture, a title, one line and a ⋯ menu, the menu, the pictures of first pages, and the way back (← , Escape, ⌘[ or Alt+←, the back button of a mouse) |
+| `src/frontend/renderer/panels/model-panel.js` | The Models view: a heading for each server, and one row for each model, as in the Library |
+| `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views: one row for each with its switch, as in the Library, and a page for each |
+| `src/frontend/renderer/panels/asset-panel.js` | The Assets view: one row for each table with a ⋯ menu, as in the Library, and the page of a table with its Details |
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
-| `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its items, and Start, Stop, Resume and Retry |
+| `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its progress in pages or files and its files as rows of the Library, and Start, Stop, Resume and Retry |
 | `src/frontend/renderer/panels/collection-panel.js` | The Collections view, and the collections and **Add to collection…** of each card |
 | `src/frontend/renderer/panels/library-panel.js` | The Library view: one row for each document with the picture of its first page and a ⋯ menu, the filter, and the DocLang viewer |
-| `src/frontend/renderer/panels/session-panel.js` | The Sessions view |
+| `src/frontend/renderer/panels/session-panel.js` | The Sessions view: one row for each session with a ⋯ menu, as in the Library, and the timeline of one |
 | `src/frontend/renderer/viewer/doclang-viewer-config.js` | The settings of the DocLang viewer. Setup copies it over the viewer's own `config.js` |
 
 ## Scripts: `src/scripts/`

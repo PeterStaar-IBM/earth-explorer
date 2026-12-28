@@ -28,7 +28,9 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   editAsset: (asset, columns, rows) => ipcRenderer.invoke("backend:editAsset", asset, columns, rows),
   copyAsset: (asset) => ipcRenderer.invoke("backend:copyAsset", asset),
   // The library: documents such as web pages, converted with Docling.
-  library: (cursor, collection, query) => ipcRenderer.invoke("library:list", cursor, collection, query),
+  library: (cursor, collection, query, model, pipeline) =>
+    ipcRenderer.invoke("library:list", cursor, collection, query, model, pipeline),
+  vlmModels: () => ipcRenderer.invoke("library:vlmModels"),
   // Collections of documents and tables. changeCollection takes { action, collection, name, description, topics, ids }.
   collections: (cursor, topic) => ipcRenderer.invoke("backend:collections", cursor, topic),
   collectionMembers: (collection, cursor, kind) => ipcRenderer.invoke("backend:collectionMembers", collection, cursor, kind),
@@ -39,8 +41,11 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   // A small picture of the first page: { image } as a data address, or null.
   thumbnail: (reference) => ipcRenderer.invoke("backend:thumbnail", reference),
   picture: (reference, number) => ipcRenderer.invoke("backend:picture", reference, number),
+  tableRows: (reference, table) => ipcRenderer.invoke("backend:tableRows", reference, table),
   documentTable: (reference, table, title) => ipcRenderer.invoke("backend:documentTable", reference, table, title),
   deleteDocument: (id, version) => ipcRenderer.invoke("library:delete", id, version),
+  // The title and metadata of a document, never its content: { field: value } to set, [field] to remove.
+  editMetadata: (document, set, remove) => ipcRenderer.invoke("library:metadata", document, set, remove),
   // Background work: jobs of all kinds, each with an overview that waits for Start.
   jobs: (kind, cursor, hidden) => ipcRenderer.invoke("backend:jobs", kind, cursor, hidden),
   job: (number) => ipcRenderer.invoke("backend:job", number),

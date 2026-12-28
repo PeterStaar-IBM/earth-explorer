@@ -22,14 +22,19 @@ const COMMANDS = [
     description: "The saved documents, such as web pages",
     defaultSubcommand: "list",
     subcommands: [
-      { name: "list", description: "Show the saved documents" },
+      {
+        name: "list",
+        argument: "[--model <preset>] [--pipeline standard|vlm|simple|import]",
+        optional: true,
+        description: "Show the saved documents; or only those whose current version a model or pipeline made",
+      },
       {
         name: "add",
-        argument: "<files, folders or addresses> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run] [--collection <name>]",
+        argument: "<files, folders or addresses> [--only pdf,docx] [--skip …] [--flat] [--again] [--dry-run] [--collection <name>] [--model <preset>]",
         description: "Add files, folders and addresses: an overview first, then Start",
       },
       { name: "delete", argument: "<ids> [--version N]", description: "Move documents, or one version, to the trash" },
-      { name: "reconvert", argument: "<ids> [--version N] [--via app|service]", description: "Convert the originals again, into new versions" },
+      { name: "reconvert", argument: "<ids> [--version N] [--via app|service] [--model <preset>] [--again]", description: "Convert the originals again, into new versions" },
       { name: "jobs", description: "Show the jobs that add documents" },
     ],
   },
@@ -56,12 +61,12 @@ const COMMANDS = [
     defaultSubcommand: "list",
     subcommands: [
       { name: "list", description: "Show all jobs" },
-      { name: "show", argument: "<number>", description: "Show one job, item by item" },
-      { name: "start", argument: "<number>", description: "Start a job that waits for Start" },
-      { name: "cancel", argument: "<number>", description: "Cancel a job that has not started" },
-      { name: "stop", argument: "<number>", description: "Stop a job; what is done stays" },
-      { name: "resume", argument: "<number>", description: "Run the stopped items of a job again" },
-      { name: "retry", argument: "<number>", description: "Run the failed items of a job again" },
+      { name: "show", argument: "<number or UUID>", description: "Show one job, item by item" },
+      { name: "start", argument: "<number or UUID>", description: "Start a job that waits for Start" },
+      { name: "cancel", argument: "<number or UUID>", description: "Cancel a job that has not started" },
+      { name: "stop", argument: "<number or UUID>", description: "Stop a job; what is done stays" },
+      { name: "resume", argument: "<number or UUID>", description: "Run the stopped items of a job again" },
+      { name: "retry", argument: "<number or UUID>", description: "Run the failed items of a job again" },
     ],
   },
   {
@@ -122,7 +127,11 @@ function parseInput(raw) {
   }
 
   if (command.subcommands) {
-    const [, word = "", rest = ""] = argument.match(/^(\S*)\s*(.*)$/s) ?? [];
+    let [, word = "", rest = ""] = argument.match(/^(\S*)\s*(.*)$/s) ?? [];
+    // Options right after the command are for its default subcommand: /library --model granite_docling_v2_2b.
+    if (word.startsWith("--") && command.defaultSubcommand) {
+      [word, rest] = [command.defaultSubcommand, argument];
+    }
     const subcommand = command.subcommands.find(({ name }) => name === (word.toLowerCase() || command.defaultSubcommand));
     if (!subcommand) {
       const usages = command.subcommands.map((item) => commandUsage(command, item));
@@ -138,8 +147,22 @@ function parseInput(raw) {
   return value === null ? { error: `Usage: ${commandUsage(command)}` } : { name: command.name, argument: value };
 }
 
-// Returns the commands, or the subcommands, that match the input, with the text to fill in.
-function suggestCommands(raw) {
+// The library commands whose --model takes one of Docling's presets.
+const MODEL_COMMANDS = /^\/(?:library|documents|docs)\s+(?:(?:add|reconvert|list)\s+(?:.*\s)?)?--model(?:\s+|=)(\S*)$/i;
+
+// Returns the commands, or the subcommands, that match the input, with the text to fill in. presets: what --model
+// can use on this computer, from the backend ({ preset, engine, install }), suggested after --model.
+function suggestCommands(raw, presets = []) {
+  const model = raw.match(MODEL_COMMANDS);
+  if (model) {
+    const typed = model[1].toLowerCase().replaceAll("-", "_");
+    const start = raw.length - model[1].length;
+    return presets.filter(({ preset }) => preset.startsWith(typed)).map(({ preset, engine, install }) => ({
+      text: `${raw.slice(0, start)}${preset} `,
+      usage: preset,
+      description: engine === "mlx" ? `MLX${install ? ": the job installs mlx-vlm first" : ""}` : "transformers",
+    }));
+  }
   const typing = raw.match(/^\/(\S*)$/);
   if (typing) {
     return COMMANDS.filter(({ name }) => name.startsWith(typing[1].toLowerCase())).map((command) => ({
@@ -218,7 +241,9 @@ function splitWords(text) {
 }
 
 const LIBRARY_FLAGS = { "--flat": "flat", "--again": "again", "--dry-run": "dry_run" };
-const LIBRARY_VALUES = ["--only", "--skip", "--via", "--collection"];
+const LIBRARY_VALUES = ["--only", "--skip", "--via", "--collection", "--model"];
+// For example: --model granite-docling-v2-2b. The backend knows Docling's presets.
+const MODEL_EXAMPLE = "--model granite_docling_v2_500m";
 
 // The request of /library add: the files, folders and options. -- ends the options, for a name that starts with -.
 function libraryRequest(text) {
@@ -236,11 +261,12 @@ function libraryRequest(text) {
         continue;
       }
       if (!LIBRARY_VALUES.includes(name)) {
-        throw new Error(`Unknown option ${name}. Use --only, --skip, --flat, --via, --again, --collection or --dry-run.`);
+        throw new Error(`Unknown option ${name}. Use --only, --skip, --flat, --via, --again, --collection, --model or --dry-run.`);
       }
       const value = inline ?? words[(index += 1)];
       if (value === undefined || value === "") {
-        throw new Error(`${name} needs a value, such as ${name === "--via" ? "--via app" : name === "--collection" ? '--collection "Tarim Basin"' : `${name} pdf,docx`}.`);
+        const example = { "--via": "--via app", "--collection": '--collection "Tarim Basin"', "--model": MODEL_EXAMPLE }[name];
+        throw new Error(`${name} needs a value, such as ${example ?? `${name} pdf,docx`}.`);
       }
       const key = name.slice(2);
       request[key] = key === "only" || key === "skip"
@@ -255,14 +281,40 @@ function libraryRequest(text) {
   return request;
 }
 
+// The filters of /library list: --model <preset> and --pipeline <name>, which the backend checks.
+function listRequest(text) {
+  const request = {};
+  const words = splitWords(text);
+  for (let index = 0; index < words.length; index += 1) {
+    const [name, inline] = words[index].split(/=(.*)/s);
+    if (name !== "--model" && name !== "--pipeline") {
+      throw new Error(`Unknown option ${words[index]}. Use --model or --pipeline.`);
+    }
+    const value = inline ?? words[(index += 1)];
+    if (!value || value.startsWith("--")) {
+      throw new Error(`${name} needs a value, such as ${name === "--model" ? MODEL_EXAMPLE : "--pipeline vlm"}.`);
+    }
+    request[name.slice(2)] = value;
+  }
+  return request;
+}
+
 // The request of /library delete and /library reconvert: ids such as 08ea0d35 or 08ea0d35_v2, --version N, and
-// for reconvert --via app|service.
+// for reconvert --via app|service, --model <preset> and --again.
 function documentRequest(text, withVia = false) {
   const request = { ids: [] };
   const words = splitWords(text);
   for (let index = 0; index < words.length; index += 1) {
     const [name, inline] = words[index].split(/=(.*)/s);
-    if (name === "--version" || (withVia && name === "--via")) {
+    if (withVia && name === "--again" && inline === undefined) {
+      request.again = true;
+    } else if (withVia && name === "--model") {
+      const value = inline ?? words[(index += 1)];
+      if (!value || value.startsWith("--")) {
+        throw new Error(`--model needs a value, such as ${MODEL_EXAMPLE}.`);
+      }
+      request.model = value;
+    } else if (name === "--version" || (withVia && name === "--via")) {
       const value = inline ?? words[(index += 1)];
       if (name === "--version") {
         if (!/^\d{1,6}$/.test(value ?? "")) {
@@ -276,7 +328,7 @@ function documentRequest(text, withVia = false) {
         request.via = value;
       }
     } else if (name.startsWith("--")) {
-      throw new Error(`Unknown option ${name}. Use --version${withVia ? " or --via" : ""}.`);
+      throw new Error(`Unknown option ${name}. Use --version${withVia ? ", --via, --model or --again" : ""}.`);
     } else {
       request.ids.push(words[index]);
     }
@@ -372,6 +424,7 @@ function quotePath(path) {
 if (typeof module !== "undefined") {
   module.exports = {
     COMMANDS, parseInput, suggestCommands, helpText, splitWords, libraryRequest, collectionRequest, documentRequest,
+    listRequest,
     openedView, shortPath, shortCommand, quotePath,
   };
 }

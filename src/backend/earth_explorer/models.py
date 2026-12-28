@@ -51,7 +51,10 @@ KEEP_LOADED_MINUTES = 30
 # Ollama remembers the start that two different questions share, which is the prompt and the tools.
 WARM_UP_MESSAGES = ("Hi", "Are you ready?")
 # How often a model may use tools before it has to answer.
-MAX_STEPS = 10
+# The most requests to the model in one answer, each of which may call tools: tool_steps in models.yaml changes it.
+# When an answer reaches it, the chat says so and offers to go on with as many again.
+TOOL_STEPS = 100
+MOST_TOOL_STEPS = 1000
 
 SYSTEM_PROMPT = (
     "You are the guide in Earth Explorer, a desktop app with a 3D globe. "
@@ -74,6 +77,8 @@ SYSTEM_PROMPT = (
     "use read_document with picture N. Describe only what the image shows.\n"
     "- For a histogram or another chart of a table, use make_chart. The user sees the chart, so describe only "
     "what its numbers show, including how many rows have no value.\n"
+    "- When the user names something by an ID, such as c43bdddd-5e7a-4658-922d-10217bae6968, c43bdddd or #3, "
+    "call identify first: it says whether it is a job, a collection, a document, a table or a session.\n"
     "- Never give coordinates or lists from memory. Only describe what the tools returned.\n"
     "- Name the source and the number found. These sources are incomplete, so never say that a "
     "result is a complete list.\n"
@@ -96,11 +101,18 @@ def screen_note(toolbox: Toolbox, screen: Any) -> str:
     if found := toolbox.assets.resolve(screen.get("document"), "unstructured"):
         asset, version = found
         pages = f", {version['pages']} pages" if version.get("pages") else ""
-        return (
+        note = (
             f"On screen now, the user is reading the document {json.dumps(version_title(asset, version), ensure_ascii=False)} "
             f"(document_id {reference(asset, version)}{pages}). \"This document\", \"the current document\" or "
             "\"it\" without another name mean this one: read it with read_document."
         )
+        # A picture or a table of it, shown on its own.
+        for part in ("picture", "table"):
+            number = screen.get(part)
+            if type(number) is int and number > 0:
+                note += (f" The user is looking at {part} {number} of this document, on its own: \"this {part}\" or "
+                         f"\"it\" mean that one. Look at it with read_document and {part} {number}.")
+        return note
     if found := toolbox.assets.resolve(screen.get("table")):
         asset, version = found
         return (
@@ -246,6 +258,18 @@ def keep_loaded_minutes(document: dict[str, Any]) -> int:
     if type(minutes) is not int or not 1 <= minutes <= 1440:
         raise ModelError("keep_loaded_minutes must be a whole number from 1 to 1440.")
     return minutes
+
+
+def tool_steps(document: dict[str, Any]) -> int:
+    steps = document.get("tool_steps", TOOL_STEPS)
+    if type(steps) is not int or not 1 <= steps <= MOST_TOOL_STEPS:
+        raise ModelError(f"tool_steps must be a whole number from 1 to {MOST_TOOL_STEPS}.")
+    return steps
+
+
+def stopped_note(steps: int) -> str:
+    return (f"I stopped after {steps} {'step' if steps == 1 else 'steps'} with tools, before I was done. Click Continue to let me go on, or raise "
+            "tool_steps in models.yaml.")
 
 
 def belongs_to(name: Any, server: str) -> bool:
@@ -443,6 +467,7 @@ async def describe(
             "name": name, "id": model, "ready": ready and about["chat"], "chat": about["chat"],
             "known": known is not None, "modes": [MODES[mode] for mode in about["modes"]],
             "thinking": {**thinking, "level": levels.get(name)} if thinking else None,
+            "facts": about.get("facts") or {},
         })
     return {
         "name": server.name, "url": server.url, "model": server.model, "key": server.key_label,
@@ -586,7 +611,12 @@ async def read_abilities(client: httpx.AsyncClient, server: Server, model_ids: l
             if isinstance(reasoning, dict):
                 modes.append("thinking")
                 thinking = thinking_options(reasoning.get("allowed_options"), reasoning.get("default"))
-            abilities[item["key"]] = {"chat": item.get("type") != "embedding", "modes": modes, "thinking": thinking}
+            quantization = item.get("quantization")
+            abilities[item["key"]] = {"chat": item.get("type") != "embedding", "modes": modes, "thinking": thinking,
+                                      "facts": model_facts(
+                                          item.get("params_string"),
+                                          quantization.get("name") if isinstance(quantization, dict) else None,
+                                          item.get("format"), item.get("max_context_length"), None)}
     elif isinstance(ollama, dict) and "version" in ollama:
         ollama_servers.add(server.url)
         details = await asyncio.gather(*(
@@ -601,8 +631,26 @@ async def read_abilities(client: httpx.AsyncClient, server: Server, model_ids: l
                 levels = item.get("thinking")
                 levels = levels if isinstance(levels, dict) else {}
                 thinking = thinking_options(levels.get("values"), levels.get("default", True))
-            abilities[model] = {"chat": "completion" in item["capabilities"], "modes": modes, "thinking": thinking}
+            about = item.get("details") if isinstance(item.get("details"), dict) else {}
+            info = item.get("model_info") if isinstance(item.get("model_info"), dict) else {}
+            context = next((value for key, value in info.items() if key.endswith(".context_length")), None)
+            temperature = re.search(r"^temperature\s+(\S+)", str(item.get("parameters") or ""), re.MULTILINE)
+            abilities[model] = {"chat": "completion" in item["capabilities"], "modes": modes, "thinking": thinking,
+                                "facts": model_facts(about.get("parameter_size"), about.get("quantization_level"),
+                                                     about.get("runner"), context,
+                                                     temperature[1] if temperature else None)}
     return abilities
+
+
+def model_facts(parameters: Any, quantization: Any, runner: Any, context: Any, temperature: Any) -> dict[str, Any]:
+    """What a server says about a model, for the user to see: its size, quantization, runner, longest context and
+    default temperature. Only what the server gave, and only short texts and numbers."""
+    facts = {
+        "parameters": parameters, "quantization": quantization, "runner": runner,
+        "context": context if type(context) is int and context > 0 else None, "temperature": temperature,
+    }
+    return {key: value if isinstance(value, int) else str(value)[:40]
+            for key, value in facts.items() if value not in (None, "")}
 
 
 # What the servers last said about their models, by (url, model).
@@ -840,6 +888,7 @@ async def chat(
     global questions_asked
     conversation = check_messages(messages)
     server, model, level, tools, minutes = find_model(name, toolbox)
+    most_steps = tool_steps(read_document()[1])
     questions_asked += 1
     if not tools:
         # The session may have used tools before, with another model.
@@ -863,18 +912,22 @@ async def chat(
         yield {"trace": await load_model(client, server, model, minutes)}
         yield {"status": f"Waiting for {name}…"}
 
-    for step in range(1, MAX_STEPS + 1):
+    stopped = False
+    for step in range(1, most_steps + 1):
         turn = Turn()
         if replies_in_progress[server.url]:
             yield {"status": f"{name} is also answering in another session. Waiting for its turn…"}
         replies_in_progress[server.url] += 1
         try:
-            async for event in stream_turn(client, server, model, level, history, tools, step < MAX_STEPS, turn, step):
+            async for event in stream_turn(client, server, model, level, history, tools, step < most_steps, turn, step):
                 yield event
         finally:
             replies_in_progress[server.url] -= 1
-        if step == MAX_STEPS:
+        if step == most_steps and turn.calls:
+            # The last request asks for no tools, but some models (in Ollama) call one anyway: it is not run, and
+            # the user hears that the answer stopped, instead of an empty "Done.".
             turn.calls.clear()
+            stopped = True
         history.append(turn.message)
         if not turn.calls:
             break
@@ -896,7 +949,13 @@ async def chat(
             shown[id(message)] = "The app showed " + "; ".join(image["label"] for image in images) + \
                 ". Use the tool again to see it again."
 
-    if not history[-1]["content"]:
+    if stopped:
+        note = stopped_note(most_steps)
+        history[-1]["content"] = f"{history[-1]['content']}\n\n{note}".strip()
+        yield {"text": f"\n\n{note}" if history[-1]["content"] != note else note}
+        yield {"trace": trace_entry("stopped", steps=most_steps)}
+        yield {"stopped": {"steps": most_steps}}
+    elif not history[-1]["content"]:
         if len(history) == start + 1:
             raise ModelError("The model sent an empty reply.")
         history[-1]["content"] = "Done."

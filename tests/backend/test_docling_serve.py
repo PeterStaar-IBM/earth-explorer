@@ -7,6 +7,7 @@ docling-core, and counts the files it got, so that a test sees that a saved task
 import http.server
 import json
 import os
+import re
 import sqlite3
 import tempfile
 import threading
@@ -20,13 +21,13 @@ from unittest import mock
 import httpx
 
 import samples
-from earth_explorer import library_add, paths, pdf_models, services
+from earth_explorer import library_add, paths, pdf_models, services, vlm_models
 from earth_explorer.assets import AssetStore
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import Converters, LibraryAdd, LibraryReconvert, route_for
 from earth_explorer.serve_client import DoclingServe, ServeUnreachable
 from earth_explorer.settings import AppError
-from earth_explorer.store import sources
+from earth_explorer.store import database, sources
 from earth_explorer.workers import Worker
 
 KEY = "serve-key-1"
@@ -46,7 +47,13 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
     received: list[str] = []
     keys: set[str] = set()
     # pending: tasks wait until a test sets release; fail: the conversion fails; partial: some pages fail.
+    # presets: what /v1/capabilities allows, or "openapi" for an older server with the fields only in /openapi.json,
+    # or "old" for one without them; refuse: the presets that the upload refuses.
     mode = {"pending": False, "fail": False, "partial": False}
+    presets: dict = {"allowed": ["granite_docling_v2_2b"], "refuse": [], "option": "vlm_pipeline_preset",
+                     "openapi_enum": None}
+    # The preset of each upload, or None.
+    asked: list = []
     release = threading.Event()
 
     def answer(self, status: int, body: dict) -> None:
@@ -63,6 +70,26 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"status": "ok"})
         if self.path == "/version":
             return self.answer(200, {"docling": "9.9.9", "docling-serve": "1.0.0"})
+        allowed = self.presets["allowed"]
+        if self.path == "/v1/capabilities":
+            if allowed in ("openapi", "old"):
+                return self.answer(404, {"detail": "Not Found"})
+            return self.answer(200, {"pipelines": {"allowed": ["standard", "vlm"], "default": "standard"},
+                                     "stages": {"vlm_pipeline": {"option": self.presets["option"],
+                                                                 "presets": [{"id": name} for name in allowed]}}})
+        if self.path == "/openapi.json":
+            # An older server: its preset is a plain string, or the presets it allows as an enum (openapi_enum).
+            enum = self.presets["openapi_enum"]
+            preset_field = ({"anyOf": [{"$ref": "#/components/schemas/VlmModelType"}, {"type": "null"}]} if enum
+                            else {"type": "string"})
+            fields = {"to_formats": {}, **({"pipeline": {"$ref": "#/components/schemas/ProcessingPipeline"},
+                                            "vlm_pipeline_preset": preset_field} if allowed == "openapi" else {})}
+            return self.answer(200, {
+                "paths": {"/v1/convert/file/async": {"post": {"requestBody": {"content": {"multipart/form-data": {
+                    "schema": {"$ref": "#/components/schemas/Form"}}}}}}},
+                "components": {"schemas": {"Form": {"properties": fields},
+                                           "ProcessingPipeline": {"enum": ["standard", "vlm"]},
+                                           "VlmModelType": {"type": "string", "enum": enum or []}}}})
         task = self.path.split("/")[-1].partition("?")[0]
         if task not in self.tasks:
             return self.answer(404, {"detail": "Task not found."})
@@ -84,6 +111,16 @@ class FakeServe(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         name = body.split(b'filename="', 1)[1].split(b'"', 1)[0].decode()
         assert b'name="to_formats"' in body and b"include_page_images" in body
+        preset = None
+        # The preset in the field that this server names; one in another field is ignored, as a real server does.
+        option = f'name="{self.presets["option"]}"'.encode()
+        if option in body:
+            preset = body.split(option, 1)[1].split(b"\r\n\r\n", 1)[1].split(b"\r\n", 1)[0]
+            preset = preset.decode()
+            assert b'name="pipeline"\r\n\r\nvlm\r\n' in body
+        if preset in self.presets["refuse"]:
+            return self.answer(422, {"detail": f"vlm_pipeline_preset '{preset}' is not allowed."})
+        self.asked.append(preset)
         task = f"task-{len(self.tasks) + 1}"
         self.tasks[task] = {"name": Path(name).stem.title()}
         self.received.append(name)
@@ -123,6 +160,9 @@ class ServeTest(unittest.TestCase):
         FakeServe.received.clear()
         FakeServe.keys.clear()
         FakeServe.mode.update(pending=False, fail=False, partial=False)
+        FakeServe.presets.update(allowed=["granite_docling_v2_2b"], refuse=[], option="vlm_pipeline_preset",
+                                 openapi_enum=None)
+        FakeServe.asked.clear()
         FakeServe.release.clear()
         self.assets = AssetStore()
         self.addCleanup(self.assets.close)
@@ -283,7 +323,7 @@ class ServeTest(unittest.TestCase):
             [late] = run("y")
         for found in (item, late):
             self.assertEqual((found["state"], found["reason"]),
-                             ("needs_review", "The file changed since the scan. Add it again to see it in an overview."))
+                             ("needs_review", library_add.CHANGED))
         self.assertEqual(FakeServe.received, [])
         self.assertEqual(self.assets.list_page("unstructured")["assets"], [])
 
@@ -361,7 +401,7 @@ class ServeTest(unittest.TestCase):
     def test_a_job_from_before_migration_10_sends_nothing(self):
         # Review §20 L2: a job planned before migration 10 has no approved address, so it sends nothing, also with a
         # saved task, and Retry does not change that. The jobs are made now; then the catalogue goes back to migration
-        # 9 (the columns of 0010 and 0011 and their records go away), and the app applies them for real when it opens.
+        # 9 (the columns of 0010 and later and their records go away), and the app applies them for real when it opens.
         other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeServe)
         threading.Thread(target=other.serve_forever, daemon=True).start()
         self.addCleanup(other.server_close)
@@ -383,10 +423,20 @@ class ServeTest(unittest.TestCase):
         jobs.close()
         self.assets.close()
         with closing(sqlite3.connect(paths.catalogue_file())) as db, db:
-            for table in ("library_add_options", "library_reconvert_options"):
-                db.execute(f"ALTER TABLE {table} DROP COLUMN service_url")
-            for table in ("library_add_items", "library_reconvert_items"):
-                db.execute(f"ALTER TABLE {table} DROP COLUMN service_sending")
+            # The columns that migrations 10 and later add, as their files say, in reverse order.
+            columns = [found for path in sorted(database.MIGRATIONS.glob("*.sql")) if int(path.name[:4]) >= 10
+                     for found in re.findall(r"ALTER TABLE (\w+) ADD COLUMN (\w+)", path.read_text())]
+            # An index or a trigger on such a column goes first: SQLite drops no column that one names.
+            for path in sorted(database.MIGRATIONS.glob("*.sql")):
+                if int(path.name[:4]) >= 10:
+                    for kind, name in re.findall(r"CREATE (?:UNIQUE )?(INDEX|TRIGGER) (\w+)", path.read_text()):
+                        db.execute(f"DROP {kind} IF EXISTS {name}")
+            for table, column in reversed(columns):
+                db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+            for path in sorted(database.MIGRATIONS.glob("*.sql"), reverse=True):
+                if int(path.name[:4]) >= 10:
+                    for name in re.findall(r"CREATE TABLE (\w+)", path.read_text()):
+                        db.execute(f"DROP TABLE IF EXISTS {name}")
             db.execute("DELETE FROM schema_migrations WHERE number >= 10")
             # The add item has a saved task on the server that /services names now.
             db.execute("UPDATE library_add_items SET service_task = 'task-9', service_url = ? WHERE job_no = ?",
@@ -395,7 +445,8 @@ class ServeTest(unittest.TestCase):
         self.assets = AssetStore()
         self.addCleanup(self.assets.close)
         with self.assets.catalogue.reading() as db:
-            self.assertEqual(db.execute("SELECT max(number) FROM schema_migrations").fetchone()[0], 11)
+            self.assertEqual(db.execute("SELECT max(number) FROM schema_migrations").fetchone()[0],
+                             len(database.migrations()))
         adding, reconverting, jobs = self.jobs_with()
         for job_no in (added, again):
             jobs.start(job_no, revisions[job_no])
@@ -424,11 +475,11 @@ class ServeTest(unittest.TestCase):
         jobs.wait(job_no)
         submit, marks = DoclingServe.submit, []
 
-        def crash(client, path):
+        def crash(client, path, *options):
             with self.assets.catalogue.reading() as db:
                 marks.append(db.execute("SELECT service_sending FROM library_add_items WHERE job_no = ?",
                                         (job_no,)).fetchone()[0])
-            submit(client, path)
+            submit(client, path, *options)
             raise Crash
 
         with mock.patch.object(DoclingServe, "submit", crash):
@@ -475,8 +526,8 @@ class ServeTest(unittest.TestCase):
         jobs.wait(number)
         submit = DoclingServe.submit
 
-        def lost_reply(client, path):
-            submit(client, path)
+        def lost_reply(client, path, *options):
+            submit(client, path, *options)
             raise ServeUnreachable("Lost the reply.")
 
         def marker():
@@ -628,6 +679,114 @@ class ServeTest(unittest.TestCase):
             self.assertEqual(client.result(task, self.root / "a.json"), {"status": "success", "warnings": []})
             self.assertEqual(json.loads((self.root / "a.json").read_text())["name"], "A")
 
+    # A model on Docling Serve (plan of Docling's models, step 7)
+
+    def model_job(self, *names, **options):
+        """A job with --model whose PDFs the app can't convert with the model: they go to Docling Serve."""
+        adding, reconverting, jobs = self.jobs_with()
+        job_no = adding.create(jobs, {"sources": [str(self.papers / name) for name in names],
+                                      "model": "granite-docling-v2-2b", **options}, "session-1")
+        self.assertIn(jobs.wait(job_no), ("waiting_for_start", "done"))
+        with self.assets.catalogue.reading() as db:
+            overview = adding.overview(db, job_no)
+        return adding, jobs, job_no, overview
+
+    def model_states(self, adding, jobs, job_no):
+        return {item["label"]: (item["state"], item["code"], item["reason"])
+                for item in jobs.items_page(job_no, describe=adding.describe_items)["items"]}
+
+    def test_a_model_on_docling_serve(self):
+        samples.pdf(self.papers / "report.pdf")
+        samples.make(self.papers, "md")
+        self.turn_on()
+        with mock.patch.object(vlm_models, "choose_or_reason", return_value=(None, "Not downloaded here.")):
+            adding, jobs, job_no, overview = self.model_job("report.pdf", "notes.md")
+            self.assertIn("· 1 PDF: with Docling Serve on this computer, with granite_docling_v2_2b", overview["lines"])
+            self.assertIn("· 1 Markdown: in the app", overview["lines"])
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            self.assertEqual(jobs.wait(job_no, seconds=60), "done")
+        # Only the PDF gets the preset, with pipeline=vlm.
+        self.assertEqual(FakeServe.asked, ["granite_docling_v2_2b"])
+        with closing(sqlite3.connect(paths.catalogue_file())) as db:
+            records = db.execute("SELECT d.format, c.converter, c.pipeline, c.model, c.model_revision, c.engine, "
+                                 "c.reported FROM conversions c JOIN document_versions d USING (asset_id, number) "
+                                 "ORDER BY d.format").fetchall()
+        # What was asked for: the server does not say what ran.
+        self.assertEqual(records, [("md", "app", "simple", None, None, None, "app"),
+                                   ("pdf", "service", "vlm", "granite_docling_v2_2b", None, None, "request")])
+
+    def test_a_server_that_cant_be_shown_to_take_the_model(self):
+        samples.pdf(self.papers / "report.pdf")
+        self.turn_on()
+        with mock.patch.object(vlm_models, "choose_or_reason", return_value=(None, "Not downloaded here.")):
+            for allowed, why in (("old", "its form has no pipeline vlm with a preset"),
+                                 (["granite_docling_v2_500m"], "it does not allow the preset granite_docling_v2_2b")):
+                FakeServe.presets["allowed"] = allowed
+                adding, jobs, job_no, overview = self.model_job("report.pdf")
+                [(state, code, reason)] = self.model_states(adding, jobs, job_no).values()
+                self.assertEqual((state, code), ("skipped", "no_converter"))
+                self.assertIn(f"can't be shown to accept --model granite_docling_v2_2b: {why}.", reason)
+                self.assertTrue(reason.startswith("Not downloaded here. Docling Serve at 127.0.0.1:"), reason)
+            # An older server with the fields in its form.
+            FakeServe.presets["allowed"] = "openapi"
+            self.assertIn("· 1 PDF: with Docling Serve on this computer, with granite_docling_v2_2b",
+                          self.model_job("report.pdf")[3]["lines"])
+        self.assertEqual(FakeServe.received, [])
+
+    def test_an_older_server_that_lists_its_presets_in_its_form(self):
+        # Implementation review 2: without /v1/capabilities, the presets that the form allows are checked too.
+        samples.pdf(self.papers / "report.pdf")
+        self.turn_on()
+        FakeServe.presets["allowed"] = "openapi"
+        with mock.patch.object(vlm_models, "choose_or_reason", return_value=(None, "Not downloaded here.")):
+            FakeServe.presets["openapi_enum"] = ["granite_docling_v2_500m"]
+            adding, jobs, job_no, _ = self.model_job("report.pdf", via="service")
+            [(state, code, reason)] = self.model_states(adding, jobs, job_no).values()
+            self.assertEqual((state, code), ("skipped", "no_converter"))
+            self.assertIn("it does not allow the preset granite_docling_v2_2b.", reason)
+            FakeServe.presets["openapi_enum"] = ["granite_docling_v2_500m", "granite_docling_v2_2b"]
+            adding, jobs, job_no, overview = self.model_job("report.pdf", via="service")
+            self.assertIn("· 1 PDF: with Docling Serve on this computer, with granite_docling_v2_2b", overview["lines"])
+        self.assertEqual(FakeServe.received, [])
+
+    def test_a_forgotten_task_is_sent_again_with_the_field_that_the_server_names_now(self):
+        # Implementation review 4: a saved task skips the check; when the server forgot it, the file is sent again
+        # after a new check, with the field that the server names then.
+        samples.pdf(self.papers / "report.pdf")
+        self.turn_on()
+        with mock.patch.object(vlm_models, "choose_or_reason", return_value=(None, "Not downloaded here.")):
+            adding, jobs, job_no, _ = self.model_job("report.pdf", via="service")
+            jobs.catalogue.write(lambda db: db.execute(
+                "UPDATE library_add_items SET service_task = 'task-forgotten', service_url = ? WHERE job_no = ?",
+                (self.url, job_no)))
+            FakeServe.presets["option"] = "vlm_preset"
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            self.assertEqual(jobs.wait(job_no, seconds=60), "done")
+        self.assertEqual((FakeServe.received, FakeServe.asked), (["report.pdf"], ["granite_docling_v2_2b"]))
+
+    def test_a_server_that_stops_taking_the_model(self):
+        samples.pdf(self.papers / "report.pdf")
+        samples.scanned_pdf(self.papers / "scan.pdf")
+        self.turn_on()
+        with mock.patch.object(vlm_models, "choose_or_reason", return_value=(None, "Not downloaded here.")):
+            adding, jobs, job_no, _ = self.model_job("report.pdf", via="service")
+            # After the overview, the server no longer lists the preset: nothing is sent.
+            FakeServe.presets["allowed"] = ["granite_docling_v2_500m"]
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            jobs.wait(job_no, seconds=60)
+            [(state, code, reason)] = self.model_states(adding, jobs, job_no).values()
+            self.assertEqual((state, code), ("needs_review", "docling_serve"))
+            self.assertIn("does not take --model granite_docling_v2_2b any more", reason)
+            self.assertEqual(FakeServe.received, [])
+            # A server that lists the preset, and refuses it at the upload: the server's reason.
+            FakeServe.presets.update(allowed=["granite_docling_v2_2b"], refuse=["granite_docling_v2_2b"])
+            adding, jobs, job_no, _ = self.model_job("scan.pdf", via="service")
+            jobs.start(job_no, jobs.read(job_no)["revision"])
+            jobs.wait(job_no, seconds=60)
+            [(state, code, reason)] = self.model_states(adding, jobs, job_no).values()
+            self.assertEqual(code, "docling_serve")
+            self.assertIn("error 422", reason)
+            self.assertIn("vlm_pipeline_preset 'granite_docling_v2_2b' is not allowed.", reason)
 
 @unittest.skipIf(pdf_models.missing() is None, "Docling's models are installed: PDFs go to the app")
 class WithoutModelsTest(unittest.TestCase):

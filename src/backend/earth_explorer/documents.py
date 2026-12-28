@@ -207,7 +207,8 @@ def convert_page(url: str, page: bytes, target: Path) -> dict[str, Any]:
         raise DocumentError(f"Docling could not convert this page. {str(error)[:200]}") from error
     document = result.document
     document.save_as_doclang_archive(target, source=page)
-    return {"title": page_title(page) or document.name, "texts": len(document.texts), "tables": len(document.tables)}
+    return {"title": page_title(page) or document.name, "texts": len(document.texts), "tables": len(document.tables),
+            "pipeline": "simple", "reported": "app"}
 
 
 # Parts of a page that are not its content: menus, sidebars, and Wikipedia's edit links and lists of languages.
@@ -322,11 +323,18 @@ class Library:
         for number, table in enumerate(document.tables, 1):
             rows = table_rows(document, table)
             found.append({
-                "table": number, "rows": max(0, len(rows) - 1), "columns": len(rows[0]) if rows else 0,
+                "table": number, "page": page_of(table), "rows": max(0, len(rows) - 1), "columns": len(rows[0]) if rows else 0,
                 "caption": clean(table.caption_text(document) or "")[:200] or None,
                 "header": rows[0] if rows else [],
             })
         return found
+
+    def pictures(self, path: Path) -> list[dict[str, Any]]:
+        """The pictures with an image, each with its number (as read_document numbers them), page and caption."""
+        document = self.document(path)
+        return [{"picture": number, "page": page_of(picture), "caption": clean(picture.caption_text(document) or "")[:300] or None,
+                 "labels": picture_labels(picture)}
+                for number, picture in enumerate(document.pictures, 1) if has_image(picture)]
 
     def table(self, path: Path, number: int) -> list[list[str]]:
         """The rows of a table, the first one being its header."""
@@ -401,6 +409,15 @@ def source_headings(path: Path) -> list[str]:
 def has_image(picture: Any) -> bool:
     """Only an image inside the DCLX: a picture that points to an address is never fetched."""
     return picture.image is not None and str(picture.image.uri).startswith("data:")
+
+
+def picture_labels(picture: Any) -> list[str]:
+    """What the converter's picture classifier says a picture is, such as ['logo'] or ['flow_chart'], the likeliest
+    first. Only classes with a confidence of at least a half."""
+    classification = getattr(getattr(picture, "meta", None), "classification", None)
+    predictions = getattr(classification, "predictions", None) or []
+    ranked = sorted(predictions, key=lambda item: -(item.confidence or 0))
+    return [item.class_name for item in ranked if (item.confidence or 0) >= 0.5][:3]
 
 
 def page_of(picture: Any) -> int | None:

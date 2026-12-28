@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel } = (() => {
+const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -54,8 +54,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     return bytes.buffer;
   }
 
-  // Loads the viewer in the frame, and opens the file in it once it answers. Returns a function that stops waiting.
-  function showInViewer(frame, { name, data, pages }, show, onError) {
+  // Loads the viewer in the frame, and opens the file in it once it answers, then calls onReady with the version of its
+  // API. Returns a function that stops waiting.
+  function showInViewer(frame, { name, data, pages }, show, onError, onReady = () => {}) {
     let ping = null;
     // Pinged only once the viewer has loaded: before that, the frame holds a blank page of the app's own origin.
     const start = () => {
@@ -76,6 +77,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       const buffer = bytesOf(data);
       frame.contentWindow.postMessage({ type: "doclang-viewer:configure", theme: "dark", style: VIEWER_STYLE }, VIEWER);
       frame.contentWindow.postMessage({ type: "doclang-viewer:open", name, buffer }, VIEWER, [buffer]);
+      onReady(event.data.api ?? 1);
     };
     const timeout = setTimeout(() => {
       stop();
@@ -96,6 +98,26 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       formatSize(current.bytes)].filter(Boolean).join(" · ");
   }
 
+  // How a version was made (plan of Docling's models, §3.6): the pipeline, the model and engine, and Docling's version.
+  // The model's repository and revision go in the tooltip.
+  function madeWith(conversion) {
+    if (!conversion) {
+      return { text: "", title: "" };
+    }
+    const engine = conversion.engine === "mlx" ? "MLX" : conversion.engine === "transformers" ? "transformers" : null;
+    const how = {
+      vlm: `${conversion.model ?? "a vision-language model"} (VLM${engine ? `, ${engine}` : ""}${engine && conversion.engine_version ? ` ${conversion.engine_version}` : ""})`,
+      standard: "Standard pipeline (layout, tables and OCR)",
+      simple: "Docling",
+      import: "Kept as DocLang",
+    }[conversion.pipeline] ?? (conversion.converter === "service" ? "Docling Serve, pipeline unknown" : "Pipeline unknown");
+    const requested = conversion.reported === "request" ? ", as requested" : "";
+    const text = `${how}${requested}${conversion.docling && conversion.pipeline !== "import" ? ` · Docling ${conversion.docling}` : ""}`;
+    const title = conversion.model_repo
+      ? `${conversion.model_repo}${conversion.model_revision ? ` at ${conversion.model_revision.slice(0, 12)}` : ", revision unknown"}` : "";
+    return { text, title };
+  }
+
   // What a row shows when its document has no page images, such as a web page: its format, such as HTML.
   const FORMAT_LABELS = {
     asciidoc: "ADOC", calendar: "ICS", email: "EML", latex: "TEX", mediawiki: "WIKI", mhtml: "HTML", xml_jats: "XML",
@@ -106,6 +128,121 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     return FORMAT_LABELS[format] ?? (format.slice(0, 4).toUpperCase() || "DOC");
   };
 
+  // The metadata of a document (document_metadata.py, in the same order): its field, its name, and its kind: a
+  // text, a long text, a year, a list, written with semicolons, a list with one item on each line, a choice, or the
+  // authors. What a BibTeX entry needs, and the references.
+  const ENTRY_TYPES = ["article", "book", "inbook", "incollection", "inproceedings", "proceedings", "phdthesis",
+    "mastersthesis", "techreport", "manual", "unpublished", "misc"];
+  const METADATA_FIELDS = [
+    ["title", "Title", "text"], ["entry_type", "Type", "choice"], ["subtitle", "Subtitle", "text"],
+    ["authors", "Authors", "authors"], ["editors", "Editors", "list"], ["year", "Year", "year"], ["month", "Month", "text"],
+    ["journal", "Journal", "text"], ["booktitle", "Book or proceedings", "text"], ["publisher", "Publisher", "text"],
+    ["address", "Place", "text"], ["volume", "Volume", "text"], ["number", "Number", "text"],
+    ["pages", "Page range", "text"], ["edition", "Edition", "text"], ["series", "Series", "text"],
+    ["institution", "Institution", "text"], ["school", "University", "text"], ["organization", "Organization", "text"],
+    ["doi", "DOI", "text"], ["url", "URL", "text"], ["isbn", "ISBN", "text"], ["issn", "ISSN", "text"],
+    ["summary", "Summary", "long"], ["keywords", "Keywords", "list"], ["language", "Language", "text"],
+    ["note", "Note", "long"], ["references", "References", "lines"],
+  ];
+
+  // An author (document_metadata.py), as PubMed has them: { last_name, first_name, orcid, affiliations,
+  // equal_contribution, corresponding }. "Anna Müller".
+  const authorName = (author) => [author.first_name, author.last_name].filter(Boolean).join(" ");
+
+  // The affiliations of all authors, each once and numbered in the order they first come, and for each author the
+  // numbers of theirs.
+  function affiliationsOf(authors = []) {
+    const affiliations = [];
+    const numbers = authors.map((author) => (author.affiliations ?? []).map((text) => {
+      if (!affiliations.includes(text)) {
+        affiliations.push(text);
+      }
+      return affiliations.indexOf(text) + 1;
+    }));
+    return { affiliations, numbers };
+  }
+
+  // An author as the form and the backend have them: without empty parts.
+  function cleanAuthor(author) {
+    const clean = {};
+    for (const key of ["last_name", "first_name", "orcid"]) {
+      const text = (author[key] ?? "").replace(/\s+/g, " ").trim();
+      if (text) {
+        clean[key] = text;
+      }
+    }
+    const affiliations = [...new Set((author.affiliations ?? []).map((text) => text.replace(/\s+/g, " ").trim()).filter(Boolean))];
+    if (affiliations.length) {
+      clean.affiliations = affiliations;
+    }
+    for (const key of ["equal_contribution", "corresponding"]) {
+      if (author[key]) {
+        clean[key] = true;
+      }
+    }
+    return clean;
+  }
+
+  // A BibTeX entry of a document from its title and metadata. The key is the first author's last name, the year
+  // and the first word of the title, such as smith2006lekhwair.
+  function bibtex(title, metadata = {}) {
+    const plain = (text) => (text ?? "").normalize("NFKD").replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+    const firstWord = (title ?? "").split(/\s+/).map(plain).find((word) => word.length > 3) ?? "";
+    const key = [plain(metadata.authors?.[0]?.last_name), metadata.year ?? "", firstWord].join("") || "document";
+    const escape = (text) => String(text).replace(/([&%$#_])/g, "\\$1");
+    const fields = [
+      ["title", [title, metadata.subtitle].filter(Boolean).join(": ")],
+      ["author", metadata.authors?.map((author) => [author.last_name, author.first_name].filter(Boolean).join(", ")).join(" and ")], ["editor", metadata.editors?.join(" and ")],
+      ...["year", "month", "journal", "booktitle", "publisher", "address", "volume", "number"]
+        .map((field) => [field, metadata[field]]),
+      ["pages", metadata.pages?.replace(/\s*[-–—]+\s*/g, "--")],
+      ...["edition", "series", "institution", "school", "organization", "doi", "url", "isbn", "issn", "language"]
+        .map((field) => [field, metadata[field]]),
+      ["abstract", metadata.summary], ["keywords", metadata.keywords?.join(", ")], ["note", metadata.note],
+    ].filter(([, value]) => value !== undefined && value !== null && value !== "");
+    const width = Math.max(...fields.map(([field]) => field.length));
+    return [`@${metadata.entry_type ?? "misc"}{${key},`,
+      ...fields.map(([field, value]) => `  ${field.padEnd(width)} = {${field === "url" || field === "doi" ? value : escape(value)}},`),
+      "}"].join("\n");
+  }
+
+  // What a form says, against what the document has: the fields to set and those to remove. An empty title gives
+  // back the one in the file.
+  function metadataChanges(current, written) {
+    const set = {};
+    const remove = [];
+    for (const [field, , kind] of METADATA_FIELDS) {
+      if (!(field in written)) {
+        continue;
+      }
+      if (kind === "authors") {
+        const authors = written[field].map(cleanAuthor).filter((author) => Object.keys(author).length);
+        const had = (current[field] ?? []).map(cleanAuthor);
+        if (!authors.length) {
+          if (had.length) {
+            remove.push(field);
+          }
+        } else if (JSON.stringify(authors) !== JSON.stringify(had)) {
+          set[field] = authors;
+        }
+        continue;
+      }
+      const text = written[field].trim();
+      const value = !text ? null
+        : kind === "list" || kind === "lines" ? text.split(kind === "list" ? ";" : "\n").map((item) => item.trim()).filter(Boolean)
+        : kind === "year" ? Number(text) : text;
+      const had = current[field] ?? null;
+      if (value === null) {
+        if (had !== null) {
+          remove.push(field);
+        }
+      } else if (JSON.stringify(value) !== JSON.stringify(had)) {
+        set[field] = kind === "year" && !Number.isInteger(value) ? text : value;
+      }
+    }
+    return { set, remove };
+  }
+
   function createLibraryPanel({ element, call, onOpenCollection, onOpenTable, onOpenSession, onAddFiles }) {
     const list = element.querySelector("#document-list");
     const cards = element.querySelector(".card-list");
@@ -113,8 +250,32 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     const back = details.querySelector("#close-document");
     const frame = details.querySelector(".document-viewer");
     let stopViewer = () => {};
+    // The version of the viewer's API once it has the document, or 0 if it did not start.
+    let viewerReady = Promise.resolve(0);
+    // The document that is open, and its version, for Edit.
+    let openAsset = null;
+    let openVersion = null;
+    const editButton = details.querySelector("#edit-document");
+    // Metadata, tables, pictures and Details, folded next to each other below the bar: one opens at a time.
+    const folds = [...details.querySelectorAll(".fold")];
+    const panel = (name) => details.querySelector(`[data-panel="${name}"]`);
+    function fold(name, open = null) {
+      for (const each of folds) {
+        const opening = each.dataset.fold === name && (open ?? each.getAttribute("aria-expanded") !== "true");
+        each.setAttribute("aria-expanded", String(opening));
+        panel(each.dataset.fold).hidden = !opening;
+        if (opening && each.dataset.fold === "pictures") {
+          drawPictures();
+        }
+      }
+    }
+    for (const each of folds) {
+      each.addEventListener("click", () => fold(each.dataset.fold));
+    }
     // The open document, and what the viewer shows of it: its pages, its text or both.
     let opened = null;
+    // The pages, tables and pictures of the open version, for the bar and Details.
+    let facts = {};
     let show = "pages";
     const showGroup = details.querySelector(".document-show");
     const showButtons = [...showGroup.querySelectorAll("button")];
@@ -123,15 +284,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     const filterBox = element.querySelector("#library-filter");
     // The text that the list is filtered by.
     let query = "";
-    // The thumbnails that were loaded, by reference: a version never changes. null: the document has none.
-    const thumbnails = new Map();
-    // A thumbnail loads when its row comes near the screen.
-    const nearScreen = new IntersectionObserver((entries) => {
-      for (const entry of entries.filter(({ isIntersecting }) => isIntersecting)) {
-        nearScreen.unobserve(entry.target);
-        entry.target.load();
-      }
-    }, { root: element, rootMargin: "400px 0px" });
+    // The first page of each row, loaded once the row comes near the screen (detail-view.js).
+    const drawPicture = createThumbnails(element, call);
     let latest = 0;
     // The list behind an open document may be older than it: it is loaded again when you go back to it.
     let stale = true;
@@ -140,7 +294,12 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     const filter = create("p", "model-detail collection-filter");
     filter.hidden = true;
     cards.before(filter);
-    const listDocuments = () => update("library", null, filtered?.id.slice(0, 8), query);
+    // Only the documents whose current version a model or a pipeline made: /library --model or --pipeline.
+    let made = {};
+    const madeFilter = create("p", "model-detail collection-filter");
+    madeFilter.hidden = true;
+    cards.before(madeFilter);
+    const listDocuments = () => update("library", null, filtered?.id.slice(0, 8), query, made.model, made.pipeline);
     const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => listDocuments() });
 
     // Loads the first page of the list, or does something that answers with it.
@@ -164,6 +323,12 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
             filtered = null;
             listDocuments();
           })] : []));
+        const madeText = madeLine(made);
+        madeFilter.hidden = !madeText;
+        madeFilter.replaceChildren(...(madeText ? [`${madeText} · `, button("Show all", "text-button", () => {
+          made = {};
+          listDocuments();
+        })] : []));
         cards.replaceChildren(...page.assets.map(drawDocument));
         pager.update(page, true);
         message.textContent = page.assets.length ? "" : query ? `No documents match “${query}”.`
@@ -181,7 +346,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     async function more(cursor) {
       const current = ++latest;
       try {
-        const page = await call("library", cursor, filtered?.id.slice(0, 8), query);
+        const page = await call("library", cursor, filtered?.id.slice(0, 8), query, made.model, made.pipeline);
         if (current === latest) {
           cards.append(...page.assets.map(drawDocument));
           pager.update(page, false);
@@ -194,9 +359,10 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     }
 
     function closeDocument() {
+      closePart();
       details.hidden = true;
       list.hidden = false;
-      element.classList.remove("reading");
+      closeDetail(element);
       opened = null;
       stopViewer();
     }
@@ -207,8 +373,11 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       for (const choice of showButtons) {
         choice.setAttribute("aria-pressed", String(choice.dataset.show === show));
       }
-      stopViewer = showInViewer(frame, opened, show, (error) => {
-        message.textContent = error.message;
+      viewerReady = new Promise((resolve) => {
+        stopViewer = showInViewer(frame, opened, show, (error) => {
+          message.textContent = error.message;
+          resolve(0);
+        }, resolve);
       });
     }
 
@@ -221,34 +390,27 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       });
     }
 
-    // The address of a web page, as a link. A file shows its name only: the app doesn't show paths.
-    // Where a version came from: an older version can have another address or file than the first one.
-    function sourceLink(asset, version = null) {
-      const url = version?.url ?? asset.origin?.url;
-      const path = version?.path ?? asset.origin?.path;
-      if (path) {
-        return create("span", "", path.slice(path.lastIndexOf("/") + 1));
-      }
-      if (!url) {
-        return create("span", "", "");
-      }
-      const link = create("a", "source-link", url);
-      link.href = url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      return link;
+    // A list as a table, with a header row: each row is a list of cells, each a text or nodes.
+    function foldTable(headings, rows, className) {
+      const cell = (tag, content) => create(tag, "", ...(Array.isArray(content) ? content : [content ?? ""]));
+      return create("table", `fold-table ${className}`,
+        create("thead", "", create("tr", "", ...headings.map((heading) => cell("th", heading)))),
+        create("tbody", "", ...rows));
     }
 
-    function drawTable(asset, version, table) {
-      const row = create("div", "asset-version");
-      const name = tableName(version.title ?? asset.title, table);
-      const header = table.header.filter(Boolean).slice(0, 6).join(" · ");
-      const actions = create("span", "server-actions");
+    // A cell with a text in at most two lines; the whole of it on hover.
+    function clamped(text, className = "") {
+      const cell = create("td", `fold-caption ${className}`, create("div", "", text ?? ""));
+      cell.title = text ?? "";
+      return cell;
+    }
+
+    // A row of the tables of a document: its number, page, size, caption and columns, and Save as table.
+    // Save as table, which asks for a name in its place: the table of the document becomes a table of its own.
+    function saveControl(asset, version, table) {
+      const actions = create("span", "save-control");
       const save = button("Save as table", "text-button", () => {
-        const input = create("input", "");
-        input.type = "text";
-        input.value = name;
-        input.maxLength = 200;
+        const input = Object.assign(create("input", ""), { type: "text", value: tableName(titleOf(asset, version), table), maxLength: 200 });
         input.setAttribute("aria-label", "Name of the table");
         const confirm = button("Save", "", async () => {
           confirm.disabled = true;
@@ -277,42 +439,297 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
         input.select();
       });
       actions.append(save);
-      row.append(
-        create("span", "", `Table ${table.table}`),
-        create("span", "model-detail", `${count(table.rows, "row")} · ${count(table.columns, "column")}${table.caption ? ` · ${table.caption}` : ""}${header ? ` · ${header}` : ""}`),
-        actions,
-      );
+      return actions;
+    }
+
+    // A row of a list that opens a table or a picture on its own; its links and buttons do what they say.
+    function openingRow(row, open) {
+      row.classList.add("opening-row");
+      row.addEventListener("click", (event) => {
+        if (!event.target.closest("button, a, input")) {
+          open();
+        }
+      });
       return row;
+    }
+
+    function drawTable(asset, version, table) {
+      const header = table.header.filter(Boolean).slice(0, 8).join(" · ");
+      const number = button(String(table.table), "text-button page-link", () => openPart("table", table.table));
+      number.title = "Show the table";
+      return openingRow(create("tr", "",
+        create("td", "fold-number", number), create("td", "fold-number", pageLink(table.page, { kind: "table", number: table.table })),
+        create("td", "fold-size", `${table.rows.toLocaleString("en")} × ${table.columns.toLocaleString("en")}`),
+        clamped(table.caption), clamped(header, "model-detail"),
+        create("td", "fold-action", saveControl(asset, version, table))), () => openPart("table", table.table));
+    }
+
+    // Details: a table of what the list doesn't show, to read.
+    // A title that the user or a model gave wins over the one that the converter read from the file.
+    const titleOf = (asset, version) => (asset.title_set ? asset.title : version.title ?? asset.title);
+
+    const METADATA_NAMES = Object.fromEntries(METADATA_FIELDS.map(([field, name]) => [field, name]));
+
+    // The authors as a line, "Anna Müller¹ ², Bob Jones²", each with a link to their ORCID, then the affiliations
+    // numbered below.
+    function drawAuthors(authors) {
+      const { affiliations, numbers } = affiliationsOf(authors);
+      const line = create("p", "author-line");
+      authors.forEach((author, index) => {
+        const marks = [...numbers[index], ...(author.equal_contribution ? ["*"] : []), ...(author.corresponding ? ["✉"] : [])];
+        line.append(...(index ? [", "] : []), create("span", "author-name", authorName(author)),
+          ...(marks.length ? [create("sup", "", marks.join(" "))] : []));
+        if (author.orcid) {
+          line.append(" ", Object.assign(create("a", "source-link orcid", "ORCID"), {
+            href: `https://orcid.org/${author.orcid}`, target: "_blank", rel: "noopener noreferrer", title: author.orcid,
+          }));
+        }
+      });
+      const notes = [authors.some((author) => author.equal_contribution) ? "* equal contribution" : null,
+        authors.some((author) => author.corresponding) ? "✉ corresponding author" : null].filter(Boolean);
+      return [line,
+        ...(affiliations.length ? [create("ol", "affiliation-list", ...affiliations.map((text) => create("li", "", text)))] : []),
+        ...(notes.length ? [create("p", "model-detail", notes.join(" · "))] : [])];
+    }
+
+    // The metadata of the open document: the BibTeX fields and the references, as names and values. The title is
+    // in the bar.
+    function drawReference(asset) {
+      const box = panel("metadata");
+      const metadata = asset.metadata ?? {};
+      const table = create("dl", "detail-table");
+      for (const [field, name, kind] of METADATA_FIELDS) {
+        const value = metadata[field];
+        if (field === "title" || value === undefined || value === null) {
+          continue;
+        }
+        let shown;
+        if (kind === "authors") {
+          shown = drawAuthors(value);
+        } else if (field === "references") {
+          const list = create("ol", "reference-list", ...value.map((item) => create("li", "", item)));
+          shown = [create("details", "", create("summary", "", count(value.length, "reference")), list)];
+        } else if (field === "doi" || field === "url") {
+          shown = [Object.assign(create("a", "source-link", value), {
+            href: field === "doi" ? `https://doi.org/${value.replace(/^https?:\/\/(dx\.)?doi\.org\//, "")}` : value,
+            target: "_blank", rel: "noopener noreferrer",
+          })];
+        } else {
+          shown = [Array.isArray(value) ? value.join(", ") : String(value)];
+        }
+        table.append(create("dt", "", name), create("dd", kind === "long" ? "long-value" : "", ...shown));
+      }
+      box.replaceChildren(table.children.length ? table : create("p", "model-detail",
+        "No authors, year or other metadata yet: click Edit, or ask the model to read the first page and fill them in."));
+    }
+
+    // The viewer goes to a table or picture of the open document and selects it, as a click on it does, or else to a
+    // page: its reveal message (API version 2), which waits for the document. Showing only the text, it shows the
+    // pages too first.
+    async function goToPage(page, part = null) {
+      if (!opened?.pages) {
+        return;
+      }
+      if (show === "text") {
+        show = "both";
+        startViewer();
+      }
+      const reference = opened.reference;
+      const api = await viewerReady;
+      if (opened?.reference !== reference || api < 2) {
+        return;
+      }
+      frame.contentWindow?.postMessage({ type: "doclang-viewer:reveal", ...part, page }, VIEWER);
+      frame.focus();
+    }
+
+    // A page number that goes to that page in the viewer, and selects the table or picture there.
+    const pageLink = (page, part) => (page ? button(String(page), "text-button page-link", () => goToPage(page, part)) : "");
+
+    // A picture or a table of the open document on its own, in place of the document: made from it when shown,
+    // never saved. ← goes back to the document; the chat can ask about it (shown below).
+    const part = element.querySelector("#document-part");
+    let shownPart = null;
+    let latestPart = 0;
+    part.querySelector("#close-part").addEventListener("click", () => closePart());
+
+    function closePart() {
+      shownPart = null;
+      latestPart += 1;
+      part.hidden = true;
+      part.querySelector(".part-body").replaceChildren();
+      if (opened) {
+        details.hidden = false;
+        openDetail(element, backToList);
+      }
+    }
+
+    async function openPart(kind, number) {
+      if (!opened) {
+        return;
+      }
+      const current = ++latestPart;
+      const reference = opened.reference;
+      const title = titleOf(openAsset, openVersion);
+      shownPart = { [kind]: number };
+      details.hidden = true;
+      part.hidden = false;
+      openDetail(element, closePart);
+      const heading = part.querySelector("h3");
+      heading.textContent = `${kind === "picture" ? "Picture" : "Table"} ${number}`;
+      const origin = part.querySelector(".detail-origin");
+      origin.textContent = `of ${title}`;
+      const body = part.querySelector(".part-body");
+      const actions = part.querySelector(".part-actions");
+      body.replaceChildren(create("p", "model-detail", "Loading…"));
+      actions.replaceChildren();
+      part.querySelector("#close-part").focus();
+      try {
+        const shown = kind === "picture" ? await call("picture", reference, number) : await call("tableRows", reference, number);
+        if (current !== latestPart) {
+          return;
+        }
+        const page = shown.page;
+        origin.textContent = [`of ${title}`, page ? `page ${page}` : null].filter(Boolean).join(" · ");
+        actions.replaceChildren(...(page && opened.pages ? [button("Show in the document", "text-button", () => {
+          // Back in the document with the room for the viewer: the list it came from folds.
+          closePart();
+          fold(null);
+          goToPage(page, { kind, number });
+        })] : []));
+        if (kind === "picture") {
+          const about = (facts.pictures ?? []).find((item) => item.picture === number) ?? {};
+          const image = Object.assign(create("img", ""), { src: shown.image, alt: shown.caption || `Picture ${number}` });
+          body.replaceChildren(
+            create("figure", "part-picture", image, ...(shown.caption ? [create("figcaption", "", shown.caption)] : [])),
+            ...((about.labels ?? []).length ? [create("p", "", "Classified as ",
+              ...about.labels.map((label) => create("span", "picture-label", label.replaceAll("_", " "))))] : []),
+          );
+        } else {
+          const about = { table: number, caption: shown.caption, rows: shown.total_rows };
+          actions.prepend(saveControl(openAsset, openVersion, about));
+          const [header = [], ...rows] = shown.rows;
+          const more = shown.total_rows - rows.length;
+          body.replaceChildren(
+            ...(shown.caption ? [create("p", "part-caption", shown.caption)] : []),
+            create("div", "part-table",
+              create("table", "fold-table data-rows",
+                create("thead", "", create("tr", "", ...header.map((cell) => create("th", "", cell)))),
+                create("tbody", "", ...rows.map((row) => create("tr", "", ...row.map((cell) => create("td", "", cell))))))),
+            ...(more > 0 ? [create("p", "model-detail", `${count(more, "more row")}: Save as table to see them all.`)] : []),
+          );
+        }
+      } catch (error) {
+        if (current === latestPart) {
+          body.replaceChildren(create("p", "model-detail", error.message));
+        }
+      }
+    }
+
+    // The pictures of the open document, drawn the first time they are shown: each with its number, page and caption.
+    function drawPictures() {
+      const box = panel("pictures");
+      if (box.dataset.drawn === opened?.reference) {
+        return;
+      }
+      box.dataset.drawn = opened?.reference ?? "";
+      const reference = opened?.reference;
+      const rows = (facts.pictures ?? []).map((item) => {
+        const { picture, page, caption, labels = [] } = item;
+        const image = create("img", "");
+        image.alt = caption ?? `Picture ${picture}`;
+        image.loading = "lazy";
+        // The thumbnail, and the row, show the picture on its own.
+        const open = Object.assign(create("button", "picture-open", image), { type: "button", title: "Show the picture" });
+        open.addEventListener("click", () => openPart("picture", picture));
+        const thumbnail = create("td", "fold-thumbnail", open);
+        call("picture", reference, picture).then(({ image: data }) => {
+          image.src = data;
+        }).catch(() => image.replaceWith(create("span", "model-detail", "No image")));
+        const text = clamped(caption);
+        return openingRow(create("tr", "", create("td", "fold-number", String(picture)), create("td", "fold-number", pageLink(page, { kind: "picture", number: picture })),
+          thumbnail, text, create("td", "", ...labels.map((label) => create("span", "picture-label", label.replaceAll("_", " "))))),
+          () => openPart("picture", picture));
+      });
+      box.replaceChildren(foldTable(["Picture", "Page", "", "Caption", "Classified as"], rows, "picture-rows"));
+    }
+
+    // Details, folded: where it came from, how it was made, its versions, sessions and collections, and the BibTeX.
+    function aboutDocument(asset, version, facts = {}) {
+      const made = madeWith(version.conversion);
+      const source = version.url ?? asset.origin?.url ?? (version.path ?? asset.origin?.path ?? "").split("/").at(-1);
+      const versionLine = (each) => [`Version ${each.number}`, dateTime(each.created),
+        each.pages ? count(each.pages, "page") : null, formatSize(each.bytes)].filter(Boolean).join(" · ");
+      return [
+        ["ID", idValue(asset.id)],
+        ["Title in the file", asset.title_set && version.title !== asset.title ? version.title : null],
+        ["Source", source],
+        ["Format", (version.format ?? "").toUpperCase()],
+        ["Pages", version.pages ? version.pages.toLocaleString("en") : null],
+        ["Tables", version.tables ? version.tables.toLocaleString("en") : null],
+        ["Pictures", facts.pictures?.length ? facts.pictures.length.toLocaleString("en") : null],
+        ["Size", formatSize(version.bytes)],
+        ["Read", dateTime(version.created)],
+        ["Converted with", made.text],
+        ["Model weights", made.title],
+        ["Versions", [...asset.versions].reverse().map(versionLine)],
+        ["Used in", asset.sessions.map((session) => session.summary ?? session.started)],
+        ["Collections", asset.collections.map((collection) => collection.name).join(", ")],
+        ["BibTeX", create("pre", "bibtex", bibtex(titleOf(asset, version), asset.metadata))],
+      ];
+    }
+
+    // The bar, the metadata and Details of the open document. The name of its file is in Details.
+    function drawAbout(asset, version, facts) {
+      const title = titleOf(asset, version);
+      const heading = details.querySelector("h3");
+      heading.textContent = title;
+      heading.title = title;
+      details.querySelector(".detail-origin").textContent = [`read ${dateTime(version.created)}`,
+        `version ${version.number}`, formatSize(version.bytes), facts.pages ? count(facts.pages, "page") : null,
+      ].filter(Boolean).join(" · ");
+      if (!panel("metadata").querySelector(".metadata-form")) {
+        drawReference(asset);
+      }
+      panel("details").replaceChildren(detailsBox({ rows: aboutDocument(asset, version, facts) }).querySelector("dl"));
+      openAsset = asset;
+      openVersion = version;
     }
 
     async function openDocument(asset, version) {
       message.textContent = "Opening the document…";
       const current = ++latest;
       try {
-        const { name, data, pages, tables } = await call("viewDocument", version.reference);
+        const { name, data, pages, tables, pictures } = await call("viewDocument", version.reference);
         if (current !== latest) {
           return;
         }
         message.textContent = "";
-        // The open version's own title and source: an older version can differ from the document now.
-        details.querySelector("h3").textContent = version.title ?? asset.title;
-        details.querySelector(".document-origin").replaceChildren(
-          sourceLink(asset, version), ` · read ${dateTime(version.created)} · version ${version.number} · ${formatSize(version.bytes)}`,
-          pages ? ` · ${count(pages, "page")}` : "",
-        );
-        const tableBox = details.querySelector(".document-tables");
-        tableBox.hidden = !tables.length;
-        tableBox.querySelector("summary").textContent = `${count(tables.length, "table")}: save one as a table to query it, chart it or edit it`;
-        tableBox.querySelector(".document-table-list").replaceChildren(...tables.map((table) => drawTable(asset, version, table)));
-        // Each document opens on its pages. One without page images has only its text, so there is no choice.
+        // The open version's own title: an older version can differ from the document now.
+        closePart();
+        facts = { pages, tables: tables.length, pictures };
+        fold(null);
+        panel("metadata").replaceChildren();
+        drawAbout(asset, version, facts);
+        const tableFold = folds.find((each) => each.dataset.fold === "tables");
+        tableFold.hidden = !tables.length;
+        tableFold.textContent = count(tables.length, "table");
+        details.querySelector(".document-table-list").replaceChildren(foldTable(
+          ["Table", "Page", "Rows × columns", "Caption", "Columns", ""], tables.map((table) => drawTable(asset, version, table)),
+          "table-rows"));
+        const pictureFold = folds.find((each) => each.dataset.fold === "pictures");
+        pictureFold.hidden = !pictures.length;
+        pictureFold.textContent = count(pictures.length, "picture");
+        delete panel("pictures").dataset.drawn;
+        // A PDF opens on its pages and its text side by side, another document on its pages. One without page
+        // images has only its text, so there is no choice.
         opened = { name, data, pages, reference: version.reference };
-        show = "pages";
+        show = pages && (version.format ?? "").toLowerCase() === "pdf" ? "both" : "pages";
         showGroup.hidden = !pages;
         startViewer();
         list.hidden = true;
         details.hidden = false;
-        element.classList.add("reading");
-        element.scrollTop = 0;
+        openDetail(element, backToList);
         back.focus();
       } catch (error) {
         if (current === latest) {
@@ -321,14 +738,171 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       }
     }
 
-    back.addEventListener("click", () => {
+    // ← and the other ways back (detail-view.js): the list, loaded again if it may be older than the document.
+    function backToList() {
       closeDocument();
       if (stale) {
         listDocuments();
       } else {
         cards.querySelector("button")?.focus();
       }
-    });
+    }
+    back.addEventListener("click", backToList);
+
+    // The title and metadata of the open document, as a form below the bar. Never its content.
+    // The authors in the form: one row each, with names, ORCID, affiliations (with semicolons) and two marks; ↑ moves
+    // one up, × takes it away. value() gives them as the backend has them.
+    function authorsEditor(authors) {
+      const rows = create("div", "author-rows");
+      const field = (author, key, label, width) => Object.assign(create("input", width), {
+        type: "text", value: key === "affiliations" ? (author.affiliations ?? []).join("; ") : author[key] ?? "",
+        placeholder: label, maxLength: key === "affiliations" ? 3000 : 100, ariaLabel: label, name: `author-${key}`,
+      });
+      const mark = (author, key, label) => {
+        const box = Object.assign(create("input", ""), { type: "checkbox", checked: Boolean(author[key]), name: `author-${key}` });
+        return create("label", "author-mark", box, label);
+      };
+      function addRow(author = {}) {
+        const row = create("div", "author-row",
+          field(author, "first_name", "First name", ""), field(author, "last_name", "Last name", ""),
+          field(author, "orcid", "ORCID", ""), field(author, "affiliations", "Affiliations, with semicolons", "wide-input"),
+          mark(author, "equal_contribution", "Equal"), mark(author, "corresponding", "Corresponding"),
+          button("↑", "text-button", () => row.previousElementSibling?.before(row)),
+          button("×", "text-button", () => row.remove()));
+        rows.append(row);
+        return row;
+      }
+      authors.forEach((author) => addRow(author));
+      const add = button("Add an author", "text-button", () => addRow().querySelector("input").focus());
+      const value = () => [...rows.children].map((row) => {
+        const read = (key) => row.querySelector(`[name="author-${key}"]`);
+        return {
+          first_name: read("first_name").value, last_name: read("last_name").value, orcid: read("orcid").value,
+          affiliations: read("affiliations").value.split(";"),
+          equal_contribution: read("equal_contribution").checked, corresponding: read("corresponding").checked,
+        };
+      });
+      return { element: create("div", "authors-editor", rows, add), value };
+    }
+
+    function metadataForm(asset, version) {
+      const current = { ...asset.metadata, ...(asset.title_set ? { title: asset.title } : {}) };
+      const form = create("form", "server-form metadata-form");
+      form.autocomplete = "off";
+      const inputs = {};
+      const labels = METADATA_FIELDS.map(([field, name, kind]) => {
+        const value = current[field];
+        if (kind === "authors") {
+          const editor = authorsEditor(value ?? []);
+          inputs[field] = editor;
+          return create("div", "wide author-field", create("span", "", name), editor.element);
+        }
+        const input = create(kind === "long" || kind === "lines" ? "textarea" : kind === "choice" ? "select" : "input", "");
+        if (kind === "choice") {
+          input.append(create("option", "", ""), ...ENTRY_TYPES.map((type) => create("option", "", type)));
+        }
+        Object.assign(input, { name: field, value: Array.isArray(value) ? value.join(kind === "lines" ? "\n" : "; ") : value ?? "" });
+        // As long as document_metadata.py takes them.
+        const longest = { summary: 2000, note: 500, url: 1000, references: 1000000 }[field] ?? (kind === "list" ? 5000 : 300);
+        if (kind === "lines") {
+          input.rows = 6;
+          input.maxLength = longest;
+          input.placeholder = "One on each line";
+        } else if (kind === "long") {
+          input.rows = field === "summary" ? 3 : 2;
+          input.maxLength = longest;
+        } else if (kind !== "choice") {
+          input.type = "text";
+          input.maxLength = longest;
+        }
+        if (kind === "year") {
+          input.inputMode = "numeric";
+          input.placeholder = "2006";
+        }
+        if (kind === "list") {
+          input.placeholder = "With semicolons";
+        }
+        if (field === "title") {
+          input.placeholder = version.title ? `Empty: “${version.title}”, from the file` : "Empty: the title in the file";
+        }
+        inputs[field] = input;
+        return create("label", ["long", "lines"].includes(kind) || field === "title" ? "wide" : "", `${name} `, input);
+      });
+      const save = Object.assign(create("button", "", "Save"), { type: "submit" });
+      const status = create("p", "model-detail", "Only the title and the metadata change, never the content. "
+        + "Every change is kept.");
+      const close = () => drawReference(openAsset);
+      form.append(
+        create("div", "metadata-fields", ...labels),
+        status,
+        create("div", "form-actions", button("Cancel", "secondary", close), save),
+      );
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const written = Object.fromEntries(Object.entries(inputs).map(([field, input]) =>
+          [field, typeof input.value === "function" ? input.value() : input.value]));
+        const { set, remove } = metadataChanges(current, written);
+        if (!Object.keys(set).length && !remove.length) {
+          close();
+          return;
+        }
+        save.disabled = true;
+        try {
+          const changed = await call("editMetadata", asset.id, set, remove);
+          stale = true;
+          form.remove();
+          const shown = changed.asset.versions.find((each) => each.number === version.number) ?? changed.version;
+          drawAbout(changed.asset, shown, facts);
+          message.textContent = "Saved.";
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          save.disabled = false;
+        }
+      });
+      return form;
+    }
+
+    function editMetadata() {
+      if (!openAsset) {
+        return;
+      }
+      // The form takes the place of the metadata, in its fold.
+      const form = metadataForm(openAsset, openVersion);
+      panel("metadata").replaceChildren(form);
+      fold("metadata", true);
+      form.querySelector("input").focus();
+    }
+    editButton.addEventListener("click", editMetadata);
+
+    // A new title, below a row of the list.
+    function renameForm(asset, row) {
+      const form = create("form", "rename-form");
+      form.autocomplete = "off";
+      const current = asset.versions.at(-1);
+      const input = Object.assign(create("input", ""), { type: "text", maxLength: 300, value: asset.title_set ? asset.title : "" });
+      input.placeholder = current.title ? `Empty: “${current.title}”, from the file` : "Empty: the title in the file";
+      input.setAttribute("aria-label", "Title");
+      const save = Object.assign(create("button", "", "Rename"), { type: "submit" });
+      form.append(input, save);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const { set, remove } = metadataChanges(asset.title_set ? { title: asset.title } : {}, { title: input.value });
+        if (!Object.keys(set).length && !remove.length) {
+          row.extra.hidden = true;
+          return;
+        }
+        save.disabled = true;
+        try {
+          await call("editMetadata", asset.id, set, remove);
+          await listDocuments();
+        } catch (error) {
+          save.disabled = false;
+          message.textContent = error.message;
+        }
+      });
+      return form;
+    }
 
     function drawVersion(asset, version) {
       const row = create("div", "asset-version");
@@ -355,67 +929,31 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
         keep.focus();
       });
       actions.append(open, remove);
+      const made = madeWith(version.conversion);
+      const how = create("span", "model-detail", made.text);
+      how.title = made.title;
       row.append(
         create("span", "", `Version ${version.number}`),
         create("span", "model-detail", [dateTime(version.created), version.pages ? count(version.pages, "page") : null,
           count(version.tables ?? 0, "table"), formatSize(version.bytes)].filter(Boolean).join(" · ")),
+        how,
         actions,
       );
       return row;
-    }
-
-    // The picture of a row: the first page, once the row comes near the screen, or the format of the document.
-    function drawThumbnail(asset) {
-      const current = asset.versions.at(-1);
-      const box = create("div", "document-thumb", create("span", "", formatLabel(asset)));
-      box.setAttribute("aria-hidden", "true");
-      const show = (image) => {
-        if (image) {
-          const picture = create("img", "");
-          picture.src = image;
-          picture.alt = "";
-          box.replaceChildren(picture);
-          box.classList.add("has-page");
-        }
-      };
-      if (thumbnails.has(current.reference)) {
-        show(thumbnails.get(current.reference));
-      } else if (current.pages) {
-        box.load = () => call("thumbnail", current.reference).then(({ image }) => {
-          thumbnails.set(current.reference, image);
-          show(image);
-        }).catch(() => {});
-        nearScreen.observe(box);
-      }
-      return box;
     }
 
     // One row: the first page, the title, one line with the file, pages, tables and size, the collections, and a menu.
     // Below the row, what the menu shows: the versions, the sessions, a collection to add it to, or the trash.
     function drawDocument(asset) {
       const current = asset.versions.at(-1);
-      const row = create("article", "document-row");
-      const title = button(asset.title, "document-title", () => openDocument(asset, current));
-      const line = create("div", "model-detail document-line", documentLine(asset));
-      if (current.number > 1) {
-        line.append(" · ", create("span", "document-version", `v${current.number}`));
-      }
-      const chips = create("div", "document-chips",
-        ...asset.collections.map((collection) => button(collection.name, "collection-chip", () => onOpenCollection(collection))));
-      const more = button("⋯", "row-menu-button", () => openMenu(asset, row, more));
-      more.setAttribute("aria-label", `More for “${asset.title}”`);
-      more.setAttribute("aria-haspopup", "menu");
-      const extra = create("div", "document-extra");
-      extra.hidden = true;
-      row.append(drawThumbnail(asset), create("div", "document-main", title, line), chips, more, extra);
-      row.extra = extra;
-      // A click on the row, but not on one of its buttons, opens the document.
-      row.addEventListener("click", (event) => {
-        if (!event.target.closest("button, a, input, .document-extra")) {
-          title.click();
-        }
+      return listRow({
+        picture: drawPicture(current, formatLabel(asset)),
+        title: asset.title,
+        line: [rowId(asset.id), " · ", documentLine(asset), ...(current.number > 1 ? [" · ", create("span", "document-version", `v${current.number}`)] : [])],
+        chips: asset.collections.map((collection) => button(collection.name, "collection-chip", () => onOpenCollection(collection))),
+        onOpen: () => openDocument(asset, current),
+        menu: (row, anchor) => openMenu(asset, row, anchor),
       });
-      return row;
     }
 
     // Shows something below a row, with Close.
@@ -459,37 +997,19 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       move.focus();
     }
 
-    // The menu of a row. It closes when you choose, click elsewhere, press Escape or scroll.
-    const menu = create("div", "row-menu");
-    menu.popover = "auto";
-    menu.setAttribute("role", "menu");
-    element.append(menu);
-    const closeMenu = () => {
-      if (menu.matches(":popover-open")) {
-        menu.hidePopover();
-      }
-    };
-    element.addEventListener("scroll", closeMenu);
-    menu.addEventListener("keydown", (event) => {
-      const items = [...menu.querySelectorAll("button")];
-      const at = items.indexOf(document.activeElement);
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        event.preventDefault();
-        items[(at + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
-      }
-    });
+    // The menu of a row (detail-view.js).
+    const rowMenu = createRowMenu(element);
+    const closeMenu = rowMenu.close;
 
     function openMenu(asset, row, anchor) {
       const current = asset.versions.at(-1);
-      const item = (text, action, className = "") => {
-        const node = button(text, `row-menu-item ${className}`.trim(), () => {
-          closeMenu();
-          action();
-        });
-        node.setAttribute("role", "menuitem");
-        return node;
-      };
-      const items = [item("Open", () => openDocument(asset, current))];
+      const item = (text, action, className = "") => ({ text, action, danger: className === "danger" });
+      const items = [item("Open", () => openDocument(asset, current)),
+        item("Rename…", () => {
+          showExtra(row, renameForm(asset, row));
+          row.extra.querySelector("input").focus();
+        }),
+        item("Edit details…", () => openDocument(asset, current).then(editMetadata))];
       if (/^https?:\/\//.test(asset.origin?.url ?? "")) {
         items.push(item("Open the web page", () => window.open(asset.origin.url, "_blank", "noopener")));
       }
@@ -511,14 +1031,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       items.push(item(`Copy the ID (${asset.id.slice(0, 8)})`, () => navigator.clipboard.writeText(asset.id.slice(0, 8))
         .then(() => { message.textContent = `Copied ${asset.id.slice(0, 8)}.`; })
         .catch((error) => { message.textContent = error.message; })));
-      items.push(create("hr", ""), item("Move to the trash…", () => confirmTrash(asset, row), "danger"));
-      menu.replaceChildren(...items);
-      const box = anchor.getBoundingClientRect();
-      menu.showPopover();
-      const height = menu.offsetHeight;
-      menu.style.left = `${Math.max(8, box.right - menu.offsetWidth)}px`;
-      menu.style.top = `${box.bottom + 4 + height > window.innerHeight ? Math.max(8, box.top - height - 4) : box.bottom + 4}px`;
-      items[0].focus();
+      items.push("-", item("Move to the trash…", () => confirmTrash(asset, row), "danger"));
+      rowMenu.open(anchor, items);
     }
 
     // Opens the document that a reference such as 3f0c1a2b_v1 means.
@@ -585,9 +1099,10 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
       }
     });
 
-    // The whole library, or only the members of a collection.
-    function load(collection = null) {
+    // The whole library, or only the members of a collection; filters: { model, pipeline } of /library list.
+    function load(collection = null, filters = {}) {
       filtered = collection;
+      made = { model: filters.model, pipeline: filters.pipeline };
       return listDocuments();
     }
 
@@ -596,18 +1111,44 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel 
     function refresh() {
       if (!details.hidden) {
         stale = true;
-        return Promise.resolve();
+        return redrawOpen();
       }
       return listDocuments();
     }
 
+    // The title, metadata and Details of the open document again, as the catalogue has them now, such as after a
+    // model changed them. The viewer stays as it is: the content never changes here.
+    async function redrawOpen() {
+      if (!openAsset || !openVersion || details.hidden) {
+        return;
+      }
+      const reference = opened?.reference;
+      const { asset } = await call("documentByReference", reference);
+      if (opened?.reference !== reference) {
+        return;
+      }
+      const version = asset.versions.find((each) => each.number === openVersion.number) ?? openVersion;
+      drawAbout(asset, version, facts);
+    }
+
     // The reference of the open document, for the chat, or null.
-    return { load, open, refresh, get shown() { return opened?.reference ?? null; } };
+    // What the chat is told is on screen: the open document, and a picture or a table of it shown on its own.
+    return {
+      load, open, refresh,
+      get shown() { return opened?.reference ?? null; },
+      get part() { return opened && shownPart ? shownPart : null; },
+    };
   }
 
-  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel };
+  // The line above a list that /library --model or --pipeline filters, or "" for none.
+  function madeLine({ model, pipeline } = {}) {
+    const parts = [model && `the model ${model}`, pipeline && `the ${pipeline} pipeline`].filter(Boolean);
+    return parts.length ? `Only the documents whose current version was made with ${parts.join(" and ")}` : "";
+  }
+
+  return { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { tableName, viewerAddress, documentLine, formatLabel };
+  module.exports = { tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 }

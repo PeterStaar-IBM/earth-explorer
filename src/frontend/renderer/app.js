@@ -4,6 +4,8 @@ const STARTING_MESSAGE = "Starting the geocoding service…";
 const HOME_VIEW = { longitude: 0, latitude: 15, height: 22_000_000 };
 const MAX_CAMERA_HEIGHT = 50_000_000;
 const MAX_LOG_LINES = 300;
+// What Continue asks, after an answer stopped at the most steps with tools.
+const CONTINUE_TEXT = "Go on where you stopped.";
 const debugEl = document.getElementById("diagnostics-view");
 const fatalEl = document.getElementById("fatal-error");
 
@@ -67,6 +69,7 @@ async function boot() {
   const suggestions = document.getElementById("suggestions");
   const modelsView = document.getElementById("models-view");
   const modelLabel = document.getElementById("active-model");
+  const sessionLabel = document.getElementById("session-id");
   const servicesView = document.getElementById("services-view");
   const toolsView = document.getElementById("tools-view");
   const sessionsView = document.getElementById("sessions-view");
@@ -398,7 +401,15 @@ async function boot() {
   function addSession(options) {
     const session = createConversation({
       ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
-      onCollection: (wanted) => openCollection(wanted), home: () => homeFolder, screen: whatIsOnScreen,
+      onCollection: (wanted) => openCollection(wanted), onLibraryChanged: () => refreshLibrary(),
+      // An answer that stopped at the most steps with tools goes on, as if the user had asked it to.
+      onContinue: () => {
+        if (!chatInput.disabled) {
+          chatInput.value = CONTINUE_TEXT;
+          chatForm.requestSubmit();
+        }
+      },
+      home: () => homeFolder, screen: whatIsOnScreen,
     });
     open.set(session.id, session);
     chats.append(session.element);
@@ -407,6 +418,10 @@ async function boot() {
 
   function updateSession(session) {
     if (session === active) {
+      // The whole ID, to give in the chat or to /sessions; a log from before sessions had an ID has none.
+      const known = typeof session.id === "string" && !session.id.startsWith("file:");
+      sessionLabel.replaceChildren(...(known ? ["Session ", Object.assign(document.createElement("code"), { textContent: session.id })] : []));
+      sessionLabel.hidden = !known;
       status.textContent = session.status;
       drawActivity();
     }
@@ -446,6 +461,7 @@ async function boot() {
     active = session;
     session.show();
     chatInput.value = session.draft;
+    fitInput();
     hideSuggestions();
     updateSession(session);
     drawMap(session);
@@ -536,8 +552,10 @@ async function boot() {
 
   function drawModelLabel() {
     const level = thinkingLevel(activeModel);
+    const facts = panel.choices().find((item) => item.name === activeModel)?.facts ?? {};
     modelLabel.textContent = activeModel
-      ? `Using ${activeModel}${level ? ` · thinking: ${level}` : ""}${preparing === activeModel ? " · getting ready…" : ""}` : "";
+      ? ["Using " + activeModel, ...modelFacts(facts), level && `thinking: ${level}`,
+        preparing === activeModel && "getting ready…"].filter(Boolean).join(" · ") : "";
     modelLabel.hidden = !activeModel;
   }
 
@@ -560,6 +578,17 @@ async function boot() {
   }
 
   const servicePanel = createServicePanel({ element: servicesView, call });
+  // The presets that --model can use on this computer, for the suggestions: loaded at the start, and again with
+  // /services, as a setup or a job can add one.
+  let vlmPresets = [];
+  async function loadVlmPresets() {
+    try {
+      vlmPresets = (await call("vlmModels")).presets ?? [];
+    } catch {
+      vlmPresets = [];
+    }
+  }
+  loadVlmPresets();
   const toolPanel = createToolPanel({ element: toolsView, call });
   const sessionPanel = createSessionPanel({
     element: sessionsView,
@@ -623,7 +652,7 @@ async function boot() {
   // The document or table that is open left of the chat, so that the model knows what "this document" means.
   function whatIsOnScreen() {
     if (!libraryView.classList.contains("hidden-view") && libraryPanel.shown) {
-      return { document: libraryPanel.shown };
+      return { document: libraryPanel.shown, ...libraryPanel.part };
     }
     if (!assetsView.classList.contains("hidden-view") && assetPanel.shown) {
       return { table: assetPanel.shown };
@@ -726,18 +755,22 @@ async function boot() {
     });
   }
 
-  // "12" or "#12".
-  function jobNumber(text) {
-    const match = /^#?(\d{1,9})$/.exec(text.trim());
-    if (!match) {
-      throw new Error("Give the number of a job, such as 12.");
+  // "12", "#12", a UUID, or its first 8 characters: the number of the job, from the backend for a UUID.
+  async function jobNumber(text) {
+    const wanted = text.trim();
+    const match = /^#?(\d{1,7})$/.exec(wanted);
+    if (match) {
+      return Number(match[1]);
     }
-    return Number(match[1]);
+    if (!/^[0-9a-f]{8}[0-9a-f-]{0,28}$/i.test(wanted)) {
+      throw new Error("Give the number of a job, such as 12, or its UUID, or its first 8 characters.");
+    }
+    return (await call("job", wanted)).number;
   }
 
   // A change from the chat: Start needs the revision of the overview, so the view shows it first.
   async function changeJob(action, text) {
-    const number = jobNumber(text);
+    const number = await jobNumber(text);
     const job = await call("job", number);
     const changed = await call("changeJob", action, number, job.revision);
     addMessage(jobLine(changed));
@@ -930,6 +963,7 @@ async function boot() {
     },
     model: changeModels,
     async services() {
+      loadVlmPresets();
       layout.showView("services");
       await servicePanel.load();
     },
@@ -942,9 +976,10 @@ async function boot() {
       await assetPanel.load();
     },
     library: {
-      async list() {
+      async list(text) {
+        const filters = listRequest(text ?? "");
         layout.showView("library");
-        await libraryPanel.load();
+        await libraryPanel.load(null, filters);
       },
       async jobs() {
         layout.showView("jobs");
@@ -974,7 +1009,7 @@ async function boot() {
       },
       async show(text) {
         layout.showView("jobs");
-        await jobPanel.open(jobNumber(text));
+        await jobPanel.open(await jobNumber(text));
       },
       start: (text) => changeJob("start", text),
       cancel: (text) => changeJob("cancel", text),
@@ -1022,7 +1057,7 @@ async function boot() {
   let navigated = false;
 
   function renderSuggestions() {
-    const matches = suggestCommands(chatInput.value);
+    const matches = suggestCommands(chatInput.value, vlmPresets);
     selected = Math.max(0, Math.min(selected, matches.length - 1));
     suggestions.replaceChildren(...matches.map((command, index) => {
       const option = document.createElement("div");
@@ -1057,33 +1092,51 @@ async function boot() {
   // Fills in a suggestion. After a command with subcommands, they appear at once.
   function complete(command) {
     chatInput.value = command.text;
+    fitInput();
     selected = 0;
     navigated = false;
     renderSuggestions();
     chatInput.focus();
   }
 
+  // The message box grows with what is typed, so that a long message wraps instead of scrolling sideways.
+  function fitInput() {
+    chatInput.style.height = "auto";
+    chatInput.style.height = `${chatInput.scrollHeight + chatInput.offsetHeight - chatInput.clientHeight}px`;
+  }
+
   chatInput.addEventListener("input", () => {
+    fitInput();
     selected = 0;
     navigated = false;
     renderSuggestions();
   });
   chatInput.addEventListener("blur", hideSuggestions);
   chatInput.addEventListener("keydown", (event) => {
-    if (suggestions.hidden || event.isComposing) {
+    if (event.isComposing) {
       return;
     }
-    const matches = suggestCommands(chatInput.value);
+    const matches = suggestions.hidden ? [] : suggestCommands(chatInput.value, vlmPresets);
+    if (event.key === "Enter" && !event.shiftKey) {
+      // Enter completes a chosen or partly typed command; otherwise it sends the message, as in a one-line box.
+      // Shift+Enter starts a new line.
+      event.preventDefault();
+      if (matches.length && (navigated || !parseInput(chatInput.value)?.name)) {
+        complete(matches[selected]);
+      } else {
+        chatForm.requestSubmit();
+      }
+      return;
+    }
+    if (suggestions.hidden) {
+      return;
+    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       navigated = true;
       selected = (selected + (event.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length;
       renderSuggestions();
     } else if (event.key === "Tab" && !event.shiftKey) {
-      event.preventDefault();
-      complete(matches[selected]);
-    } else if (event.key === "Enter" && (navigated || !parseInput(chatInput.value)?.name)) {
-      // Enter completes a chosen or partly typed command, and runs a complete one.
       event.preventDefault();
       complete(matches[selected]);
     } else if (event.key === "Escape") {
@@ -1139,6 +1192,7 @@ async function boot() {
       addMessage(raw, "user");
     }
     chatInput.value = "";
+    fitInput();
     hideSuggestions();
     if (["go", "zoom", "home", "clear"].includes(command.name)) {
       active.stop();
@@ -1172,6 +1226,22 @@ async function boot() {
   // Commands work without the backend; place searches wait until it is ready.
   chatInput.disabled = false;
   status.textContent = STARTING_MESSAGE;
+  // The way back of a detail, the same in every view (detail-view.js): ⌘[ or Alt+←, Escape outside a field, and the
+  // back button of a mouse.
+  const shownView = () => document.querySelector(".view.page:not(.hidden-view)");
+  document.addEventListener("keydown", (event) => {
+    const inField = event.target.closest?.("input, textarea, select, [contenteditable]");
+    const backKey = ((event.metaKey || event.ctrlKey) && event.key === "[") || (event.altKey && event.key === "ArrowLeft")
+      || (event.key === "Escape" && !inField && !document.querySelector(":popover-open"));
+    if (backKey && !event.defaultPrevented && goBack(shownView())) {
+      event.preventDefault();
+    }
+  });
+  document.addEventListener("mouseup", (event) => {
+    if (event.button === 3 && goBack(shownView())) {
+      event.preventDefault();
+    }
+  });
   document.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (key === "n" || key === "k")) {

@@ -266,11 +266,17 @@ How the original became a DocLang document.
 | Column | Meaning |
 | --- | --- |
 | `asset_id`, `number` | Primary key |
-| `converter` | `app` (Docling in the worker process), `import` (a DCLX that was kept), or `docling` (a web page, converted in the backend) |
+| `converter` | The route: `app` (Docling in the worker process), `app_models` (the same, with Docling's models for PDFs and images), `service` (Docling Serve), `import` (a DCLX that was kept), or `docling` (read by a model: a web page converted in the backend, or a PDF in the worker) |
 | `docling`, `docling_core` | Their versions |
 | `endpoint` | The Docling Serve address, or empty when Docling ran in the app |
 | `status` | `success` or `partial`. A partial conversion of the original of a complete current version is not saved |
 | `job_no`, `ordinal` | The job item that made it, or empty |
+| `pipeline` | How Docling read it: `standard` (layout, tables and OCR), `vlm` (a vision-language model), `simple` (text formats), `import` (DocLang or Docling JSON that was kept or read), or empty when unknown, such as for the conversions on Docling Serve before 27 December 2026 |
+| `model` | The VLM preset, such as `granite_docling_v2_2b`, or empty |
+| `model_repo` | The Hugging Face repository of the model that was loaded; for the standard pipeline, the layout model |
+| `model_revision` | The commit of the model's weights, or empty when unknown |
+| `engine`, `engine_version` | `mlx` or `transformers` and its version, for a VLM in the app; else empty |
+| `reported` | Who said so: `app` (the worker or the backend saw it), `request` (only what was asked of Docling Serve), `server` (Docling Serve's answer), or empty |
 
 ### `conversion_warnings`
 
@@ -280,6 +286,33 @@ What Docling warned about while it converted a version, such as a part it could 
 | --- | --- |
 | `asset_id`, `number`, `ordinal` | Primary key |
 | `message` | The warning, at most 500 characters |
+
+### `document_metadata`
+
+What is said about a document besides its content: a title and the fields of a BibTeX entry, such as authors, year, journal and DOI,
+that a model (`edit_document_metadata`) or the user gives. See `document_metadata.py`. The content never changes here:
+the versions, their files and the title that the converter read stay as they are. A title here wins over the one of
+the current version, also after a new version: `assets.title` is a copy of it, for the lists and the search.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `field` | Primary key. `field` is one of `FIELDS` in `document_metadata.py`, such as `title`, `entry_type`, `authors`, `year`, `journal`, `doi`. Rows of fields that are no longer offered (`regions`, `countries`, `basins`, `fields`, `formations`, `ages`, from before the BibTeX fields) stay, unseen |
+| `value` | JSON: a text, a year or a list of texts |
+| `set_by` | `model` or `user` |
+| `updated` | When it was set |
+
+### `metadata_changes`
+
+Every change of a title or a field, so that it can be looked up and undone.
+
+| Column | Meaning |
+| --- | --- |
+| `change_no` | Primary key, in the order of the changes |
+| `asset_id` | The document (index `metadata_changes_by_asset`) |
+| `field` | The field that changed |
+| `old`, `new` | The value before and after, as JSON; empty when there was none |
+| `set_by` | `model` or `user` |
+| `time` | When |
 
 ### `sources`
 
@@ -309,6 +342,8 @@ Background work of all kinds, such as adding a folder to the library. Written by
 | Column | Meaning |
 | --- | --- |
 | `job_no` | The number that `/jobs` shows, such as `#12`. Primary key, never used again |
+| `name` | Its name for people, such as "Carbonate reservoir field reports": the chat model in use proposes it when the scan ends, from the given folder's name and the file names, if the model runs on this computer and the job is not a dry run; or else "8 PDFs from update111" (`job_names.py`). Empty until it is named |
+| `job_id` | A UUID (version 4), unique: the number counts up in this catalogue, the UUID names the job anywhere. Migration 15 gave the jobs from before a random one |
 | `kind` | What the job does, such as `library_add`. The kind adds its own tables for its options |
 | `state` | `scanning` → `waiting_for_start` (or `dry_run`, `failed`, `cancelled`) → `running` → `done`, `done_with_errors`, `failed` or `stopped` |
 | `title` | Such as the folder that is added |
@@ -320,7 +355,7 @@ Background work of all kinds, such as adding a folder to the library. Written by
 | `message` | Why it failed or was cancelled, or "Nothing to do." |
 | `hidden` | When **Clear finished jobs** hid it in the views. The job stays here |
 
-Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `jobs_by_state` has only the active jobs.
+Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `jobs_by_state` has only the active jobs. `jobs_by_id` keeps the UUIDs unique. Two triggers make sure every job has one: `jobs_get_an_id` gives a job that is saved without one a random UUID, and `jobs_keep_their_id` refuses a change that takes it away or changes it.
 
 ### `job_items`
 
@@ -362,6 +397,11 @@ The request of a `/library add` job, written when it is made, with its filters a
 | `via` | `app` or `service`, or empty |
 | `collection` | The name of a collection, or empty |
 | `service_url` | The address of Docling Serve that the scan found and the overview named (migration 10). Files of the job go only to it. Empty when no file goes to Docling Serve, or for a job planned before migration 10: such a job sends nothing |
+| `model` | `--model`: the preset of Docling's vision-language model for PDFs and images, as Docling names it (migration 13). Empty: the standard pipeline |
+| `model_engine`, `model_repo`, `model_revision` | The choice that the scan made for the model and Start approves: `mlx` or `transformers`, and the exact weights in the Hugging Face cache. Resume and retry use it. Empty engine with a model: the model can't run, and `model_problem` says why |
+| `model_problem` | Why the model can't run on this computer, such as weights that are not downloaded |
+| `model_install`, `model_needs` | 1: the job installs the dependency group `vlm` before its first conversion with the model, for at least the version `model_needs` of the engine. 0 once it is done |
+| `model_fallback_repo`, `model_fallback_revision` | The transformers weights that the job uses if MLX can't be installed, or empty |
 
 ### `library_add_filters`
 
@@ -405,6 +445,8 @@ One row for each item of a `/library add` job, with its `job_items` row.
 | `job_no` | Primary key: a `library_reconvert` job of `/library reconvert` (migration 6) |
 | `via` | `app` or `service`, or empty for the automatic choice |
 | `service_url` | As in `library_add_options` (migration 10) |
+| `model`, `model_engine`, `model_repo`, `model_revision`, `model_problem`, `model_install`, `model_needs`, `model_fallback_repo`, `model_fallback_revision` | As in `library_add_options` (migration 13) |
+| `again` | 0 or 1: `--again`, convert also a version that was converted with this model before (migration 13) |
 
 ### `library_reconvert_items`
 

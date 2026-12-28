@@ -4,7 +4,7 @@
 # Left out: the samples, and the OCR, which downloads a model from a CDN.
 set -euo pipefail
 
-COMMIT="4eccf162f5fe40b0bb69005d94b8d57875e0b604"
+COMMIT="dcd665b82d75c0ace29a7d35d4fc6823f66a8560"
 REPOSITORY="https://github.com/doclang-project/viewer.git"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -32,26 +32,6 @@ cp -R "$work"/{index.html,viewer.js,viewer.css,demo-data.js,tokenizer.js,validat
 cp "$work"/assets/{doclang_v3_sail.svg,favicon.ico,favicon-16x16.png,favicon-32x32.png,icon-192.png,icon-512.png,tokenizer-std.json,tokenizer-std-ext-added.json} "$fresh/assets/"
 cp src/frontend/renderer/viewer/doclang-viewer-config.js "$fresh/config.js"
 
-# The app is a file:// page, whose origin is "null", and postMessage refuses "null" as a target. The viewer then
-# answers its host, which it already knows by its window, with "*". Stops if the viewer's code is not as expected.
-python3 - "$fresh/viewer.js" <<'PATCH'
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-code = path.read_text(encoding="utf-8")
-changes = [
-    ("hostLink = { window: host, origin: event.origin };",
-     'hostLink = { window: host, origin: event.origin === "null" ? "*" : event.origin };'),
-    ('host.postMessage({ type: "doclang-viewer:ready", api: HOST_API_VERSION }, event.origin);',
-     'host.postMessage({ type: "doclang-viewer:ready", api: HOST_API_VERSION }, hostLink.origin);'),
-]
-for old, new in changes:
-    if code.count(old) != 1:
-        sys.exit(f"The DocLang viewer changed; update the patch in fetch-doclang-viewer.sh: {old}")
-    code = code.replace(old, new)
-path.write_text(code, encoding="utf-8")
-PATCH
 printf '%s\n' "$COMMIT" > "$fresh/COMMIT"
 
 # An older copy is moved aside, not deleted.

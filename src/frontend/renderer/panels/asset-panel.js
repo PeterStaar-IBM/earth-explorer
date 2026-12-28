@@ -43,6 +43,8 @@ const { createAssetPanel } = (() => {
     const filter = create("p", "model-detail collection-filter");
     filter.hidden = true;
     cards.before(filter);
+    // The rows and their menu, as in the Library (detail-view.js).
+    const rowMenu = createRowMenu(element);
     const listAssets = () => update("assets", null, filtered?.id.slice(0, 8));
     const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => listAssets() });
 
@@ -101,6 +103,7 @@ const { createAssetPanel } = (() => {
 
     function closeTable() {
       details.hidden = true;
+      closeDetail(element);
       list.hidden = false;
       shown = null;
     }
@@ -115,10 +118,13 @@ const { createAssetPanel } = (() => {
       const { recipe } = version;
       const inputs = recipe?.inputs?.map(({ title, version: number }) => `${title} (version ${number})`).join(", ");
       details.querySelector(".table-origin").textContent = [
-        `Version ${version.number}`, dateTime(version.created), inputs && `made from ${inputs}`,
+        `Version ${version.number}`, count(version.rows, "row"), count(version.columns.length, "column"),
+        formatSize(version.bytes), dateTime(version.created), inputs && `made from ${inputs}`,
         recipe?.type === "edited" && `edited from version ${recipe.from_version}`,
         { app: "made in the app", chat: "made in a chat" }[recipe?.type], asset.license,
       ].filter(Boolean).join(" · ");
+      // What the list no longer shows: the ID, the versions, the sessions and the collections.
+      detailsBox({ box: details.querySelector(".table-about"), rows: aboutTable(asset, version) });
       const sql = details.querySelector(".table-sql");
       sql.hidden = !recipe?.sql;
       sql.querySelector("pre").textContent = recipe?.sql ?? "";
@@ -126,6 +132,7 @@ const { createAssetPanel } = (() => {
       details.querySelector("#show-table").hidden = false;
       list.hidden = true;
       details.hidden = false;
+      openDetail(element, () => back.click());
       element.scrollTop = 0;
       back.focus();
       if (chart) {
@@ -159,50 +166,135 @@ const { createAssetPanel } = (() => {
       }
     });
 
-    function drawVersion(asset, version) {
+    // One version, in the page of a table: what it holds, Open and Move to the trash. The open one has no Open.
+    function drawVersion(asset, version, current) {
       const row = create("div", "asset-version");
       const users = asset.sessions.filter(({ versions }) => versions.includes(version.number));
       const actions = create("span", "server-actions");
-      const remove = button("Delete", "text-button", () => {
+      const open = version.number === current ? create("span", "model-detail", "open now")
+        : button("Open", "text-button", () => openTable(asset, version));
+      const remove = button("Move to the trash", "text-button", () => {
         const warning = users.length
           ? `${count(users.length, "session")} can no longer show it. Move it to the trash?` : "Move it to the trash?";
         const keep = button("Keep", "text-button", () => {
-          actions.replaceChildren(open, show, remove);
+          actions.replaceChildren(open, remove);
           remove.focus();
         });
         actions.replaceChildren(create("span", "model-detail", warning), keep,
-          button("Move to trash", "text-button danger", () => update("deleteAsset", asset.id, version.number)));
+          button("Move to the trash", "text-button danger", () => update("deleteAsset", asset.id, version.number)));
         keep.focus();
       });
-      const open = button("Open table", "text-button", () => openTable(asset, version));
-      const show = button("Show on the globe", "text-button", () => showOnGlobe(asset, version));
-      actions.append(open, show, remove);
+      actions.append(open, remove);
       row.append(create("span", "", `Version ${version.number}`),
         create("span", "model-detail", `${dateTime(version.created)} · ${count(version.rows, "row")} · ${count(version.columns.length, "column")} · ${formatSize(version.bytes)}`),
         actions);
       return row;
     }
 
-    function drawAsset(asset) {
-      const card = create("section", "server");
-      card.append(
-        create("header", "server-title", create("h3", "", asset.title), create("code", "model-detail", asset.id)),
-        ...(asset.license ? [create("p", "model-detail", asset.license)] : []),
-        ...[...asset.versions].reverse().map((version) => drawVersion(asset, version)),
-      );
-      if (asset.sessions.length) {
-        const links = asset.sessions.flatMap((session, index) => [
-          index ? ", " : "", button(session.summary ?? session.started, "text-button", () => onOpenSession(session)),
-        ]);
-        card.append(create("p", "model-detail", "Used in: ", ...links));
-      } else {
-        card.append(create("p", "model-detail", "Not used in a session"));
+    function sessionLinks(asset) {
+      return asset.sessions.length
+        ? create("p", "model-detail", "Used in: ", ...asset.sessions.flatMap((session, index) => [
+          index ? ", " : "", button(session.summary ?? session.started, "text-button", () => onOpenSession(session))]))
+        : create("p", "model-detail", "Not used in a session");
+    }
+
+    // Details: a table of what the list doesn't show, to read. A version goes to the trash from the ⋯ menu.
+    function aboutTable(asset, version) {
+      const { recipe } = version;
+      const versionLine = (each) => [`Version ${each.number}`, dateTime(each.created), count(each.rows, "row"),
+        formatSize(each.bytes)].join(" · ");
+      return [
+        ["ID", idValue(asset.id)],
+        ["License", asset.license],
+        ["Rows", version.rows.toLocaleString("en")],
+        ["Columns", version.columns.map((column) => column.name).join(", ")],
+        ["Size", formatSize(version.bytes)],
+        ["Saved", dateTime(version.created)],
+        ["Made", { search: "by a search", app: "in the app", chat: "in a chat", edited: `edited from version ${recipe?.from_version}` }[recipe?.type ?? asset.origin?.type]],
+        ["Made from", recipe?.inputs?.map(({ title, version: number }) => `${title} (version ${number})`)],
+        ["Versions", [...asset.versions].reverse().map(versionLine)],
+        ["Used in", asset.sessions.map((session) => session.summary ?? session.started)],
+        ["Collections", asset.collections.map((collection) => collection.name).join(", ")],
+      ];
+    }
+
+    // Shows something below a row, with Close; as in the Library.
+    function showExtra(row, ...content) {
+      const close = button("Close", "text-button", () => {
+        row.extra.hidden = true;
+        row.extra.replaceChildren();
+        row.querySelector(".row-menu-button").focus();
+      });
+      row.extra.replaceChildren(...content, create("div", "form-actions", close));
+      row.extra.hidden = false;
+      return close;
+    }
+
+    // Every version to the trash, after you confirm, newest first.
+    function confirmTrash(asset, row) {
+      const versions = asset.versions.length;
+      const used = asset.sessions.length ? `${count(asset.sessions.length, "session")} can no longer show it. ` : "";
+      const move = button("Move to the trash", "danger", async () => {
+        move.disabled = true;
+        for (const version of [...asset.versions].reverse().slice(0, -1)) {
+          try {
+            await call("deleteAsset", asset.id, version.number);
+          } catch (error) {
+            message.textContent = error.message;
+            return;
+          }
+        }
+        await update("deleteAsset", asset.id, asset.versions[0].number);
+      });
+      const keep = showExtra(row, create("p", "", `${used}Move ${versions > 1 ? `all ${versions} versions` : "it"} to the trash?`));
+      keep.textContent = "Keep";
+      keep.after(move);
+      move.focus();
+    }
+
+    function openMenu(asset, row, anchor) {
+      const current = asset.versions.at(-1);
+      const items = [
+        { text: "Open", action: () => openTable(asset, current) },
+        { text: "Show on the globe", action: () => showOnGlobe(asset, current) },
+        { text: "Add to a collection…", action: () => {
+          const line = collectionChips(asset, {
+            call, onOpen: onOpenCollection, onChanged: () => listAssets(),
+            onError: (error) => { message.textContent = error.message; },
+          });
+          showExtra(row, line);
+          line.startAdding();
+        } },
+      ];
+      if (asset.versions.length > 1) {
+        items.push({ text: `Versions (${asset.versions.length})…`, action: () =>
+          showExtra(row, ...[...asset.versions].reverse().map((version) => drawVersion(asset, version, null))) });
       }
-      card.append(collectionChips(asset, {
-        call, onOpen: onOpenCollection, onChanged: () => listAssets(),
-        onError: (error) => { message.textContent = error.message; },
-      }));
-      return card;
+      if (asset.sessions.length) {
+        items.push({ text: `Used in ${count(asset.sessions.length, "session")}…`, action: () => showExtra(row, sessionLinks(asset)) });
+      }
+      items.push({ text: `Copy the ID (${asset.id.slice(0, 8)})`, action: () => navigator.clipboard.writeText(asset.id.slice(0, 8))
+        .then(() => { message.textContent = `Copied ${asset.id.slice(0, 8)}.`; })
+        .catch((error) => { message.textContent = error.message; }) });
+      items.push("-", { text: "Move to the trash…", action: () => confirmTrash(asset, row), danger: true });
+      rowMenu.open(anchor, items);
+    }
+
+    // One row, as in the Library: the title, one line with the rows, columns, size and source, the collections,
+    // and a menu. The rest is in the page of the table.
+    function drawAsset(asset) {
+      const current = asset.versions.at(-1);
+      const source = (asset.license ?? "").replace(/^©\s*/, "").replace(/\s*\(.*\)$/, "");
+      return listRow({
+        picture: labelPicture(current.rows > 999 ? `${Math.round(current.rows / 1000)}K` : String(current.rows), "asset-rows"),
+        title: asset.title,
+        line: [rowId(asset.id), " · ", [count(current.rows, "row"), count(current.columns.length, "column"), formatSize(current.bytes), source,
+          dateTime(current.created)].filter(Boolean).join(" · "),
+        ...(current.number > 1 ? [" · ", create("span", "document-version", `v${current.number}`)] : [])],
+        chips: asset.collections.map((collection) => button(collection.name, "collection-chip", () => onOpenCollection(collection))),
+        onOpen: () => openTable(asset, current),
+        menu: (row, anchor) => openMenu(asset, row, anchor),
+      });
     }
 
     // Opens the table that a reference such as 3f0c1a2b_v1 means, with a chart of it if there is one.

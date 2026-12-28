@@ -72,45 +72,33 @@ function createModelPanel({ element, call, onUse, onChange }) {
     return label;
   }
 
+  // One model, as a row of the Library: its number for /model <number> as its picture, its name, one line with
+  // what it can do and what the server says about it (size, context), and its thinking level. A click uses it; one that is in use says so.
   function row(number, item) {
     const active = item.name === data.active;
-    const node = create("li", `model-row${active ? " active" : ""}`);
-    const choose = create("button", "model-choice");
-    choose.type = "button";
-    choose.disabled = !item.ready;
-    choose.setAttribute("aria-pressed", String(active));
-    choose.append(
-      create("span", "model-number", number),
-      create("span", "model-name", item.id),
-      create("span", "model-use", active ? "In use" : "")
-    );
-    choose.addEventListener("click", () => onUse(item.name));
-
-    const about = create("div", "model-about");
-    if (!item.chat) {
-      about.append(create("span", "model-detail", "Can't chat"));
-    } else if (!item.known) {
-      about.append(create("span", "model-detail", "Modes not reported by the server"));
-    }
-    // Thinking has its own control, so it isn't repeated as a mode.
-    about.append(...item.modes.filter((mode) => mode !== "Thinking").map((mode) => create("span", "badge", mode)));
-    if (item.thinking) {
-      about.append(thinkingSelect(item));
-    }
-    node.append(choose, about);
+    const modes = item.modes.filter((mode) => mode !== "Thinking");
+    const line = [active ? "In use" : null, !item.chat ? "Can't chat" : !item.known ? "Modes not reported by the server" : null,
+      ...modes, ...modelFacts(item.facts), !item.ready ? "not ready" : null].filter(Boolean).join(" · ") || "Chat";
+    const node = listRow({
+      picture: labelPicture(String(number), `model-number${active ? " active" : ""}`),
+      title: item.id,
+      line,
+      chips: item.thinking ? [thinkingSelect(item)] : [],
+      onOpen: item.ready && !active ? () => onUse(item.name) : null,
+      className: `model-row${active ? " active" : ""}`,
+    });
+    node.setAttribute("aria-current", String(active));
     return node;
   }
 
+  // A heading for each server: its name, its state, its address and key, and Edit, Remove or Customize.
   function card(server, rows) {
-    const section = create("section", "server");
-    const header = create("header", "server-title");
-    header.append(
-      create("h3", "", server.name),
-      create("span", `model-status${server.ready ? " ready" : ""}`, server.status)
-    );
+    const header = create("header", "row-group");
+    const title = create("div", "row-group-title");
+    title.append(create("h3", "", server.name),
+      create("span", `model-status${server.ready ? " ready" : ""}`, server.status));
     const actions = create("span", "server-actions");
     if (server.detected) {
-      header.append(create("span", "model-detail", "Detected on this computer"));
       actions.append(action("Customize", `Customize ${server.name}`, () => openForm(server)));
     } else {
       actions.append(
@@ -118,10 +106,13 @@ function createModelPanel({ element, call, onUse, onChange }) {
         action("Remove", `Remove ${server.name}`, () => remove(server))
       );
     }
-    header.append(actions);
-    const models = create("ol", "models");
+    title.append(actions);
+    header.append(title, create("p", "model-detail",
+      [server.detected ? "Detected on this computer" : null, server.url, `API key: ${server.key}`].filter(Boolean).join(" · ")));
+    const models = create("div", "card-list document-rows");
     models.append(...rows);
-    section.append(header, create("p", "model-detail", `${server.url} · API key: ${server.key}`), models);
+    const section = create("section", "row-section");
+    section.append(header, models);
     return section;
   }
 
