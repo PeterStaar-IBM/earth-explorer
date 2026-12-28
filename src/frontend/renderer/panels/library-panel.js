@@ -54,8 +54,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     return bytes.buffer;
   }
 
-  // Loads the viewer in the frame, and opens the file in it once it answers. Returns a function that stops waiting.
-  function showInViewer(frame, { name, data, pages }, show, onError) {
+  // Loads the viewer in the frame, and opens the file in it once it answers, then calls onReady with the version of its
+  // API. Returns a function that stops waiting.
+  function showInViewer(frame, { name, data, pages }, show, onError, onReady = () => {}) {
     let ping = null;
     // Pinged only once the viewer has loaded: before that, the frame holds a blank page of the app's own origin.
     const start = () => {
@@ -76,6 +77,7 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       const buffer = bytesOf(data);
       frame.contentWindow.postMessage({ type: "doclang-viewer:configure", theme: "dark", style: VIEWER_STYLE }, VIEWER);
       frame.contentWindow.postMessage({ type: "doclang-viewer:open", name, buffer }, VIEWER, [buffer]);
+      onReady(event.data.api ?? 1);
     };
     const timeout = setTimeout(() => {
       stop();
@@ -248,6 +250,8 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
     const back = details.querySelector("#close-document");
     const frame = details.querySelector(".document-viewer");
     let stopViewer = () => {};
+    // The version of the viewer's API once it has the document, or 0 if it did not start.
+    let viewerReady = Promise.resolve(0);
     // The document that is open, and its version, for Edit.
     let openAsset = null;
     let openVersion = null;
@@ -369,8 +373,11 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
       for (const choice of showButtons) {
         choice.setAttribute("aria-pressed", String(choice.dataset.show === show));
       }
-      stopViewer = showInViewer(frame, opened, show, (error) => {
-        message.textContent = error.message;
+      viewerReady = new Promise((resolve) => {
+        stopViewer = showInViewer(frame, opened, show, (error) => {
+          message.textContent = error.message;
+          resolve(0);
+        }, resolve);
       });
     }
 
@@ -516,8 +523,9 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         "No authors, year or other metadata yet: click Edit, or ask the model to read the first page and fill them in."));
     }
 
-    // The viewer goes to a page of the open document, or to a table or picture of it and selects it, as a click on it
-    // does. Showing only the text, it shows the pages too first, and waits for the viewer to have the document again.
+    // The viewer goes to a table or picture of the open document and selects it, as a click on it does, or else to a
+    // page: its reveal message (API version 2), which waits for the document. Showing only the text, it shows the
+    // pages too first.
     async function goToPage(page, part = null) {
       if (!opened?.pages) {
         return;
@@ -527,14 +535,12 @@ const { createLibraryPanel, tableName, viewerAddress, documentLine, formatLabel,
         startViewer();
       }
       const reference = opened.reference;
-      for (let tries = 0; tries < 30 && opened?.reference === reference; tries += 1) {
-        const done = part ? await call("revealInViewer", part.kind, part.number).catch(() => false) : false;
-        if (done || await call("goToPage", page).catch(() => false)) {
-          frame.focus();
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 500));
+      const api = await viewerReady;
+      if (opened?.reference !== reference || api < 2) {
+        return;
       }
+      frame.contentWindow?.postMessage({ type: "doclang-viewer:reveal", ...part, page }, VIEWER);
+      frame.focus();
     }
 
     // A page number that goes to that page in the viewer, and selects the table or picture there.

@@ -4,7 +4,7 @@
 # Left out: the samples, and the OCR, which downloads a model from a CDN.
 set -euo pipefail
 
-COMMIT="4eccf162f5fe40b0bb69005d94b8d57875e0b604"
+COMMIT="fa9a106df5f964a7382de4699e8bf51f983a8ff1"
 REPOSITORY="https://github.com/doclang-project/viewer.git"
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
