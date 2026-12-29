@@ -258,6 +258,7 @@ function startBackend(root, home = dataHome(root)) {
     jobResult: (reference, change) => request(`/api/jobs/${jobNumber(reference)}/results/${encodeURIComponent(change)}`),
     jobEvidence: (reference, evidence) =>
       request(`/api/jobs/${jobNumber(reference)}/evidence/${encodeURIComponent(evidence)}`),
+    jobSession: (session) => request(`/api/jobs/sessions/${encodeURIComponent(session)}`),
     analysisOperations: () => request("/api/jobs/operations"),
     prepareAnalysis: (body) => request("/api/jobs/analysis", body),
     // Files and folders for the library: a job that scans them and waits for Start.

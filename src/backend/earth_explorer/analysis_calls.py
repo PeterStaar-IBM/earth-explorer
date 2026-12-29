@@ -24,6 +24,7 @@ import httpx
 
 from earth_explorer import models
 from earth_explorer.analysis_operations import Stage, digest
+from earth_explorer.job_sessions import JobSession, without_key
 from earth_explorer.jobs import ItemFailed, Jobs
 from earth_explorer.model_slots import Endpoint
 from earth_explorer.settings import AppError
@@ -119,6 +120,8 @@ class Step:
     # How long it waited for its turn, and when its request was sent.
     waited: float = 0.0
     sent: float | None = None
+    # Where every request and answer of the document is written down.
+    session: JobSession | None = None
 
 
 @dataclass
@@ -221,6 +224,11 @@ class Caller:
 
     # Asking
 
+    @staticmethod
+    async def note(jobs: Jobs, step: Step, kind: str, **entry: Any) -> None:
+        if step.session:
+            await jobs.record(lambda: step.session.write(kind, **entry))
+
     async def ask(self, jobs: Jobs, step: Step, messages: list[dict[str, Any]], read: Callable[[str], Any]) -> Any:
         """What read makes of the answer. read raises Unusable for one that can't be used, which is asked for again."""
         if characters(messages) > step.stage.input_characters:
@@ -235,6 +243,7 @@ class Caller:
             except Unusable as error:
                 await jobs.record(jobs.catalogue.write, lambda db: self.settle(
                     db, answer.call_no, "invalid", "cut_off" if answer.cut_off else "invalid", answer=answer))
+                await self.note(jobs, step, "check", call=answer.call_no, usable=False, reason=str(error))
                 if repair or not step.stage.repairs:
                     raise StepFailed("The model gave no answer that can be used.", "invalid") from error
                 repair = True
@@ -242,6 +251,7 @@ class Caller:
                          {"role": "user", "content": f"This answer can't be used. {error}"[:1000]}]
                 continue
             await jobs.record(jobs.catalogue.write, lambda db: self.settle(db, answer.call_no, "answered", answer=answer))
+            await self.note(jobs, step, "check", call=answer.call_no, usable=True)
             return value
 
     async def send(self, jobs: Jobs, step: Step, messages: list[dict[str, Any]], repair: bool) -> Answer:
@@ -266,16 +276,19 @@ class Caller:
         if step.route.level and models.EFFORTS[step.route.level]:
             body["reasoning_effort"] = models.EFFORTS[step.route.level]
         made: list[int] = []
-        settled = False
+        settled, content = False, b""
 
         async def settle(*about: Any, **more: Any) -> None:
             nonlocal settled
             settled = True
             await jobs.record(jobs.catalogue.write, lambda db: self.settle(db, made[0], *about, **more))
+            await self.note(jobs, step, "no_answer", call=made[0], outcome=about[0], code=about[1], status=(*about, None)[2],
+                            **({"body": without_key(content.decode("utf-8", "replace"), headers)} if content else {}))
 
         sent = False
         try:
             await jobs.record(jobs.catalogue.write, lambda db: self.reserve(db, step, repair, made))
+            await self.note(jobs, step, "request", call=made[0], repair=repair, server=server.name, body=body)
             step.sent, sent = time.monotonic(), True
             try:
                 async with asyncio.timeout(step.stage.timeout):
@@ -301,7 +314,8 @@ class Caller:
             try:
                 payload = json.loads(content)
                 choice, usage = payload["choices"][0], payload.get("usage") or {}
-                text = models.split_thinking(choice["message"].get("content") or "")[1].strip()
+                said = choice["message"].get("content") or ""
+                text = models.split_thinking(said)[1].strip()
                 tokens = [value if type(value := usage.get(name)) is int else None
                           for name in ("prompt_tokens", "completion_tokens")]
                 answer = Answer(text, made[0], seconds, *tokens, choice.get("finish_reason") == "length")
@@ -310,6 +324,9 @@ class Caller:
                 raise await self.failed(jobs, step, endpoint, "invalid", f"{server.name} sent something that is no answer.") from None
             # Settled by ask, once the answer was looked at.
             settled = True
+            thought = choice["message"].get("reasoning_content") or choice["message"].get("reasoning")
+            await self.note(jobs, step, "answer", call=made[0], text=said, **({"thinking": thought} if thought else {}),
+                            finish_reason=choice.get("finish_reason"), seconds=round(seconds, 2), input_tokens=tokens[0], output_tokens=tokens[1])
             return answer
         finally:
             step.sent = None
@@ -317,6 +334,7 @@ class Caller:
                 # Stopped: a request that was on its way may still be answered, and paid for.
                 await jobs.record(jobs.catalogue.write, lambda db: self.settle(db, made[0], "uncertain", "stopped")
                                   if sent else self.give_back(db, made[0]))
+                await self.note(jobs, step, "no_answer", call=made[0], outcome="uncertain" if sent else "not_sent", code="stopped", status=None)
 
     @staticmethod
     async def exchange(jobs: Jobs, server: models.Server, headers: dict[str, str],

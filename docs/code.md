@@ -64,6 +64,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/serve_client.py` | A small client of Docling Serve's asynchronous API: send a file, wait for its task, and get Docling's JSON |
 | `src/backend/earth_explorer/workers.py` | Starts the worker process, and ends it when it stops, takes too long or uses too much memory |
 | `src/backend/earth_explorer/sessions.py` | Writes the session logs, and keeps their index in the catalogue |
+| `src/backend/earth_explorer/job_sessions.py` | The session of each document in an analysis job: every request and answer, in a file named by its UUID |
 | `src/backend/earth_explorer/store/__init__.py` | Makes `store` a package |
 | `src/backend/earth_explorer/store/database.py` | The catalogue: its connections, its one writer, its migrations and backups |
 | `src/backend/earth_explorer/store/pages.py` | Pages of a list, and their cursors |
@@ -132,6 +133,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/panels/asset-panel.js` | The Assets view: one row for each table with a ⋯ menu, as in the Library, and the page of a table with its Details |
 | `src/frontend/renderer/panels/analysis-form.js` | The form in Jobs that prepares an analysis, shown when this version has one |
 | `src/frontend/renderer/panels/analysis-results.js` | The results of an analysis in Jobs: values before and after, their places in the document, Accept, Reject and Undo |
+| `src/frontend/renderer/panels/job-session.js` | The session of a document in Jobs: the requests, the answers and what became of them |
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
 | `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its progress in pages or files and its files as rows of the Library, and Start, Stop, Resume and Retry |
 | `src/frontend/renderer/panels/collection-panel.js` | The Collections view, and the collections and **Add to collection…** of each card |

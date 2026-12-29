@@ -1988,6 +1988,28 @@ code.row-id {
   user-select: text;
 }
 
+.job-session details {
+  margin: 0.15rem 0;
+}
+
+.job-session pre {
+  margin: 0.2rem 0 0.6rem;
+  max-height: 24rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.job-session .session-attempt {
+  margin: 0.6rem 0 0.2rem;
+  font-weight: 600;
+}
+
 .result-actions {
   position: sticky;
   bottom: 0;

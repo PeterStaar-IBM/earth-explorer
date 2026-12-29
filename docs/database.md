@@ -421,7 +421,7 @@ What was approved: one row for Start, and one for each Retry.
 
 ### `analysis_calls`
 
-Every request that was sent to a model, also without an answer. Never what was asked or said.
+Every request that was sent to a model, also without an answer. What was asked and said is in the [session](sessions.md#sessions-of-jobs) of the document.
 
 | Column | Meaning |
 | --- | --- |
@@ -534,7 +534,7 @@ Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `j
 | --- | --- |
 | `job_no`, `ordinal` | Primary key. The ordinal counts from 1 in the order of the scan |
 | `state` | `planned` or `skipped` (with the reason) before Start; then `waiting` → `running` → `done`, `failed`, `stopped`, `retry_wait` or `needs_review` (it changed since Start) |
-| `operation_id` | A UUID, the same for each attempt. The version that the item saves names it (`storage_operations.job_item`) |
+| `operation_id` | A UUID, the same for each attempt. In an analysis job it is also the UUID of the [session](sessions.md#sessions-of-jobs) of the document. The version that the item saves names it (`storage_operations.job_item`) |
 | `attempts` | How often it was given out |
 | `generation` | Raised each time it is given out: an answer of an older generation is not kept |
 | `lease_until` | The runner extends it while the item runs. On restart, unfinished work returns to waiting under a running job or stopped under a stopped job. A committed version can restore the result without another conversion. Pending collection writes finish when the item runs again |

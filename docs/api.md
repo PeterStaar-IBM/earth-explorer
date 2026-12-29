@@ -90,6 +90,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `GET /api/jobs/{reference}/results` | `state`, `cursor` | What an analysis found: its `revision`, `counts` by state, and 20 `documents` with their `changes`: `field`, `state`, `before`, `after`, `reason`, `actions` and `found`, the values with their evidence. Of a long list only the first 3, with `after_count`. A cursor of an older revision is refused |
 | `GET /api/jobs/{reference}/results/{change}` | – | One result with all its values |
 | `GET /api/jobs/{reference}/evidence/{evidence}` | – | A place in a document that a result of this job points to, read again from the file: `excerpt`, `before`, `after`, `page` and `section` |
+| `GET /api/jobs/sessions/{session}` | – | The session of one document of an analysis job, by its UUID: `job`, `ordinal`, `title`, `asset`, `file` and all `entries` ([sessions.md](sessions.md#sessions-of-jobs)). An item of a job has the UUID in `session` when there is one |
 | `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …, "selection": …, "approval": …, "review": …}` | `start` (needs the `revision` of the overview that was shown), `select` (a `selection` such as `{"formats": {"docx": false}}`, or `{"collection": "Tarim Basin"}` (empty for none), changes the overview and its revision), `look_again` (needs the `revision`; an analysis before Start gets a new overview of what is there now), `cancel`, `stop`, `resume`, `retry` (for an analysis with `approval`, the `calls` and `run_revision` of its `retry`), and `accept`, `reject`, `undo` and `reopen` for the results of an analysis, with `review`: `{"action_id": <UUID>, "revision": <of the results on screen>, "changes": [<id>, …]}`. The answer then has `review`: `{"revision", "done": [ids], "changed": [{"id", "reason"}]}`, where `changed` are those that somebody changed meanwhile and that stay as they are. The same `action_id` counts once; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
 
 #### The progress of an analysis
@@ -199,6 +200,7 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:jobResults` | `jobResults(reference, state, cursor)` | `GET /api/jobs/{reference}/results` |
 | `backend:jobResult` | `jobResult(reference, change)` | `GET /api/jobs/{reference}/results/{change}` |
 | `backend:jobEvidence` | `jobEvidence(reference, evidence)` | `GET /api/jobs/{reference}/evidence/{evidence}` |
+| `backend:jobSession` | `jobSession(session)` | `GET /api/jobs/sessions/{session}` |
 | `backend:analysisOperations` | `analysisOperations()` | `GET /api/jobs/operations` |
 | `backend:prepareAnalysis` | `prepareAnalysis(body)` | `POST /api/jobs/analysis` |
 | `backend:collections` | `collections(cursor, topic)` | `GET /api/collections` |

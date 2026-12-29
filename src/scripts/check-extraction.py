@@ -181,6 +181,12 @@ def main() -> int:
                       and found[asset_id, "references"]["state"] == "saved" and printed[asset_id] != truth["references"]]
             check("no list was saved with a mistake", not silent)
             check("nothing waits for a review", "pending" not in job["progress"]["results"]["states"])
+            texts = [each.read_text() for each in (paths.sessions_dir() / "jobs").rglob("*.jsonl")]
+            print(f"    {len(texts)} sessions, {sum(map(len, texts)) // 1000:,} kB")
+            server = models.resolve(models.parse_document(models.read_document()[1])[0], chosen.model)[0]
+            secrets = [server.address[0], *(value.removeprefix("Bearer ") for value in server.headers.values())]
+            check("every paper has a session, without the key and the address", len(texts) == PAPERS
+                  and not any(secret in text for secret in secrets for text in texts))
             return 0 if good else 1
         finally:
             jobs.close()

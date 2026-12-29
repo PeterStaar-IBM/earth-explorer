@@ -179,6 +179,7 @@ Open a collection and ask "extract the metadata and references of this collectio
 - **Undo** gives back the value from before. If somebody changed the field meanwhile, it stays as it is. What you undo or reject, a later job doesn't fill in again; **Review again** takes that back.
 - **To choose:** only some fields, or only the references. If you want to check everything first, say so in the chat, or choose **only after your review** in Jobs: then nothing is saved until you select results and click **Accept** or **Reject**.
 - What is longer than a field can hold, such as an abstract of more than 2,000 characters, is shown and never cut.
+- **Session**, in the row of a document in the job, shows everything that the model was asked about it and answered, also answers that could not be used. Each has its own UUID and a file on your computer; see [Session logs](sessions.md#sessions-of-jobs).
 - The documents themselves don't change, and get no new version.
 
 ## Sessions

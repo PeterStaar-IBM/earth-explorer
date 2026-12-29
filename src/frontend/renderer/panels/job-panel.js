@@ -165,6 +165,8 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     const details = element.querySelector(".job-details");
     const listBox = element.querySelector(".job-list");
     const pager = createListPager(list, { onMore: (cursor) => loadList(cursor), onRefresh: () => loadList() });
+    // The sessions that are open under their rows, by their UUID. They stay as they are while the job is drawn again.
+    const openSessions = new Map();
     let opened = null;
     let itemCursor = null;
     let onlyFailed = false;
@@ -334,7 +336,8 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       const name = item.label ?? `Item ${item.ordinal}`;
       const state = { running: inJob.look_first ? "working" : "converting", waiting: "", planned: "", done: "" }[item.state] ?? jobStateText(item.state);
       const failed = item.reason && !["done", "waiting", "planned", "running"].includes(item.state);
-      return listRow({
+      const row = listRow({
+        chips: item.session ? [sessionButton(item, () => row.extra)] : [],
         picture: item.asset && item.state === "done"
           ? drawPicture({ reference: item.asset, pages: item.pages }, (item.format ?? "").slice(0, 4).toUpperCase() || "✓")
           : labelPicture(MARKS[item.state] ?? "·", `job-mark ${item.state}`),
@@ -344,12 +347,44 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
         note: failed ? create("p", "job-item-reason", item.reason) : null,
         className: `job-item ${item.state}`,
       });
+      const shown = openSessions.get(item.session);
+      if (shown) {
+        row.extra.hidden = false;
+        row.extra.append(shown.element);
+        shown.load();
+      }
+      return row;
+    }
+
+    // What the model was asked for this document, and what it answered, folded out under its row.
+    function sessionButton(item, under) {
+      const open = button("Session", "text-button", () => {
+        const shown = openSessions.get(item.session);
+        if (shown) {
+          shown.element.remove();
+          openSessions.delete(item.session);
+          under().hidden = !under().childNodes.length;
+        } else {
+          const view = createJobSession({ call, id: item.session });
+          openSessions.set(item.session, view);
+          under().append(view.element);
+          under().hidden = false;
+          view.load();
+        }
+        open.setAttribute("aria-expanded", String(!shown));
+      });
+      open.setAttribute("aria-expanded", String(openSessions.has(item.session)));
+      open.title = `Every request to the model and every answer: ${item.session}`;
+      return open;
     }
 
     async function openJob(number, quiet = false) {
       const current = quiet ? state.more() : state.begin({ mode: "detail" });
       if (current === null) {
         return;
+      }
+      if (opened !== number) {
+        openSessions.clear();
       }
       opened = number;
       try {

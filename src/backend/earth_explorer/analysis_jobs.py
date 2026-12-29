@@ -23,6 +23,34 @@ from earth_explorer.analysis_calls import Caller, Halt, Route, Routes, Step, Ste
 from earth_explorer.analysis_operations import FINISH, FULL_ID, Operation, Skip, Unit, digest
 from earth_explorer.analysis_progress import Piece
 from earth_explorer.document_index import DocumentIndex, Unreadable
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
+from earth_explorer.job_sessions import JobSession, file_of
 from earth_explorer.jobs import OPEN_ITEMS, Item, ItemFailed, Jobs, Kind, add_item, change_job
 from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
@@ -90,6 +118,8 @@ class Work:
     path: Path
     run_revision: int
     complete: bool
+    # The UUID of the job, whose folder has the sessions of its documents.
+    job_id: str
     units: list[sqlite3.Row] = field(default_factory=list)
 
 
@@ -512,9 +542,20 @@ class AnalysisJobs:
             units = db.execute("SELECT * FROM analysis_units WHERE job_no = ? AND ordinal = ? ORDER BY position",
                                (item.job_no, item.ordinal)).fetchall()
             run = self.run_of(db, item.job_no)["run_revision"]
+            job_id = db.execute("SELECT job_id FROM jobs WHERE job_no = ?", (item.job_no,)).fetchone()[0]
         return Work(self.operation_of(row), json.loads(row["request"]), self.routes_in(row),
                     {**source, "baseline": json.loads(source["baseline"])}, self.path_of(source["asset_id"], source["number"]), run,
-                    bool(json.loads(source["coverage"] or "{}").get("complete")), units)
+                    bool(json.loads(source["coverage"] or "{}").get("complete")), job_id, units)
+
+    @staticmethod
+    def open_session(item: Item, work: Work) -> JobSession:
+        """The session of a document: one file, also for the attempts after Resume and Retry."""
+        source = work.source
+        session = JobSession(work.job_id, item.operation_id, {
+            "number": item.job_no, "ordinal": item.ordinal, "document": f"{source['asset_id']}_v{source['number']}", "title": source["title"],
+            "operation": work.operation.name, "operation_revision": work.operation.revision, "options": work.request["options"]})
+        session.write("attempt", attempt=item.generation, run=work.run_revision)
+        return session
 
     def save(self, item: Item, run: int, position: int, state: str, result: Any = None, seconds: float | None = None,
              code: str | None = None, reason: str | None = None) -> None:
@@ -540,22 +581,33 @@ class AnalysisJobs:
     async def run(self, jobs: Jobs, item: Item) -> None:
         """One document: its steps one after the other, and then its result."""
         key = (item.job_no, item.ordinal)
+        sessions: list[JobSession] = []
+        end: dict[str, Any] = {"state": "stopped"}
         try:
-            await self.do_steps(jobs, item, key)
+            await self.do_steps(jobs, item, key, sessions)
+            end = {"state": "done"}
         except Halt as halt:
+            end = {"state": "failed", "reason": str(halt)}
             await jobs.record(jobs.halt, item.job_no, str(halt))
             raise ItemFailed(str(halt), "halted") from halt
         except ItemFailed as failure:
+            if failure.code != "stopped":
+                end = {"state": "failed" if failure.after is None else "again", "reason": failure.reason}
             if failure.skipped:
                 await jobs.record(self.exclude, item, failure.reason)
             raise
         except AppError as error:
+            end = {"state": "failed", "reason": str(error)}
             raise ItemFailed(str(error), "unreadable") from error
         finally:
             self.active.pop(key, None)
+            for session in sessions:
+                await jobs.record(lambda session=session: session.write("finished", **end))
 
-    async def do_steps(self, jobs: Jobs, item: Item, key: tuple[int, int]) -> None:
+    async def do_steps(self, jobs: Jobs, item: Item, key: tuple[int, int], sessions: list[JobSession]) -> None:
         work = await jobs.record(self.open_item, item)
+        session = await jobs.record(self.open_session, item, work)
+        sessions.append(session)
         now_doing = self.active[key] = Active(work.source["title"])
         index = await jobs.local(self.index_of, work.path, work.source["sha256"])
         context = Context(jobs, self.caller, item, work.operation, work.request, work.source, work.path, index,
@@ -574,7 +626,8 @@ class AnalysisJobs:
                 continue
             stage = work.operation.stage(unit["stage"])
             context.step = Step(item.job_no, item.ordinal, unit["position"], item.generation, work.run_revision, stage,
-                                work.routes[stage.role]) if stage.role else None
+                                work.routes[stage.role], session=session) if stage.role else None
+            await jobs.record(lambda unit=unit: session.write("step", position=unit["position"], stage=unit["stage"], label=unit["label"]))
             now_doing.stage, now_doing.label, now_doing.step = stage.name, unit["label"], context.step
             began = time.monotonic()
             try:
@@ -582,10 +635,14 @@ class AnalysisJobs:
                     context, Unit(unit["key"], unit["stage"], unit["label"], json.loads(unit["selector"])))
             except StepFailed as failure:
                 failures.append(failure)
+                await jobs.record(lambda unit=unit, failure=failure: session.write(
+                    "step_result", position=unit["position"], state="failed", reason=failure.reason))
                 await jobs.record(self.save, item, work.run_revision, unit["position"], "failed", None, None, failure.code, failure.reason)
                 continue
             seconds = time.monotonic() - began - (context.step.waited if context.step else 0)
             results.append(result)
+            await jobs.record(lambda unit=unit, result=result: session.write(
+                "step_result", position=unit["position"], state="done", result=result))
             # A document of one step is done when its result is saved too.
             await jobs.record(self.save, item, work.run_revision, unit["position"], "done" if last else "answered", result, seconds)
         if failures:
@@ -821,13 +878,14 @@ class AnalysisJobs:
     def describe_items(self, db: sqlite3.Connection, job_no: int, ordinals: list[int]) -> dict[int, dict[str, Any]]:
         found = {}
         for row in db.execute("""
-                SELECT i.ordinal, s.asset_id, s.number, s.title, s.excluded IS NOT NULL AS excluded,
+                SELECT i.ordinal, j.job_id, o.operation_id, s.asset_id, s.number, s.title, s.excluded IS NOT NULL AS excluded,
                        (SELECT count(*) FROM analysis_units u WHERE u.job_no = i.job_no AND u.ordinal = i.ordinal) AS steps,
                        (SELECT count(*) FROM analysis_units u WHERE u.job_no = i.job_no AND u.ordinal = i.ordinal
                         AND u.state IN ('done', 'failed', 'excluded')) AS settled,
                        (SELECT count(*) FROM analysis_changes c WHERE c.job_no = i.job_no AND c.ordinal = i.ordinal
                         AND c.state = 'pending') AS pending
                 FROM document_analysis_items i JOIN analysis_sources s USING (job_no, position)
+                JOIN jobs j USING (job_no) JOIN job_items o ON o.job_no = i.job_no AND o.ordinal = i.ordinal
                 WHERE i.job_no = ? AND i.ordinal IN (SELECT value FROM json_each(?))""", (job_no, json.dumps(ordinals))):
             steps = f"{row['settled']:,} of {plural(row['steps'], 'step')}" if row["settled"] else plural(row["steps"], "step")
             found[row["ordinal"]] = {
@@ -835,6 +893,7 @@ class AnalysisJobs:
                 **({} if row["excluded"] else {"asset": f"{row['asset_id'][:8]}_v{row['number']}"}),
                 "detail": f"version {row['number']}" + (f" · {steps}" if row["steps"] else "")
                 + (f" · {row['pending']} to review" if row["pending"] else ""),
+                **({"session": row["operation_id"]} if file_of(row["job_id"], row["operation_id"]).exists() else {}),
             }
         return found
 

@@ -13,7 +13,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import analysis_operations, analysis_results, document_metadata, extract_metadata, job_names, models
+from earth_explorer import analysis_operations, analysis_results, document_metadata, extract_metadata, job_names, job_sessions, models
 from earth_explorer import paths, services, speed, tools
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
@@ -532,6 +532,13 @@ def prepare_analysis(request: Request, payload: dict[str, Any]) -> dict[str, Any
 @app.get("/api/jobs/{reference}")
 def read_job(request: Request, reference: str) -> dict[str, Any]:
     return {"result": request.app.state.jobs.read(job_number(request, reference))}
+
+
+@app.get("/api/jobs/sessions/{session}")
+def job_session(request: Request, session: str) -> dict[str, Any]:
+    """Everything that was asked and answered for one document of an analysis job."""
+    with request.app.state.jobs.catalogue.reading() as db:
+        return {"result": job_sessions.read(db, session)}
 
 
 @app.get("/api/jobs/{reference}/items")
