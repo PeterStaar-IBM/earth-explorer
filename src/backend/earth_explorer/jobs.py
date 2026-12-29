@@ -480,11 +480,6 @@ class Jobs:
     # Items that ask a model, in the event loop
 
     async def begin(self, running: Running) -> None:
-        if self.client is None:
-            # Its own client: no redirects, so that a document goes only to the server that was approved. The places
-            # of the servers limit its connections.
-            self.client = httpx.AsyncClient(follow_redirects=False, timeout=60.0, limits=httpx.Limits(
-                max_connections=None, max_keepalive_connections=32))
         running.task = asyncio.create_task(self.do_async(running))
         # Stopped before it had a task to cancel.
         if running.item.stopped.is_set():
@@ -494,6 +489,11 @@ class Jobs:
         outcome, failure = "done", None
         try:
             try:
+                if self.client is None:
+                    # Its own client: no redirects, so that a document goes only to the server that was approved. The
+                    # places of the servers limit its connections. Made here, so that a failure ends the item.
+                    self.client = httpx.AsyncClient(follow_redirects=False, timeout=60.0, limits=httpx.Limits(
+                        max_connections=None, max_keepalive_connections=32))
                 async with asyncio.timeout(running.kind.deadline) as limit:
                     await running.kind.run_async(self, running.item)
             except TimeoutError:

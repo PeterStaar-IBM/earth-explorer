@@ -3,6 +3,7 @@
 
 import json
 import unittest
+from unittest import mock
 from uuid import UUID
 
 import httpx
@@ -99,6 +100,13 @@ class SessionTest(AnalysisTest):
         number = self.begin({"documents": [paper]})
         self.assertEqual(self.jobs.wait(number), "done")
         self.assertEqual(self.sessions(number), {})
+
+    def test_a_client_that_can_not_be_made_fails_the_document_and_the_job_ends(self):
+        paper = self.add("One", "First words.")
+        self.jobs.client = None
+        with mock.patch.object(httpx, "AsyncClient", side_effect=OSError("no certificates")):
+            number = self.begin({"documents": [paper]})
+            self.assertEqual(self.jobs.wait(number, seconds=5), "failed")
 
     def test_only_the_id_of_a_session_opens_one(self):
         with self.catalogue.reading() as db:
