@@ -468,7 +468,7 @@ Undo uses a compensating metadata change or a new version restoring the approved
 
 ## 9. Implementation order and acceptance gates
 
-Keep each operation unavailable until its gate passes. Use a scratch data home, synthetic archives, fake text and vision servers, a controllable clock and injectable failures. Never use the local papers, credentials or sessions as fixtures.
+Keep each operation unavailable until its gate passes. Use a scratch data home, synthetic archives, fake text and vision servers, a controllable clock and injectable failures. Never use the local papers, credentials or sessions as fixtures. The live checks of §9.3 are separate and use a configured server only when asked.
 
 | Phase | Implement in order | Evidence required to proceed |
 | --- | --- | --- |
@@ -508,6 +508,24 @@ Add the optional agent executor only if fixed windows fail the long-document fix
 - **Ontology handoff.** Follow the sample in §4.2 through extraction, saving, sorting, summarizing, correction, trash and restore. The same observation retains its conditions. A derived row and sentence trace to the same root. Rejection survives a repeated run. An independent conflicting source remains accessible.
 
 Extend [jobs](../../tests/backend/test_jobs.py), [collections](../../tests/backend/test_collections.py), [metadata](../../tests/backend/test_document_metadata.py), [storage](../../tests/backend/test_store.py) and [chat card](../../tests/frontend/job-card.test.js) tests. Exercise Electron end to end, switching panes and sessions after submission and reopening after restart. Check direct metadata edits, library jobs, version links and tool reads. Document operation schemas, review, data destinations, progress fields, limits and recovery in the API, database and user guides as each capability ships.
+
+### 9.3 Live checks with a remote model server
+
+Fake servers prove the rules. A real server shows whether they work with real waiting times, limits and answers. A script in `src/scripts/` runs these checks by hand against a server and models named on its command line. It never runs in `npm test` or on GitHub, sends only synthetic documents, uses a scratch data home, has a fixed call limit, and never prints or saves the address or the key.
+
+| Phase | Live check |
+| --- | --- |
+| 2 | 50 active agents on 4 threads. Lower `agents` while they run. Stop, then Resume. |
+| 3 | The model of a task differs from the chat's model. The call limit, the counts and the time left agree with what happened. |
+| 4 | A synthetic 27-document collection from request to saved metadata, compared with its known values, for a small and a large model. |
+| 5 and 6 | Extraction, the metrics table and a summary with separate reading and writing models. |
+| 7 | Descriptions of synthetic pictures by a vision model. |
+
+A first probe on 29 December sent short synthetic requests to one remote server. It changes three things.
+
+- **Load.** Two models each answered 1, 16 and 50 requests at once, all correctly and without a rate limit. The 50 took 7.5 and 5.8 seconds, against 4.0 and 2.0 for one. The default of 16 agents is safe there. Long documents were not measured.
+- **Threads.** The requests shared one event loop, but the process had 21 threads, as many as the loop's default executor can start. Give the loop of the jobs its own small executor, else name lookups alone exceed `threads`.
+- **Capabilities.** This server reports none. Seven of 15 chat models refused an image with an error, and one accepted it and answered that it saw no picture. A successful response therefore does not prove vision. Trust `vision` in `models.yaml`, or a check that asks about a known image. One model did not answer within 45 seconds, and one gave a wrong structured answer, so deadlines and validation apply to every model.
 
 ## 10. Explicitly deferred
 
