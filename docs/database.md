@@ -314,6 +314,23 @@ Every change of a title or a field, so that it can be looked up and undone.
 | `set_by` | `model` or `user` |
 | `time` | When |
 
+### `analysis_evidence`
+
+Exact places in versions of documents, checked once against the file (`evidence.py`). What analysis jobs find will point to them. Nothing in the app writes them yet. A place in a new version of a document is new evidence.
+
+| Column | Meaning |
+| --- | --- |
+| `evidence_id` | Primary key, a UUID |
+| `asset_id`, `number` | The version that says it. No foreign key, so that citations never stop a version from being removed |
+| `archive_sha256` | The DCLX file that was read. Evidence opens only from the same file |
+| `index_revision` | How its elements were read (`REVISION` in `document_index.py`) |
+| `kind` | `text`, `cell` or `picture` |
+| `selector` | Where, as JSON: `spans` of element paths with start and end in their texts (Unicode code points from 0, the end not included), a `cell` of a `table` with its `row` and `column` from 1, or a `picture` with a `box` in pixels. Unique in a version and index revision |
+| `excerpt` | The words there, as they are written. Empty for a picture |
+| `content_sha256` | SHA-256 of the elements, or of the image |
+| `page` | The page, from 1 |
+| `created` | When |
+
 ### `sources`
 
 A file path or an address that documents come from (plan of the library, §6.2). See `store/sources.py`.

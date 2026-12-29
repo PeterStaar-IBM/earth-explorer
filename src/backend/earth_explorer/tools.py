@@ -24,6 +24,7 @@ from earth_explorer.assets import AssetStore, age_of, age_text, reference, searc
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
 from earth_explorer.collection_store import FULL_ID, checked_description, checked_topics
+from earth_explorer.document_index import Element, Unreadable
 from earth_explorer.documents import (
     MAX_PDF_BYTES, MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, PDF_TYPE, DocumentError, Library, convert_page, download_name,
     fetch_page, passages,
@@ -214,7 +215,8 @@ class Toolbox:
         elif name == "read_webpage":
             details = str(values.get("url") or "")
         elif name == "read_document":
-            what = (f"table {values['table']}" if values.get("table") is not None
+            what = (f"place {values['place']}" if values.get("place") is not None
+                    else f"table {values['table']}" if values.get("table") is not None
                     else f"picture {values['picture']}" if values.get("picture") is not None
                     else f"“{values['find']}”" if values.get("find") else f"part {values.get('part') or 1}")
             details = f"{what} of {self.document_title(str(values.get('document') or ''))}"
@@ -1446,6 +1448,47 @@ def table_columns(rows: list[list[str]]) -> tuple[list[dict[str, Any]], list[lis
     return columns, cleaned
 
 
+# The places of a part of the text that are named with it, and the words that each is shown with.
+MAX_PLACES = 60
+PLACE_WORDS = 24
+
+
+def place_line(element: Element) -> str:
+    """An element for a model: its place, its page, what it is, and its first words."""
+    what = f"{element.kind} {element.number}" if element.number else element.kind.replace("_", " ")
+    words = element.text[:PLACE_WORDS] + ("…" if len(element.text) > PLACE_WORDS else "")
+    return f"{element.handle} p{element.page} {what}{f': {words}' if words else ''}"
+
+
+def places_of(box: Toolbox, path: Path, start: int, end: int) -> list[str]:
+    """The exact places that a part of the text comes from."""
+    found = box.library.elements(path, start, end)
+    left = len(found) - MAX_PLACES
+    return [place_line(element) for element in found[:MAX_PLACES]] + ([f"and {left} more: use find to see the places around a word"] if left > 0 else [])
+
+
+def describe_place(box: Toolbox, path: Path, wanted: Any) -> tuple[dict[str, Any], str]:
+    """One element as the document has it, with where it is: what a place such as e12 or e40:r3c2 stands for."""
+    index = box.library.index(path)
+    element, cell = index.at(wanted)
+    content: dict[str, Any] = {"place": wanted.strip(), "kind": element.kind, "page": element.page}
+    if section := index.section_of(element):
+        content["section"] = section
+    if element.number:
+        content[element.kind] = element.number
+    if cell:
+        content |= {"kind": "cell", "text": cell.text, "row": cell.row, "column": cell.column,
+                    "headers": [header.text for header in index.headers(element, cell)]}
+        return content, f"Row {cell.row}, column {cell.column} on page {element.page}"
+    if element.kind == "table":
+        content["note"] = f"Name a cell as {element.handle}:r2c1 (row 2, column 1), or read it with table."
+    else:
+        content["text"] = element.text[:PART_CHARACTERS]
+        if len(element.text) > PART_CHARACTERS:
+            content["note"] = f"These are the first {PART_CHARACTERS} of {len(element.text)} characters."
+    return content, f"{element.kind.replace('_', ' ').capitalize()} on page {element.page}"
+
+
 async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
     found = box.assets.resolve(arguments.get("document"), "unstructured")
     if not found:
@@ -1454,6 +1497,9 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
     path = box.assets.document_path(asset, version)
     report_dataset("used", asset, version)
     try:
+        if arguments.get("place") is not None:
+            content, summary = await asyncio.to_thread(describe_place, box, path, arguments["place"])
+            return {"document_id": reference(asset, version), **content}, summary
         if arguments.get("picture") is not None:
             number = arguments["picture"]
             if type(number) is not int:
@@ -1478,16 +1524,22 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
         text = await asyncio.to_thread(box.library.text, path)
         if arguments.get("find"):
             found_text = passages(text, text_argument(arguments, "find"))
-            return {"document_id": reference(asset, version), "passages": found_text}, f"{len(found_text)} passages found"
+            places = [await asyncio.to_thread(places_of, box, path, start, end) for _, start, end in found_text]
+            return {
+                "document_id": reference(asset, version), "passages": [passage for passage, _, _ in found_text],
+                **({"places": places} if any(places) else {}),
+            }, f"{len(found_text)} passages found"
         part = arguments.get("part") or 1
         parts = -(-len(text) // PART_CHARACTERS)
         if type(part) is not int or not 1 <= part <= max(1, parts):
             raise ToolError(f"part must be from 1 to {parts}.")
         start = (part - 1) * PART_CHARACTERS
+        places = await asyncio.to_thread(places_of, box, path, start, start + PART_CHARACTERS)
         return {
             "document_id": reference(asset, version), "part": part, "parts": parts, "text": text[start:start + PART_CHARACTERS],
+            **({"places": places} if places else {}),
         }, f"Part {part} of {parts}"
-    except DocumentError as error:
+    except (DocumentError, Unreadable) as error:
         raise ToolError(str(error)) from error
 
 
@@ -2205,7 +2257,8 @@ TOOLS = {tool.name: tool for tool in (
         "Read a document from the library: a part of its text, the passages with a word, one of its tables, or one of "
         "its pictures. A picture is a line such as [Picture 2, page 3: caption] in the text; with picture, a model that "
         "can see images gets the image. With table and save_as, the table becomes a saved table with an asset_id, for "
-        "query_tables, make_chart and the globe.",
+        "query_tables, make_chart and the globe. places says where the text comes from, such as e12 p3 (element 12, page "
+        "3); with place, you get that element exactly as the document has it.",
         {
             "document": {"type": "string", "description": "The document_id"},
             "part": {"type": "integer", "description": "Which part of the text, from 1"},
@@ -2213,6 +2266,7 @@ TOOLS = {tool.name: tool for tool in (
             "table": {"type": "integer", "description": "The number of a table, from the list of tables"},
             "save_as": {"type": "string", "description": "With table: a name, to save the table"},
             "picture": {"type": "integer", "description": "The number of a picture, from its [Picture N] line, to look at it"},
+            "place": {"type": "string", "description": "A place from places, such as e12, or a cell of a table, such as e40:r3c2"},
         },
         ("document",), (), read_document,
     ),

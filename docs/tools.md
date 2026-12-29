@@ -20,7 +20,7 @@ Type `/tools` to see what a model can do:
 | `query_wikidata` | Runs a SPARQL query on Wikidata and saves the rows as a table, or looks up ids of items and properties |
 | `search_web` | Searches the web |
 | `read_webpage` | Reads a web page or a PDF, converts it with Docling, and saves it in the library. A PDF needs Docling's models, and at most 100 pages and 50 MB, also when `/library add` saved the address before. It converts only in the app: a model never sends a file to Docling Serve. If `/library add` saved the address before, in any format, such as Markdown, it gives that document: you added it, so nothing is downloaded or converted, and `read_document` could read it too |
-| `read_document` | Reads more of a document, finds words in it, saves one of its tables as a table, or looks at one of its pictures. A model that can see images (Vision in `/model`) gets the image; other models get the caption |
+| `read_document` | Reads more of a document, finds words in it, saves one of its tables as a table, or looks at one of its pictures. With the text come its `places`, such as `e12 p3 text: Porosity was…`: element 12 of this version, on page 3. With `place`, such as `e12`, or `e40:r3c2` for a cell of a table, the model gets that element exactly as the document has it, with its section and the headers of a cell. A model that can see images (Vision in `/model`) gets the image; other models get the caption |
 | `list_assets` | Finds tables and documents, also from other sessions, or those of a collection |
 | `list_jobs` | Shows the background jobs, the documents they made, and why items failed. It only reads |
 | `edit_document_metadata` | Sets or removes the title and metadata of documents, never their content |

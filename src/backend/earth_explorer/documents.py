@@ -12,6 +12,7 @@ import ipaddress
 import os
 import re
 import socket
+from bisect import bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass
 from io import BytesIO
@@ -22,6 +23,8 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import httpx
 
+from earth_explorer import document_index
+from earth_explorer.document_index import DocumentIndex, Element, Unreadable
 from earth_explorer.settings import AppError
 
 MAX_PAGE_BYTES = 15_000_000
@@ -250,7 +253,9 @@ class Library:
 
     def __init__(self) -> None:
         self.loaded: OrderedDict[Path, Any] = OrderedDict()
-        self.texts: dict[Path, str] = {}
+        # The text of each, and where in it each item of the document is (read_text).
+        self.texts: dict[Path, tuple[str, list[Mark]]] = {}
+        self.indexes: OrderedDict[Path, DocumentIndex] = OrderedDict()
         self.known_headings: dict[Path, list[str]] = {}
         self.lock = Lock()
 
@@ -273,15 +278,46 @@ class Library:
 
     def text(self, path: Path) -> str:
         """The text, with headings, lists and tables in Markdown, from the title on."""
+        return self.marked(path)[0]
+
+    def marked(self, path: Path) -> tuple[str, list["Mark"]]:
         with self.lock:
             cached = self.texts.get(path)
         if cached is None:
-            cached = plain_text(self.document(path), self.headings(path))
+            cached = read_text(self.document(path), self.headings(path))
             with self.lock:
                 self.texts[path] = cached
                 while len(self.texts) > MAX_LOADED:
                     self.texts.pop(next(iter(self.texts)))
         return cached
+
+    def index(self, path: Path) -> DocumentIndex:
+        """The exact places in a document (document_index.py). Raises Unreadable."""
+        with self.lock:
+            if path in self.indexes:
+                self.indexes.move_to_end(path)
+                return self.indexes[path]
+        index = document_index.build(path)
+        with self.lock:
+            self.indexes[path] = index
+            while len(self.indexes) > MAX_LOADED:
+                self.indexes.popitem(last=False)
+        return index
+
+    def elements(self, path: Path, start: int, end: int) -> list[Element]:
+        """The elements that a part of the text (Library.text) comes from, in their order. None when the text can be
+        read but its markup can't be indexed: the text is worth more than its places."""
+        try:
+            index = self.index(path)
+        except Unreadable:
+            return []
+        document, found = self.document(path), {}
+        for mark in self.marked(path)[1]:
+            if mark.start < end and mark.end > start:
+                for reference in mark.items:
+                    for element in elements_of(document, index, reference):
+                        found[element.order] = element
+        return [found[order] for order in sorted(found)]
 
     def headings(self, path: Path) -> list[str]:
         with self.lock:
@@ -342,6 +378,20 @@ class Library:
         if not 1 <= number <= len(document.tables):
             raise DocumentError(f"There is no table {number}. This document has {len(document.tables)} tables.")
         return table_rows(document, document.tables[number - 1])
+
+
+def elements_of(document: Any, index: DocumentIndex, reference: str) -> list[Element]:
+    """The elements that became an item, or that became the item which it is in, such as the text of a bold word."""
+    from docling_core.types.doc.document import RefItem
+
+    while reference.startswith("#/") and reference != "#/body":
+        if reference in index.by_item:
+            return index.by_item[reference]
+        parent = RefItem(cref=reference).resolve(document).parent
+        if parent is None:
+            break
+        reference = parent.cref
+    return []
 
 
 def clean(text: str) -> str:
@@ -447,8 +497,21 @@ def picture_line(document: Any, number: int, picture: Any) -> str:
     return f"[Picture {number}{f', page {page}' if page else ''}{f': {caption}' if caption else ''}]"
 
 
+@dataclass(frozen=True)
+class Mark:
+    """Where in the text of read_text items of the document are, by their references, such as #/texts/12."""
+    start: int
+    end: int
+    items: tuple[str, ...]
+
+
 def plain_text(document: Any, known: list[str] = ()) -> str:
-    """The text of a document for a model to read: headings as #, lists as -, and tables as rows with |.
+    return read_text(document, known)[0]
+
+
+def read_text(document: Any, known: list[str] = ()) -> tuple[str, list[Mark]]:
+    """The text of a document for a model to read: headings as #, lists as -, and tables as rows with |. And where
+    each item is in it.
 
     Docling's Markdown pads each table cell with spaces, which makes a page with large tables ten times longer.
     """
@@ -463,13 +526,29 @@ def plain_text(document: Any, known: list[str] = ()) -> str:
     numbers = {picture.self_ref: number for number, picture in enumerate(document.pictures, 1) if has_image(picture)}
     done.update(caption.cref for picture in document.pictures if picture.self_ref in numbers for caption in picture.captions)
     lines: list[str] = []
+    # The places of the items: the number of the line, the start and the end in that line, and the items.
+    places: list[tuple[int, int, int, tuple[str, ...]]] = []
     # DocLang 0.12 keeps no paragraphs: their words and links come back as loose texts, one after another.
     # They are joined until the next heading, list, table or picture.
-    loose: list[str] = []
+    loose: list[tuple[str, str]] = []
+
+    def add(new: list[str], *items: Any) -> None:
+        """Lines of one item. The empty ones around it are not its text."""
+        for line in new:
+            if line and items:
+                places.append((len(lines), 0, len(line), tuple(item.self_ref for item in items)))
+            lines.append(line)
 
     def flush() -> None:
         if loose:
-            lines.append(clean(" ".join(loose)))
+            line, position = clean(" ".join(text for text, _ in loose)), 0
+            for text, reference in loose:
+                found = line.find(text, position)
+                # clean() can change where two texts meet. Then the place is the rest of the line.
+                start, end = (found, found + len(text)) if found >= 0 else (position, len(line))
+                places.append((len(lines), start, end, (reference,)))
+                position = end if found >= 0 else position
+            lines.append(line)
             loose.clear()
 
     for item, _ in document.iterate_items(with_groups=True):
@@ -486,29 +565,55 @@ def plain_text(document: Any, known: list[str] = ()) -> str:
             flush()
         if isinstance(item, PictureItem):
             if item.self_ref in numbers:
-                lines += ["", picture_line(document, numbers[item.self_ref], item), ""]
+                add(["", picture_line(document, numbers[item.self_ref], item), ""], item)
             continue
         if is_loose:
             if text := clean(item.text):
-                loose.append(text)
+                loose.append((text, item.self_ref))
         elif isinstance(item, TableItem):
             rows = table_rows(document, item)
             caption = clean(item.caption_text(document) or "")
-            lines += ["", *([f"Table: {caption}"] if caption else []), *(" | ".join(row) for row in rows), ""]
+            add(["", *([f"Table: {caption}"] if caption else []), *(" | ".join(row) for row in rows), ""], item)
         elif isinstance(item, (SectionHeaderItem, TitleItem)):
             text, rest, parts = heading_words(document, item, known)
             done.update(part.self_ref for part in parts)
             level = 1 if isinstance(item, TitleItem) else min(6, item.level + 1)
             if text:
-                lines += ["", "#" * level + " " + text, *([rest] if rest else [])]
+                add(["", "#" * level + " " + text, *([rest] if rest else [])], item)
         elif isinstance(item, (ListItem, InlineGroup, TextItem)):
             text, parts = inline_words(document, item)
             done.update(part.self_ref for part in parts)
             if not text:
                 continue
-            lines.append(f"- {text}" if isinstance(item, ListItem) else text)
+            add([f"- {text}" if isinstance(item, ListItem) else text], item)
     flush()
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return joined(lines, places)
+
+
+def joined(lines: list[str], places: list[tuple[int, int, int, tuple[str, ...]]]) -> tuple[str, list[Mark]]:
+    """The lines as one text, with at most one empty line in a row, and the places in that text."""
+    starts, size = [], 0
+    for line in lines:
+        starts.append(size)
+        size += len(line) + 1
+    whole = "\n".join(lines)
+    # What is left out: for each cut, where it ends and how much was left out up to there.
+    ends, removed, pieces, position, total = [0], [0], [], 0, 0
+    for match in re.finditer(r"\n{3,}", whole):
+        pieces.append(whole[position:match.start()] + "\n\n")
+        position = match.end()
+        total += len(match[0]) - 2
+        ends.append(position)
+        removed.append(total)
+    pieces.append(whole[position:])
+    text = "".join(pieces)
+    before = len(text) - len(text.lstrip())
+    text = text.strip()
+
+    def moved(place: int) -> int:
+        return min(len(text), max(0, place - removed[bisect_right(ends, place) - 1] - before))
+
+    return text, [Mark(moved(starts[line] + start), moved(starts[line] + end), items) for line, start, end, items in places]
 
 
 def table_rows(document: Any, table: Any) -> list[list[str]]:
@@ -516,8 +621,8 @@ def table_rows(document: Any, table: Any) -> list[list[str]]:
     return [[clean(cell.text) for cell in row] for row in table.data.grid]
 
 
-def passages(text: str, wanted: str, size: int = 700) -> list[str]:
-    """Short parts of the text around each place where a word appears."""
+def passages(text: str, wanted: str, size: int = 700) -> list[tuple[str, int, int]]:
+    """Short parts of the text around each place where a word appears, each with its start and end in the text."""
     found = []
     for match in re.finditer(re.escape(wanted), text, re.IGNORECASE):
         start = max(0, match.start() - size // 2)
@@ -526,7 +631,7 @@ def passages(text: str, wanted: str, size: int = 700) -> list[str]:
         found.append((start, min(len(text), start + size)))
         if len(found) == MAX_FOUND_PASSAGES:
             break
-    return [("…" if start else "") + text[start:end] + ("…" if end < len(text) else "") for start, end in found]
+    return [(("…" if start else "") + text[start:end] + ("…" if end < len(text) else ""), start, end) for start, end in found]
 
 
 PAGE_IMAGE = re.compile(r"^pages/(\d+)\.(?:png|jpe?g|webp)$", re.IGNORECASE)
