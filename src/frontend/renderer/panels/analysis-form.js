@@ -46,7 +46,7 @@ const { createAnalysisForm, analysisRequest } = (() => {
     }
 
     function optionInput(option) {
-      const input = option.kind === "choice" ? choice(option.name, option.choices.map((each) => [each, each]))
+      const input = option.kind === "choice" ? choice(option.name, option.choices.map((each, place) => [each, option.labels[place] ?? each]))
         : document.createElement("input");
       input.name = `option-${option.name}`;
       if (option.kind === "flag") {
@@ -54,6 +54,9 @@ const { createAnalysisForm, analysisRequest } = (() => {
         input.checked = Boolean(option.default);
       } else {
         input.value = option.default ?? "";
+        if (option.kind === "names") {
+          input.title = `all, none, or some of these: ${option.choices.join(", ")}`;
+        }
       }
       return labelled(option.title, input);
     }

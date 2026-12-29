@@ -51,10 +51,12 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
       return `${job.title}: there is nothing to read. /jobs show ${job.number} says why.`;
     }
     const left = total - done - failed - review;
+    const pending = job.progress.results?.states.pending ?? 0;
     return `${job.title}: ${done.toLocaleString("en")} of ${plural(total, ["document", "documents"])} done${[
       ...(failed ? [`${failed.toLocaleString("en")} failed`] : []), ...(review ? [`${review.toLocaleString("en")} to review`] : []),
       ...(left > 0 ? [`${left.toLocaleString("en")} left out`] : []),
-    ].map((part) => `, ${part}`).join("")}.${failed ? ` /jobs show ${job.number} says why.` : ""}`;
+    ].map((part) => `, ${part}`).join("")}.${failed ? ` /jobs show ${job.number} says why.` : ""}${
+      pending ? ` ${plural(pending, ["result waits", "results wait"])} for your review.` : ""}`;
   }
 
   // The line at the end of a job, for the chat and the session log.
@@ -209,7 +211,7 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
           create("span", "job-mark", failed ? "!" : job.state === "done" ? "✓" : "–"), " ", text),
         create("div", "job-card-links",
           ...(added && onLibrary ? [button("Show in Library", "text-button", () => onLibrary())] : []),
-          button("Details", "text-button", () => onShow(number)),
+          button(job.progress?.results ? "Show the results" : "Details", "text-button", () => onShow(number)),
           // The button says what the click approves, and the click sends exactly that.
           ...(job.retry ? [button(retryLabel(job.retry), "text-button", () => retry(job))] : [])),
       ];

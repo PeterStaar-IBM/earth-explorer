@@ -413,7 +413,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.deepEqual(Object.keys(first("screen")).sort(), ["outcome", "time", "type"]);
   assert.equal(first("screen").outcome, "absent");
   assert.match(first("system").prompt, /Earth Explorer/);
-  assert.equal(first("system").tools.length, 24);
+  assert.equal(first("system").tools.length, 25);
   assert.deepEqual([first("thinking").text, first("answer").text], ["Where?", "Searching."]);
   assert.deepEqual(first("tool_call").arguments, { title: "Wells", tags, areas: ["Delta State"] });
   assert.match(first("api_request").parameters.data, /petroleum_well/);
@@ -467,7 +467,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
     await ask([]);
     return (chats.at(-1).tools ?? []).map((tool) => tool.function.name);
   };
-  assert.equal((await names()).length, 24);
+  assert.equal((await names()).length, 25);
   const { services } = await backend.saveService("overpass", { enabled: false });
   assert.equal(services.find(({ id }) => id === "overpass").status, "Off");
   assert.ok(!(await names()).includes("find_features"));
@@ -476,7 +476,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.ok(!(await names()).includes("clear_map"));
   await backend.saveService("overpass", { enabled: true });
   await backend.saveTool("clear_map", true);
-  assert.equal((await names()).length, 24);
+  assert.equal((await names()).length, 25);
   assert.match(readFileSync(file, "utf8"), /^# Mine/);
 
   await assert.rejects(backend.saveService("overpass", { url: "nope" }), /starts with http/);

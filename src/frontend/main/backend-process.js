@@ -250,8 +250,14 @@ function startBackend(root, home = dataHome(root)) {
     jobItems: (number, state, cursor) => request(`/api/jobs/${jobNumber(number)}/items?${new URLSearchParams({
       ...(state ? { state } : {}), ...(cursor ? { cursor } : {}),
     })}`),
-    changeJob: (action, job, revision, kind, selection, approval) =>
-      request("/api/jobs/change", { action, job, revision, kind, selection, approval }),
+    changeJob: (action, job, revision, kind, selection, approval, review) =>
+      request("/api/jobs/change", { action, job, revision, kind, selection, approval, review }),
+    jobResults: (reference, state, cursor) => request(`/api/jobs/${jobNumber(reference)}/results?${new URLSearchParams({
+      ...(state ? { state } : {}), ...(cursor ? { cursor } : {}),
+    })}`),
+    jobResult: (reference, change) => request(`/api/jobs/${jobNumber(reference)}/results/${encodeURIComponent(change)}`),
+    jobEvidence: (reference, evidence) =>
+      request(`/api/jobs/${jobNumber(reference)}/evidence/${encodeURIComponent(evidence)}`),
     analysisOperations: () => request("/api/jobs/operations"),
     prepareAnalysis: (body) => request("/api/jobs/analysis", body),
     // Files and folders for the library: a job that scans them and waits for Start.

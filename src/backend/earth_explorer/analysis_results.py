@@ -1,0 +1,346 @@
+"""What an analysis job found in documents, what it saved, and what the user decides about the rest (plan of the
+analysis jobs, §4.2, §6.1 and §8).
+
+A finding is a value with the places in the version that say it. What follows from the findings of a field is one
+change: saved when the field was empty and nothing speaks against it, else shown to the user. All that a document gets
+is written in one transaction with its receipt, so it is there once or not at all.
+
+A decision names the revision of the results that was on screen, and has an ID for the click: a click that is sent
+twice counts once. Accept and Undo look at the document as it is then. When somebody changed the field meanwhile,
+nothing is overwritten: the user sees the new value, and decides again.
+"""
+
+import json
+import re
+import sqlite3
+import unicodedata
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import uuid4
+
+from earth_explorer import document_metadata, evidence
+from earth_explorer.analysis_operations import FULL_ID, digest
+from earth_explorer.settings import AppError
+from earth_explorer.store.database import now
+
+# From which states each action works, and what comes out.
+ACTIONS = {"accept": (("pending",), "accepted"), "reject": (("pending",), "rejected"),
+           "undo": (("saved", "accepted"), "undone"), "reopen": (("rejected", "undone"), "pending")}
+STATES = ("pending", "saved", "accepted", "unchanged", "rejected", "undone", "unsavable", "none_found")
+PAGE_DOCUMENTS = 20
+MOST_DECIDED = 500
+# Of a long list, how many items and places a page shows. One change alone has all.
+SHOWN_ITEMS = 3
+SHOWN_WORDS = 300
+
+
+@dataclass
+class Found:
+    """One value and where it is. evidence: from evidence.text_evidence and its like, checked against the version."""
+    value: Any
+    evidence: list[dict[str, Any]]
+    unit: int
+    method: str = "transcribed"
+
+
+@dataclass
+class Proposal:
+    """What the findings say about one field. value: as document_metadata stores it, or None when it can't be stored
+    or when nothing was found."""
+    field: str
+    value: Any
+    found: list[Found] = field(default_factory=list)
+    # Why it isn't saved without the user.
+    doubts: list[str] = field(default_factory=list)
+    # What to know about it, also when it is saved.
+    remarks: list[str] = field(default_factory=list)
+    # The value as it was found, when it can't be stored.
+    unsavable: Any = None
+
+
+def compared(name: str, value: Any) -> Any:
+    """A value without what makes no difference: capitals, spaces and the kinds of dashes and quotes."""
+    if isinstance(value, str):
+        text = unicodedata.normalize("NFKC", value).casefold()
+        text = re.sub(r"[‐-―−]", "-", text).translate(str.maketrans("‘’“”", "''\"\""))
+        if name == "doi":
+            text = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", text)
+        return " ".join(text.split())
+    if isinstance(value, list):
+        return [compared(name, item) for item in value]
+    if isinstance(value, dict):
+        return {key: compared(name, item) for key, item in value.items()}
+    return value
+
+
+def value_now(db: sqlite3.Connection, asset_id: str, name: str) -> tuple[Any, int | None]:
+    """What a document says for a field, and its latest change. The title that the converter read counts as one."""
+    value = document_metadata.read(db, [asset_id]).get(asset_id, {}).get(name)
+    if value is None and name == "title":
+        value = document_metadata.converted_title(db, asset_id)
+    change = db.execute("SELECT max(change_no) FROM metadata_changes WHERE asset_id = ? AND field = ?", (asset_id, name)).fetchone()[0]
+    return value, change
+
+
+def next_revision(db: sqlite3.Connection, job_no: int, action: str, action_id: str | None = None, asked: str | None = None) -> int:
+    revision = revision_now(db, job_no) + 1
+    db.execute("INSERT INTO analysis_result_revisions (job_no, revision, action, action_id, asked, created) VALUES (?, ?, ?, ?, ?, ?)",
+               (job_no, revision, action, action_id, asked, now()))
+    return revision
+
+
+def revision_now(db: sqlite3.Connection, job_no: int) -> int:
+    return db.execute("SELECT coalesce(max(revision), 0) FROM analysis_result_revisions WHERE job_no = ?", (job_no,)).fetchone()[0]
+
+
+def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], fill: bool) -> None:
+    """Writes all results of a document at once, and fills in its empty fields when fill is true. Called in the
+    guarded step of its item (Jobs.side_effect)."""
+    item, source, index = context.item, context.source, context.index
+    models = {role: route.name for role, route in context.routes.items()}
+
+    def write(db: sqlite3.Connection) -> None:
+        if db.execute("SELECT 1 FROM analysis_receipts WHERE operation_id = ?", (item.operation_id,)).fetchone():
+            return  # It was written, and the app stopped before it could say so.
+        asset_id, number = source["asset_id"], source["number"]
+        current = db.execute("SELECT current_number FROM assets WHERE asset_id = ? AND state = 'live'", (asset_id,)).fetchone()
+        if not current:
+            raise AppError("The document is in the trash.")
+        revision, stamp = next_revision(db, item.job_no, "document"), now()
+        older = None if current[0] == number else f"It was read in version {number}, and the document now has version {current[0]}."
+        decided: list[tuple[Proposal, str, str | None, Any, int | None, str | None]] = []
+        fills: dict[str, Any] = {}
+        for each in proposals:
+            for position, found in enumerate(each.found, 1):
+                finding = str(uuid4())
+                db.execute("INSERT INTO analysis_findings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (finding, item.job_no, item.ordinal, found.unit, context.run_revision, asset_id, number, each.field,
+                            position, json.dumps(found.value, ensure_ascii=False), found.method, next(iter(models.values())),
+                            context.operation.revision, stamp))
+                kept = dict.fromkeys(evidence.save(db, asset_id, number, index, place) for place in found.evidence)
+                db.executemany("INSERT INTO analysis_finding_evidence VALUES (?, ?, ?)",
+                               [(finding, place, one) for place, one in enumerate(kept, 1)])
+            before, change = value_now(db, asset_id, each.field)
+            sign = digest(compared(each.field, each.value)) if each.value is not None else None
+            doubts = [*each.doubts]
+            baseline = source["baseline"].get(each.field)
+            if baseline and baseline["change"] != change:
+                doubts.append("The field was changed after Start.")
+            if older:
+                doubts.append(older)
+            if each.value is None:
+                state = "unsavable" if each.unsavable is not None else "none_found"
+            elif before is not None and compared(each.field, before) == compared(each.field, each.value):
+                state, doubts = "unchanged", []
+            elif refused := refused_before(db, asset_id, number, each.field, sign):
+                state, doubts = "rejected", [refused]
+            elif before is None and fill and not doubts:
+                state = "saved"
+                fills[each.field] = each.value
+            else:
+                state = "pending"
+                if before is not None:
+                    doubts.insert(0, "The document says something else now." if each.field != "title" else "The document has another title now.")
+            decided.append((each, state, " ".join([*doubts, *each.remarks]) or None, before, change, sign))
+        saved = {}
+        if fills:
+            for done in document_metadata.apply(db, asset_id, fills, [], "model"):
+                saved[done["field"]] = done["change_no"]
+        for each, state, reason, before, change, sign in decided:
+            after = each.value if each.value is not None else each.unsavable
+            db.execute("INSERT INTO analysis_changes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (
+                str(uuid4()), item.job_no, item.ordinal, asset_id, number, each.field,
+                None if before is None else json.dumps(before, ensure_ascii=False), change,
+                None if after is None else json.dumps(after, ensure_ascii=False), sign, state, reason, saved.get(each.field)))
+        db.execute("INSERT INTO analysis_receipts VALUES (?, ?, ?, ?, ?, ?)",
+                   (item.operation_id, item.job_no, item.ordinal, revision, json.dumps(notes, ensure_ascii=False), stamp))
+
+    context.jobs.catalogue.write(write)
+
+
+def refused_before(db: sqlite3.Connection, asset_id: str, number: int, name: str, sign: str | None) -> str | None:
+    """Whether the user turned down this value for this version before, unless they opened it again since."""
+    row = db.execute(
+        "SELECT c.state, c.job_no FROM analysis_changes c JOIN analysis_decisions d USING (change_id) "
+        "JOIN analysis_result_revisions r ON r.job_no = d.job_no AND r.revision = d.revision "
+        "WHERE c.asset_id = ? AND c.number = ? AND c.field = ? AND c.digest = ? ORDER BY r.created DESC, r.rowid DESC LIMIT 1",
+        (asset_id, number, name, sign)).fetchone()
+    if not row or row["state"] not in ("rejected", "undone"):
+        return None
+    return f"You {'rejected' if row['state'] == 'rejected' else 'undid'} this value in job #{row['job_no']}."
+
+
+def restored(db: sqlite3.Connection, row: sqlite3.Row) -> bool:
+    """At start: a document whose results were written is done, also when the app stopped before it said so."""
+    if not db.execute("SELECT 1 FROM analysis_receipts WHERE operation_id = ?", (row["operation_id"],)).fetchone():
+        return False
+    db.execute("UPDATE analysis_units SET state = 'done', updated = ? WHERE job_no = ? AND ordinal = ? "
+               "AND state IN ('waiting', 'answered')", (now(), row["job_no"], row["ordinal"]))
+    return True
+
+
+# What the views show
+
+def counts(db: sqlite3.Connection, job_no: int) -> dict[str, Any] | None:
+    """How many results a job has in each state, or None when it has none."""
+    revision = revision_now(db, job_no)
+    if not revision:
+        return None
+    found = dict(db.execute("SELECT state, count(*) FROM analysis_changes WHERE job_no = ? GROUP BY state", (job_no,)))
+    waiting = db.execute("SELECT count(DISTINCT ordinal) FROM analysis_changes WHERE job_no = ? AND state = 'pending'", (job_no,)).fetchone()[0]
+    return {"revision": revision, "states": {state: found[state] for state in STATES if state in found}, "documents_to_review": waiting}
+
+
+def places(db: sqlite3.Connection, change: sqlite3.Row, most: int | None) -> list[dict[str, Any]]:
+    """The findings of a change with their evidence, in their order."""
+    rows = db.execute(
+        "SELECT f.finding_id, f.position, f.value, f.method, f.model FROM analysis_findings f WHERE f.job_no = ? AND f.ordinal = ? "
+        "AND f.field = ? ORDER BY f.position LIMIT ?", (change["job_no"], change["ordinal"], change["field"], -1 if most is None else most))
+    found = []
+    for row in rows.fetchall():
+        kept = db.execute("SELECT e.evidence_id, e.page, e.kind, e.excerpt FROM analysis_finding_evidence l JOIN analysis_evidence e "
+                          "USING (evidence_id) WHERE l.finding_id = ? ORDER BY l.position", (row["finding_id"],)).fetchall()
+        found.append({"id": row["finding_id"], "value": json.loads(row["value"]), "method": row["method"], "model": row["model"], "evidence": [
+            {"id": one["evidence_id"], "page": one["page"], "kind": one["kind"], "excerpt": (one["excerpt"] or "")[:SHOWN_WORDS]}
+            for one in kept]})
+    return found
+
+
+def described(db: sqlite3.Connection, change: sqlite3.Row, whole: bool) -> dict[str, Any]:
+    before, after = (None if change[name] is None else json.loads(change[name]) for name in ("before", "after"))
+    short = {}
+    if not whole:
+        for name, value in (("before", before), ("after", after)):
+            if isinstance(value, list) and len(value) > SHOWN_ITEMS and change["field"] != "authors":
+                short[f"{name}_count"] = len(value)
+        before = before[:SHOWN_ITEMS] if "before_count" in short else before
+        after = after[:SHOWN_ITEMS] if "after_count" in short else after
+    return {
+        "id": change["change_id"], "field": change["field"], "state": change["state"], "before": before, "after": after, **short,
+        "reason": change["reason"], "actions": [name for name, (states, _) in ACTIONS.items() if change["state"] in states],
+        "found": places(db, change, None if whole else SHOWN_ITEMS),
+    }
+
+
+def page(db: sqlite3.Connection, job_no: int, state: str | None, cursor: str | None) -> dict[str, Any]:
+    """The results of some documents, in their order. The cursor belongs to one revision."""
+    if state is not None and state not in STATES:
+        raise AppError(f"state is one of {', '.join(STATES)}.")
+    known, after = counts(db, job_no), 0
+    if cursor:
+        match = re.fullmatch(r"(\d{1,9}):(\d{1,9})", cursor)
+        if not match or not known:
+            raise AppError("This is no page of these results.")
+        if int(match[1]) != known["revision"]:
+            raise AppError("The results changed. Open them again.")
+        after = int(match[2])
+    if not known:
+        return {"revision": 0, "counts": None, "documents": [], "has_more": False, "next_cursor": None}
+    rows = db.execute(
+        "SELECT r.ordinal, r.notes, s.asset_id, s.number, s.title, a.state = 'live' AS here FROM analysis_receipts r "
+        "JOIN document_analysis_items i USING (job_no, ordinal) JOIN analysis_sources s ON s.job_no = i.job_no AND s.position = i.position "
+        "LEFT JOIN assets a ON a.asset_id = s.asset_id WHERE r.job_no = ? AND r.ordinal > ? AND (? IS NULL OR EXISTS "
+        "(SELECT 1 FROM analysis_changes c WHERE c.job_no = r.job_no AND c.ordinal = r.ordinal AND c.state = ?)) "
+        "ORDER BY r.ordinal LIMIT ?", (job_no, after, state, state, PAGE_DOCUMENTS + 1)).fetchall()
+    order = {name: place for place, name in enumerate(document_metadata.FIELDS)}
+    documents = []
+    for row in rows[:PAGE_DOCUMENTS]:
+        changes = db.execute("SELECT * FROM analysis_changes WHERE job_no = ? AND ordinal = ? AND (? IS NULL OR state = ?)",
+                             (job_no, row["ordinal"], state, state)).fetchall()
+        documents.append({
+            "ordinal": row["ordinal"], "asset": f"{row['asset_id'][:8]}_v{row['number']}", "asset_id": row["asset_id"],
+            "version": row["number"], "title": row["title"], "available": bool(row["here"]), "notes": json.loads(row["notes"]),
+            "changes": [described(db, change, False) for change in sorted(changes, key=lambda one: order.get(one["field"], 99))]})
+    more = len(rows) > PAGE_DOCUMENTS
+    return {"revision": known["revision"], "counts": known, "documents": documents, "has_more": more,
+            "next_cursor": f"{known['revision']}:{documents[-1]['ordinal']}" if more else None}
+
+
+def one(db: sqlite3.Connection, job_no: int, change_id: str) -> dict[str, Any]:
+    row = db.execute("SELECT * FROM analysis_changes WHERE job_no = ? AND change_id = ?", (job_no, change_id)).fetchone()
+    if not row:
+        raise AppError("This job has no such result.")
+    return {"revision": revision_now(db, job_no), **described(db, row, True)}
+
+
+def open_evidence(box: Any, job_no: int, evidence_id: str) -> dict[str, Any]:
+    """The place in the document with its surroundings, when a finding of this job points to it."""
+    with box.assets.catalogue.reading() as db:
+        cited = db.execute("SELECT 1 FROM analysis_finding_evidence l JOIN analysis_findings f USING (finding_id) "
+                           "WHERE f.job_no = ? AND l.evidence_id = ?", (job_no, evidence_id)).fetchone()
+    if not cited:
+        raise AppError("This job has no such evidence.")
+    return evidence.open_evidence(box, evidence_id)
+
+
+# What the user decides
+
+def decide(catalogue: Any, job_no: int, action: str, review: Any) -> dict[str, Any]:
+    """accept, reject, undo or reopen some changes: {"action_id", "revision", "changes": [ids]}. Returns the new
+    revision, the changes that were done, and those that somebody changed meanwhile, which are left as they are."""
+    if not isinstance(review, dict) or set(review) - {"action_id", "revision", "changes"}:
+        raise AppError("A decision has action_id, revision and changes.")
+    action_id, seen, wanted = review.get("action_id"), review.get("revision"), review.get("changes")
+    if not isinstance(action_id, str) or not FULL_ID.fullmatch(action_id):
+        raise AppError("This decision has no ID from the app.")
+    if not isinstance(wanted, list) or not 1 <= len(wanted) <= MOST_DECIDED or len(set(map(str, wanted))) != len(wanted):
+        raise AppError(f"Choose 1 to {MOST_DECIDED} results.")
+    asked = digest([job_no, action, seen, sorted(map(str, wanted))])
+    states, outcome = ACTIONS[action]
+
+    def write(db: sqlite3.Connection) -> dict[str, Any]:
+        if before := db.execute("SELECT asked, result FROM analysis_result_revisions WHERE action_id = ?", (action_id,)).fetchone():
+            if before["asked"] != asked:
+                raise AppError("This decision was already made about other results.")
+            return json.loads(before["result"])
+        job = db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()
+        if not job or job["state"] in ("scanning", "waiting_for_start", "running"):
+            raise AppError("Decide when the job has ended, or stop it first.")
+        if type(seen) is not int or seen != revision_now(db, job_no):
+            raise AppError("The results changed since you saw them. Look at them again.")
+        rows = [db.execute("SELECT * FROM analysis_changes WHERE job_no = ? AND change_id = ?", (job_no, str(change))).fetchone()
+                for change in wanted]
+        if any(row is None or row["state"] not in states for row in rows):
+            raise AppError("One of these results can't be changed this way. Look at them again.")
+        revision = next_revision(db, job_no, action, action_id, asked)
+        done, changed = [], []
+        for row in rows:
+            # Why it waited is said while it waits, and with what was turned down.
+            made, reason = None, row["reason"] if action == "reject" else None
+            if action != "reject":
+                live = db.execute("SELECT 1 FROM assets WHERE asset_id = ? AND state = 'live'", (row["asset_id"],)).fetchone()
+                if not live:
+                    changed.append({"id": row["change_id"], "reason": "The document is in the trash."})
+                    continue
+                value, latest = value_now(db, row["asset_id"], row["field"])
+            if action in ("accept", "reopen"):
+                before = None if row["before"] is None else json.loads(row["before"])
+                if (value, latest) != (before, row["baseline"]):
+                    # Show what is there now. Accept then needs another look.
+                    db.execute("UPDATE analysis_changes SET before = ?, baseline = ? WHERE change_id = ?",
+                               (None if value is None else json.dumps(value, ensure_ascii=False), latest, row["change_id"]))
+                    if action == "accept":
+                        changed.append({"id": row["change_id"], "reason": "The document was changed meanwhile. Look at it again."})
+                        continue
+            if action == "accept":
+                changes = document_metadata.apply(db, row["asset_id"], {row["field"]: json.loads(row["after"])}, [], "user")
+                made = changes[0]["change_no"] if changes else None
+            elif action == "undo":
+                if row["change_no"] is None or latest != row["change_no"]:
+                    changed.append({"id": row["change_id"], "reason": "The field was changed again since, and stays as it is."})
+                    continue
+                old = db.execute("SELECT old FROM metadata_changes WHERE change_no = ?", (row["change_no"],)).fetchone()["old"]
+                changes = document_metadata.apply(db, row["asset_id"], {} if old is None else {row["field"]: json.loads(old)},
+                                                  [row["field"]] if old is None else [], "user")
+                made = changes[0]["change_no"] if changes else None
+            db.execute("UPDATE analysis_changes SET state = ?, change_no = coalesce(?, change_no), reason = ? WHERE change_id = ?",
+                       (outcome, made, reason, row["change_id"]))
+            db.execute("INSERT INTO analysis_decisions VALUES (?, ?, ?, ?, ?, ?)",
+                       (job_no, revision, row["change_id"], row["state"], outcome, made))
+            done.append(row["change_id"])
+        result = {"revision": revision, "done": done, "changed": changed}
+        db.execute("UPDATE analysis_result_revisions SET result = ? WHERE job_no = ? AND revision = ?",
+                   (json.dumps(result, ensure_ascii=False), job_no, revision))
+        return result
+
+    return catalogue.write(write)

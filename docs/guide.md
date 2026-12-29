@@ -36,11 +36,11 @@ Jobs work in the background. `/settings` says how much they do at the same time,
 - **Agents** is how many items a model works on at the same time, in all jobs. The default is 16. With a model that runs elsewhere it can be much higher than the threads, because an agent mostly waits.
 - **A server on this computer gets one request of the jobs at a time,** and your questions in the chat go first. For another number, edit the server in `/model`: **Requests of jobs at the same time**.
 
-A change counts at once. With fewer agents, those that are working finish first. Today the jobs of the library convert documents, which has its own limits, so agents have no work yet: they are for the [jobs that ask a model about documents](#jobs-that-ask-a-model-about-documents).
+A change counts at once. With fewer agents, those that are working finish first. The jobs of the library convert documents, which has its own limits: agents are for the [jobs that ask a model about documents](#jobs-that-ask-a-model-about-documents).
 
 When a server answers that it gets too many requests, the jobs wait as long as it asks, and then send it half as many at the same time. The number goes up again with each round that works.
 
-**Tasks** in `/model` chooses the model for work that the app asks for by itself. It is the chat's model, unless you choose another for all tasks or for one. If a chosen model is gone, the panel says so, and no other model takes its place. So far there is one task: **Name jobs** gives a new job a short name. It only uses a model that runs on this computer, so that the names of your files don't leave it.
+**Tasks** in `/model` chooses the model for work that the app asks for by itself. It is the chat's model, unless you choose another for all tasks or for one. If a chosen model is gone, the panel says so, and no other model takes its place. **Extract metadata and references** is the model for that [job](#extract-metadata-and-references). **Name jobs** gives a new job a short name. It only uses a model that runs on this computer, so that the names of your files don't leave it.
 
 <details>
 <summary><b>Edit the settings file by hand</b></summary>
@@ -158,7 +158,7 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 
 ### Jobs that ask a model about documents
 
-This version has everything such a job needs, but no analysis to choose yet: the first one, metadata and references, is the next step. Until then, neither the chat nor Jobs offers one. This is how they work:
+So far there is one: [extract metadata and references](#extract-metadata-and-references). This is how they work:
 
 - **You ask once,** in the chat ("do … for this collection, as a job") or with **Analyse documents** in Jobs. The job writes down the exact versions of the documents. What you add to the collection later is not read, and asking the same thing twice in one question makes one job.
 - **The overview says what Start allows:** the documents, and those that are left out with the reason; the model, why it is that one, and whether it runs on this computer or where the text is sent; how many requests it needs, and the most that it may send; and what it writes. Until Start, no model reads anything. If something changed since then, such as a new version or another model, Start says so, and **Look again** makes a new overview.
@@ -167,6 +167,18 @@ This version has everything such a job needs, but no analysis to choose yet: the
 - **Stop, Resume and a restart** keep every answer. They never send more than Start allowed.
 - **Retry** asks again for what failed, and its button says what that allows: "Retry 3 documents · up to 24 requests". A document of which a step fails is left as it was.
 - **A job stops by itself** when its server doesn't take the key, doesn't have the model, or fails five times in a row for the same reason. It says why, and **Resume** goes on.
+
+### Extract metadata and references
+
+Open a collection and ask "extract the metadata and references of this collection, as a job", or click **Analyse documents** in Jobs. The job reads the first pages of each document and its lists of references, also lists without a heading and in other languages.
+
+- **Every value has its place in the document.** A value counts only when the model gives the words that say it, and the app finds these words in the document. In the results, click **p. 3** to see them with what is around them.
+- **The text of a reference comes from the document, not from the model.** The model only says where each entry starts and ends.
+- **Empty fields are filled in, and nothing is overwritten.** What differs from what is there waits for your review. So does what the model concluded itself, such as the type and the language, and a list of references of which the app is not certain: a number is missing, a part of it is a table, or not all of the document could be read. The reason is next to it.
+- **Review:** select results and click **Accept** or **Reject**. **Undo** gives back the value from before, also of what the job saved. If somebody changed the field meanwhile, it stays as it is, and you see the new value first. What you reject, a later job doesn't fill in again; **Review again** takes that back.
+- **To choose:** only some fields, only the references, or **only after your review**, which saves nothing by itself.
+- What is longer than a field can hold, such as an abstract of more than 2,000 characters, is shown and never cut.
+- The documents themselves don't change, and get no new version.
 
 ## Sessions
 

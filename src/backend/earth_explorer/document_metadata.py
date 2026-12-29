@@ -207,6 +207,36 @@ def converted_title(db: sqlite3.Connection, asset_id: str) -> str | None:
     return row["title"] if row else None
 
 
+def apply(db: sqlite3.Connection, asset_id: str, new: dict[str, Any], remove: list[str], set_by: str) -> list[dict[str, Any]]:
+    """Sets (new, checked before) and removes fields in a transaction that is open. Returns what changed, each with the
+    number of its entry in metadata_changes."""
+    before = read(db, [asset_id]).get(asset_id, {})
+    changes = []
+    time = now()
+    for field, value in [*new.items(), *((field, None) for field in remove)]:
+        old = before.get(field)
+        if old == value:
+            continue
+        if value is None:
+            db.execute("DELETE FROM document_metadata WHERE asset_id = ? AND field = ?", (asset_id, field))
+        else:
+            db.execute("INSERT INTO document_metadata VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET "
+                       "value = excluded.value, set_by = excluded.set_by, updated = excluded.updated",
+                       (asset_id, field, json.dumps(value, ensure_ascii=False), set_by, time))
+        number = db.execute(
+            "INSERT INTO metadata_changes (asset_id, field, old, new, set_by, time) VALUES (?, ?, ?, ?, ?, ?) RETURNING change_no",
+            (asset_id, field, None if old is None else json.dumps(old, ensure_ascii=False),
+             None if value is None else json.dumps(value, ensure_ascii=False), set_by, time)).fetchone()[0]
+        changes.append({"field": field, "old": old, "new": value, "change_no": number})
+    if any(item["field"] == "title" for item in changes):
+        # assets.title is what lists show and search: the given title, or else the one the converter read.
+        db.execute("UPDATE assets SET title = coalesce(?, ?, title) WHERE asset_id = ?",
+                   (new.get("title"), converted_title(db, asset_id), asset_id))
+    if changes:
+        pages.raise_revision(db, "assets")
+    return changes
+
+
 def change(catalogue: Catalogue, wanted: Any, values: Any = None, remove: Any = None,
            set_by: str = "model") -> dict[str, Any]:
     """Sets fields (values) and removes fields (remove) of one document. Returns its id, its title and the changes,
@@ -226,30 +256,7 @@ def change(catalogue: Catalogue, wanted: Any, values: Any = None, remove: Any = 
 
     def write(db: sqlite3.Connection) -> dict[str, Any]:
         asset_id = document_id(db, wanted)
-        before = read(db, [asset_id]).get(asset_id, {})
-        changes = []
-        time = now()
-        for field, value in [*new.items(), *((field, None) for field in remove)]:
-            old = before.get(field)
-            if old == value:
-                continue
-            if value is None:
-                db.execute("DELETE FROM document_metadata WHERE asset_id = ? AND field = ?", (asset_id, field))
-            else:
-                db.execute("INSERT INTO document_metadata VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET "
-                           "value = excluded.value, set_by = excluded.set_by, updated = excluded.updated",
-                           (asset_id, field, json.dumps(value, ensure_ascii=False), set_by, time))
-            db.execute("INSERT INTO metadata_changes (asset_id, field, old, new, set_by, time) VALUES (?, ?, ?, ?, ?, ?)",
-                       (asset_id, field, None if old is None else json.dumps(old, ensure_ascii=False),
-                        None if value is None else json.dumps(value, ensure_ascii=False), set_by, time))
-            changes.append({"field": field, "old": old, "new": value})
-        if any(item["field"] == "title" for item in changes):
-            # assets.title is what lists show and search: the given title, or else the one the converter read.
-            given = new.get("title")
-            db.execute("UPDATE assets SET title = coalesce(?, ?, title) WHERE asset_id = ?",
-                       (given, converted_title(db, asset_id), asset_id))
-        if changes:
-            pages.raise_revision(db, "assets")
+        changes = [{name: each[name] for name in ("field", "old", "new")} for each in apply(db, asset_id, new, remove, set_by)]
         title = db.execute("SELECT title FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()["title"]
         return {"id": asset_id, "title": title, "changes": changes}
 

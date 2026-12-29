@@ -25,13 +25,21 @@ WRITE = "write"
 
 @dataclass(frozen=True)
 class Option:
-    """A choice of a request: flag (true or false), choice (one of choices) or text."""
+    """A choice of a request: flag (true or false), choice (one of choices), names (all, none or a list of choices)
+    or text."""
     kind: str
     title: str
     default: Any = None
     choices: tuple[str, ...] = ()
+    # What people read for each choice, where its name isn't enough.
+    labels: tuple[str, ...] = ()
     # The most characters of a text.
     longest: int = 500
+
+    def said(self, value: Any) -> str:
+        if value in self.choices[:len(self.labels)]:
+            return self.labels[self.choices.index(value)]
+        return ", ".join(value) if isinstance(value, list) else {True: "yes", False: "no"}.get(value, str(value))
 
     def checked(self, name: str, value: Any) -> Any:
         if self.kind == "flag" and isinstance(value, bool):
@@ -40,7 +48,13 @@ class Option:
             return value
         if self.kind == "text" and isinstance(value, str) and len(value.strip()) <= self.longest:
             return " ".join(value.split()) or None
-        wanted = {"flag": "true or false", "choice": f"one of {', '.join(self.choices)}",
+        if self.kind == "names":
+            named = value if isinstance(value, list) else [part for part in str(value).replace(",", " ").split()]
+            if named in (["all"], ["none"]):
+                return named[0]
+            if named and all(isinstance(name, str) and name in self.choices for name in named):
+                return [name for name in self.choices if name in named]
+        wanted = {"names": f"all, none, or some of {', '.join(self.choices)}", "flag": "true or false", "choice": f"one of {', '.join(self.choices)}",
                   "text": f"text of at most {self.longest} characters"}[self.kind]
         raise AppError(f"{name} is {wanted}.")
 
@@ -105,8 +119,13 @@ class Operation:
     run: Callable[[Any, Unit], Awaitable[Any]]
     # In a thread, after all steps: puts the answers together, and saves them.
     finish: Callable[[Any, list[Any]], None] = lambda context, results: None
-    # What it writes, for the overview.
+    # What it writes, for the overview, also from the request.
     writes: str = "Nothing is changed in the library."
+    writes_for: Callable[[dict[str, Any]], str] | None = None
+    # What else the overview says, from the request and the baselines of the documents.
+    remarks: Callable[[dict[str, Any], list[dict[str, Any]]], list[str]] = lambda request, baselines: []
+    # Refuses options that make no sense together, with an AppError.
+    check: Callable[[dict[str, Any]], None] = lambda options: None
     scopes: tuple[str, ...] = SCOPES
     options: dict[str, Option] = field(default_factory=dict)
     # The kind of element that parts can choose, such as picture.
@@ -143,7 +162,7 @@ def described() -> list[dict[str, Any]]:
         "name": each.name, "title": each.title, "about": each.about, "writes": each.writes, "scopes": list(each.scopes),
         "parts": each.parts,
         "options": [{"name": name, "kind": option.kind, "title": option.title, "default": option.default,
-                     "choices": list(option.choices)} for name, option in each.options.items()],
+                     "choices": list(option.choices), "labels": list(option.labels)} for name, option in each.options.items()],
     } for each in OPERATIONS.values()]
 
 
@@ -208,6 +227,7 @@ def checked(request: Any) -> dict[str, Any]:
     given = only(request.get("options") or {}, "options", tuple(operation.options))
     options = {name: option.checked(name, given[name]) if given.get(name) is not None else option.default
                for name, option in operation.options.items()}
+    operation.check(options)
     dry_run = request.get("dry_run")
     if dry_run is not None and not isinstance(dry_run, bool):
         raise AppError("dry_run is true or false.")

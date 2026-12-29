@@ -85,9 +85,12 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `GET /api/jobs` | `kind`, `cursor`, `limit`, `hidden` | A page of jobs, newest first, each with its counts and an estimate of the time left. `hidden=true` also lists the cleared jobs |
 | `GET /api/jobs/{reference}` | – | One job, by its number, its UUID or the first 8 characters of its UUID, with its overview and its `revision`. `number` counts up; `id` is its UUID; `name` is its name for people (empty until it is named). `progress` (also in the list): for a job that converts, `{"unit": "pages" or "files", "done", "total", "seconds_left", "current": [{"name", "pages"}]}`, or empty; for an analysis, [its steps](#the-progress-of-an-analysis). `look_first`: Start needs the overview on screen. `retry`: what Retry allows, `{"documents", "calls", "run_revision"}`, or empty |
 | `GET /api/jobs/{reference}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
-| `GET /api/jobs/operations` | – | `{"operations": [{"name", "title", "about", "writes", "scopes", "parts", "options"}]}`: what an analysis can do in this version. Empty so far |
+| `GET /api/jobs/operations` | – | `{"operations": [{"name", "title", "about", "writes", "scopes", "parts", "options"}]}`: what an analysis can do in this version |
 | `POST /api/jobs/analysis` | `{"request_id": <UUID>, "request": {"operation": …, "scope": {"collection_id": …} or {"documents": […]} or {"library": true}, "options": …, "parts": …, "model": …, "write_model": …, "dry_run": …}, "session": …}` | Prepares an analysis job, which waits for Start: `{"job": <number>}`. The same `request_id` with the same request answers with the job that it made first. Unknown fields are refused |
-| `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …, "selection": …, "approval": …}` | `start` (needs the `revision` of the overview that was shown), `select` (a `selection` such as `{"formats": {"docx": false}}`, or `{"collection": "Tarim Basin"}` (empty for none), changes the overview and its revision), `look_again` (needs the `revision`; an analysis before Start gets a new overview of what is there now), `cancel`, `stop`, `resume`, `retry` (for an analysis with `approval`, the `calls` and `run_revision` of its `retry`); or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
+| `GET /api/jobs/{reference}/results` | `state`, `cursor` | What an analysis found: its `revision`, `counts` by state, and 20 `documents` with their `changes`: `field`, `state`, `before`, `after`, `reason`, `actions` and `found`, the values with their evidence. Of a long list only the first 3, with `after_count`. A cursor of an older revision is refused |
+| `GET /api/jobs/{reference}/results/{change}` | – | One result with all its values |
+| `GET /api/jobs/{reference}/evidence/{evidence}` | – | A place in a document that a result of this job points to, read again from the file: `excerpt`, `before`, `after`, `page` and `section` |
+| `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …, "selection": …, "approval": …, "review": …}` | `start` (needs the `revision` of the overview that was shown), `select` (a `selection` such as `{"formats": {"docx": false}}`, or `{"collection": "Tarim Basin"}` (empty for none), changes the overview and its revision), `look_again` (needs the `revision`; an analysis before Start gets a new overview of what is there now), `cancel`, `stop`, `resume`, `retry` (for an analysis with `approval`, the `calls` and `run_revision` of its `retry`), and `accept`, `reject`, `undo` and `reopen` for the results of an analysis, with `review`: `{"action_id": <UUID>, "revision": <of the results on screen>, "changes": [<id>, …]}`. The answer then has `review`: `{"revision", "done": [ids], "changed": [{"id", "reason"}]}`, where `changed` are those that somebody changed meanwhile and that stay as they are. The same `action_id` counts once; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
 
 #### The progress of an analysis
 
@@ -99,7 +102,7 @@ The same numbers in the list, in one job, in the chat and in `list_jobs`:
   "documents": {"done": 19, "total": 27, "skipped": 1},
   "stages": [{"stage": "read", "title": "Reading references", "unit": ["window", "windows"], "done": 84, "total": 120, "failed": 0, "seconds_left": null}],
   "current": [{"name": "Example paper", "stage": "read", "title": "Reading references", "label": "window 3", "ordinal": 20}],
-  "active": 4, "limit": 4, "failed": 0, "blocked": 0, "pending_review": 0, "calls": {"sent": 88, "most": 480},
+  "active": 4, "limit": 4, "failed": 0, "blocked": 0, "pending_review": 0, "results": {"revision": 19, "states": {"saved": 170, "pending": 24}, "documents_to_review": 15}, "calls": {"sent": 88, "most": 480},
   "seconds_left": 360, "eta_basis": "measured", "wait_reason": null
 }
 ```
@@ -192,7 +195,10 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:jobs` | `jobs(kind, cursor, hidden)` | `GET /api/jobs` |
 | `backend:job` | `job(reference)` | `GET /api/jobs/{reference}` |
 | `backend:jobItems` | `jobItems(reference, state, cursor)` | `GET /api/jobs/{reference}/items` |
-| `backend:changeJob` | `changeJob(action, job, revision, kind, selection, approval)` | `POST /api/jobs/change` |
+| `backend:changeJob` | `changeJob(action, job, revision, kind, selection, approval, review)` | `POST /api/jobs/change` |
+| `backend:jobResults` | `jobResults(reference, state, cursor)` | `GET /api/jobs/{reference}/results` |
+| `backend:jobResult` | `jobResult(reference, change)` | `GET /api/jobs/{reference}/results/{change}` |
+| `backend:jobEvidence` | `jobEvidence(reference, evidence)` | `GET /api/jobs/{reference}/evidence/{evidence}` |
 | `backend:analysisOperations` | `analysisOperations()` | `GET /api/jobs/operations` |
 | `backend:prepareAnalysis` | `prepareAnalysis(body)` | `POST /api/jobs/analysis` |
 | `backend:collections` | `collections(cursor, topic)` | `GET /api/collections` |

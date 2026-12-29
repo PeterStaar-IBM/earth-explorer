@@ -55,10 +55,15 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   jobItems: (number, state, cursor) => ipcRenderer.invoke("backend:jobItems", number, state, cursor),
   // action: start (with the revision of the overview), cancel, stop, resume, retry, or hide (the finished jobs).
   // select also needs the selection, such as { docx: false }.
+  // accept, reject, undo and reopen decide about results: review is { action_id, revision, changes }.
   // look_again makes a new overview of a job that waits for Start. retry of an analysis job needs the approval that its
   // button shows: { calls, run_revision }.
-  changeJob: (action, job, revision, kind, selection, approval) =>
-    ipcRenderer.invoke("backend:changeJob", action, job, revision, kind, selection, approval),
+  changeJob: (action, job, revision, kind, selection, approval, review) =>
+    ipcRenderer.invoke("backend:changeJob", action, job, revision, kind, selection, approval, review),
+  // What an analysis found, by document; one result with all its values; and a place in a document that says it.
+  jobResults: (reference, state, cursor) => ipcRenderer.invoke("backend:jobResults", reference, state, cursor),
+  jobResult: (reference, change) => ipcRenderer.invoke("backend:jobResult", reference, change),
+  jobEvidence: (reference, evidence) => ipcRenderer.invoke("backend:jobEvidence", reference, evidence),
   // Jobs that ask a model about documents: what they can do, and a new one from { request_id, request, session }.
   analysisOperations: () => ipcRenderer.invoke("backend:analysisOperations"),
   prepareAnalysis: (body) => ipcRenderer.invoke("backend:prepareAnalysis", body),

@@ -1913,6 +1913,92 @@ code.row-id {
   margin: 0.25rem 0;
 }
 
+/* What an analysis found: a field, its value before and after, and what to do with it. */
+.analysis-results {
+  margin-bottom: 1.2rem;
+}
+
+.result-document {
+  margin-bottom: 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #0a1426;
+  padding: 0.6rem 0.9rem;
+}
+
+.result-document h5 {
+  margin: 0 0 0.3rem;
+  font-size: 0.95rem;
+}
+
+.result-change {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr) auto;
+  gap: 0.3rem 0.9rem;
+  border-top: 1px solid var(--border);
+  padding: 0.45rem 0;
+}
+
+.result-change p {
+  margin: 0.2rem 0 0;
+}
+
+.result-field {
+  color: var(--muted);
+}
+
+.result-value,
+.result-before {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.result-item {
+  margin-bottom: 0.3rem;
+}
+
+.result-before {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.result-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.15rem;
+  max-width: 9rem;
+}
+
+.result-places {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 0.5rem;
+  max-height: 6rem;
+  overflow: auto;
+}
+
+.result-place {
+  margin: 0.4rem 0 0;
+  border-left: 3px solid var(--border);
+  padding-left: 0.7rem;
+  white-space: pre-line;
+  user-select: text;
+}
+
+.result-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-0);
+  padding: 0.5rem 0;
+}
+
+.result-actions[hidden] {
+  display: none;
+}
+
 .job-items-head {
   display: flex;
   align-items: baseline;

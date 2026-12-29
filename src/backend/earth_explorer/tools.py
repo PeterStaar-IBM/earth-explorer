@@ -1767,6 +1767,8 @@ def steps_for_model(job: dict[str, Any]) -> dict[str, Any]:
         "stages": [{"stage": each["title"], "done": each["done"], "of": each["total"], "unit": each["unit"][1]}
                    for each in progress["stages"]],
         **({"waits_because": progress["wait_reason"]} if progress["wait_reason"] else {}),
+        **({"results": progress["results"]["states"], "documents_to_review": progress["results"]["documents_to_review"]}
+           if progress.get("results") else {}),
     }
 
 
@@ -2042,7 +2044,9 @@ def analysis_properties(_box: Toolbox) -> dict[str, Any]:
     for operation in offered:
         for name, option in operation.options.items():
             about = f"{option.title} ({operation.name}; default {json.dumps(option.default)})"
-            options[name] = {"type": "boolean" if option.kind == "flag" else "string", "description": about,
+            options[name] = {"type": "array", "items": {"type": "string", "enum": list(option.choices)},
+                             "description": f"{about}: leave it out for all"} if option.kind == "names" else {
+                             "type": "boolean" if option.kind == "flag" else "string", "description": about,
                              **({"enum": list(option.choices)} if option.kind == "choice" else {})}
     return {
         "operation": {"type": "string", "enum": [each.name for each in offered],

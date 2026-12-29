@@ -902,6 +902,9 @@ async function boot() {
     call,
     // A done item of a library job opens its document.
     onOpenItem: (item) => openDocument(item.asset),
+    onOpenDocument: openDocument,
+    // Titles and metadata changed.
+    onDecided: refreshLibrary,
     onChange: followJob,
   });
   const panel = createModelPanel({

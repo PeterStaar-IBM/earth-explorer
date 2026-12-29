@@ -32,7 +32,11 @@ class NotAvailable(AppError):
 
 def text_evidence(index: DocumentIndex, quote: str, handles: Sequence[str] = ()) -> dict[str, Any]:
     """Words of the document, in one element or in several that follow each other."""
-    spans = index.find_quote(quote, handles)
+    return span_evidence(index, index.find_quote(quote, handles))
+
+
+def span_evidence(index: DocumentIndex, spans: Sequence[Span]) -> dict[str, Any]:
+    """Parts of elements, in their order."""
     elements = [index.by_path[span.path] for span in spans]
     return {
         "kind": "text", "selector": {"spans": [[span.path, span.start, span.end] for span in spans]},

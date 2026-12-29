@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from earth_explorer import analysis_progress, document_index, models
+from earth_explorer import analysis_progress, analysis_results, document_index, models
 from earth_explorer import analysis_operations as operations
 from earth_explorer.analysis_calls import Caller, Halt, Route, Routes, Step, StepFailed, route_of
 from earth_explorer.analysis_operations import FINISH, FULL_ID, Operation, Skip, Unit, digest
@@ -62,6 +62,10 @@ class Context:
     source: dict[str, Any]
     path: Path
     index: DocumentIndex
+    # The model of each part, the run, and whether the conversion read the whole document (document_index.coverage).
+    routes: dict[str, Route]
+    run_revision: int
+    complete: bool
     step: Step | None = None
 
     async def ask(self, messages: list[dict[str, Any]], read: Any) -> Any:
@@ -85,6 +89,7 @@ class Work:
     source: dict[str, Any]
     path: Path
     run_revision: int
+    complete: bool
     units: list[sqlite3.Row] = field(default_factory=list)
 
 
@@ -98,12 +103,13 @@ class AnalysisJobs:
         self.jobs: Any = None
         self.active: dict[tuple[int, int], Active] = {}
         # The progress of jobs that have ended, which doesn't change: by job, when it ended and its run.
-        self.settled: dict[tuple[int, str, int], dict[str, Any]] = {}
+        self.settled: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.kind = Kind(
             KIND, "Analyse documents", ("document", "documents"), self.plan, None, lane="'model'", run_async=self.run,
             endpoint=self.endpoint, overview=self.overview, dry_run=lambda db, job_no: self.request(db, job_no)["dry_run"],
             describe_items=self.describe_items, progress=self.progress, starting=self.starting, resuming=self.resuming,
-            retry_offer=self.retry_offer, look_again=self.look_again, recover=self.caller.recover, look_first=True)
+            retry_offer=self.retry_offer, look_again=self.look_again, recover=self.caller.recover, look_first=True,
+            restore_result=analysis_results.restored)
 
     # What was asked for
 
@@ -501,13 +507,14 @@ class AnalysisJobs:
         with self.catalogue.reading() as db:
             row = self.row(db, item.job_no)
             self.wanted(db, item.job_no, item.ordinal)
-            source = dict(db.execute("SELECT s.* FROM analysis_sources s JOIN document_analysis_items i USING (job_no, position) "
+            source = dict(db.execute("SELECT s.*, i.coverage FROM analysis_sources s JOIN document_analysis_items i USING (job_no, position) "
                                      "WHERE i.job_no = ? AND i.ordinal = ?", (item.job_no, item.ordinal)).fetchone())
             units = db.execute("SELECT * FROM analysis_units WHERE job_no = ? AND ordinal = ? ORDER BY position",
                                (item.job_no, item.ordinal)).fetchall()
             run = self.run_of(db, item.job_no)["run_revision"]
         return Work(self.operation_of(row), json.loads(row["request"]), self.routes_in(row),
-                    {**source, "baseline": json.loads(source["baseline"])}, self.path_of(source["asset_id"], source["number"]), run, units)
+                    {**source, "baseline": json.loads(source["baseline"])}, self.path_of(source["asset_id"], source["number"]), run,
+                    bool(json.loads(source["coverage"] or "{}").get("complete")), units)
 
     def save(self, item: Item, run: int, position: int, state: str, result: Any = None, seconds: float | None = None,
              code: str | None = None, reason: str | None = None) -> None:
@@ -551,7 +558,8 @@ class AnalysisJobs:
         work = await jobs.record(self.open_item, item)
         now_doing = self.active[key] = Active(work.source["title"])
         index = await jobs.local(self.index_of, work.path, work.source["sha256"])
-        context = Context(jobs, self.caller, item, work.operation, work.request, work.source, work.path, index)
+        context = Context(jobs, self.caller, item, work.operation, work.request, work.source, work.path, index,
+                          work.routes, work.run_revision, work.complete)
         steps = [unit for unit in work.units if unit["stage"] != FINISH.name]
         last = next((unit for unit in work.units if unit["stage"] == FINISH.name), None)
         results: list[Any] = []
@@ -673,7 +681,8 @@ class AnalysisJobs:
         if job["state"] == "scanning":
             return None
         revision = run["run_revision"] if run else 0
-        kept = (job_no, job["ended"], revision)
+        results = analysis_results.counts(db, job_no)
+        kept = (job_no, job["ended"], revision, results and results["revision"])
         settled = job["ended"] is not None and not any(number == job_no for number, _ in list(self.jobs.running))
         if settled and kept in self.settled:
             return self.settled[kept]
@@ -710,7 +719,7 @@ class AnalysisJobs:
                           "skipped": sum(count for (_, planned), count in items.items() if not planned)},
             "stages": stages, "current": [], "active": 0, "limit": None,
             "failed": sum(each.get("failed", 0) for each in counts.values()), "blocked": 0,
-            "pending_review": documents.get("needs_review", 0),
+            "pending_review": results["documents_to_review"] if results else 0, "results": results,
             "calls": {"sent": run["calls"], "most": run["max_calls"]} if run else None,
             "seconds_left": None, "eta_basis": None, "wait_reason": None,
         }
@@ -765,7 +774,7 @@ class AnalysisJobs:
         where = "of the whole library" if "library" in scope else "that you named" if "documents" in scope else "of the collection"
         lines = [f"{plural(planned, 'document')} {where}, as {'it is' if planned == 1 else 'they are'} now. "
                  "What is added later is not read."]
-        lines += [f"{option.title}: {'yes' if value is True else 'no' if value is False else value}"
+        lines += [f"{option.title}: {option.said(value)}"
                   for name, option in operation.options.items() if (value := request["options"].get(name)) is not None]
         if request["parts"]:
             numbers = request["parts"].get("numbers")
@@ -785,7 +794,12 @@ class AnalysisJobs:
                          f"{max(stage.input_characters for stage in asking):,} characters, and gets at most "
                          f"{max(stage.output_tokens for stage in asking):,} tokens.")
         if planned:
-            lines.append(f"{operation.writes} A document of which a step fails is left as it is.")
+            baselines = [json.loads(each[0]) for each in db.execute(
+                "SELECT s.baseline FROM analysis_sources s JOIN document_analysis_items i USING (job_no, position) "
+                "WHERE s.job_no = ? AND i.coverage IS NOT NULL", (job_no,))]
+            lines += operation.remarks(request, baselines)
+            lines.append(f"{operation.writes_for(request) if operation.writes_for else operation.writes} "
+                         "A document of which a step fails is left as it is.")
         if request.get("repeated"):
             lines.append(f"{plural(request['repeated'], 'document')} named twice, read once.")
         skipped = db.execute("SELECT count(*) FROM job_items i WHERE job_no = ? AND NOT EXISTS (SELECT 1 FROM analysis_units u "
@@ -810,14 +824,17 @@ class AnalysisJobs:
                 SELECT i.ordinal, s.asset_id, s.number, s.title, s.excluded IS NOT NULL AS excluded,
                        (SELECT count(*) FROM analysis_units u WHERE u.job_no = i.job_no AND u.ordinal = i.ordinal) AS steps,
                        (SELECT count(*) FROM analysis_units u WHERE u.job_no = i.job_no AND u.ordinal = i.ordinal
-                        AND u.state IN ('done', 'failed', 'excluded')) AS settled
+                        AND u.state IN ('done', 'failed', 'excluded')) AS settled,
+                       (SELECT count(*) FROM analysis_changes c WHERE c.job_no = i.job_no AND c.ordinal = i.ordinal
+                        AND c.state = 'pending') AS pending
                 FROM document_analysis_items i JOIN analysis_sources s USING (job_no, position)
                 WHERE i.job_no = ? AND i.ordinal IN (SELECT value FROM json_each(?))""", (job_no, json.dumps(ordinals))):
             steps = f"{row['settled']:,} of {plural(row['steps'], 'step')}" if row["settled"] else plural(row["steps"], "step")
             found[row["ordinal"]] = {
                 "label": row["title"], "name": row["title"], "asset_id": row["asset_id"], "version": row["number"],
                 **({} if row["excluded"] else {"asset": f"{row['asset_id'][:8]}_v{row['number']}"}),
-                "detail": f"version {row['number']}" + (f" · {steps}" if row["steps"] else ""),
+                "detail": f"version {row['number']}" + (f" · {steps}" if row["steps"] else "")
+                + (f" · {row['pending']} to review" if row["pending"] else ""),
             }
         return found
 

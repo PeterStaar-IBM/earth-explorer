@@ -10,7 +10,7 @@
 
 ## 1. The request and the decisions it exposes
 
-A chat session asked for a backend job on **ocr-models**. The two saved requests expose `list_jobs`, `propose_job_action` and `edit_document_metadata`. The first two inspect or propose actions on existing jobs. The last can change metadata directly during a conversation. [Backend startup](../../src/backend/earth_explorer/main.py#L73) registers only `library_add` and `library_reconvert`. The model lacked both an analysis job kind and a way to prepare one.
+A chat session asked for a backend job on **ocr-models**. The two saved requests expose `list_jobs`, `propose_job_action` and `edit_document_metadata`. The first two inspect or propose actions on existing jobs. The last can change metadata directly during a conversation. [Backend startup](../../src/backend/earth_explorer/main.py#L74) registers only `library_add` and `library_reconvert`. The model lacked both an analysis job kind and a way to prepare one.
 
 The [left-pane plan](../completed/2026-12-28-chat-screen-context.md) resolves “this collection”. Explicit UUIDs work independently. Do not make a model enumerate a collection through paginated chat calls or keep a chat alive to run a loop.
 
@@ -38,7 +38,7 @@ Afterwards, distinguish saved, unchanged, skipped, failed and pending review. A 
 
 | Finding | Design consequence |
 | --- | --- |
-| The [conversion hook](../../src/backend/earth_explorer/library_add.py#L514) estimates by page, [Jobs.described](../../src/backend/earth_explorer/jobs.py#L946) by completed item and worker slots, and [list_jobs](../../src/backend/earth_explorer/tools.py#L1803) uses the latter. | Compute a single analysis ETA. Expose the same numbers in chat, the Jobs list, detail, commands and tools (§5). |
+| The [conversion hook](../../src/backend/earth_explorer/library_add.py#L514) estimates by page, [Jobs.described](../../src/backend/earth_explorer/jobs.py#L946) by completed item and worker slots, and [list_jobs](../../src/backend/earth_explorer/tools.py#L1805) uses the latter. | Compute a single analysis ETA. Expose the same numbers in chat, the Jobs list, detail, commands and tools (§5). |
 | [ready](../../src/backend/earth_explorer/jobs.py#L136) can hold a step. It cannot resolve a failed dependency. [Retry](../../src/backend/earth_explorer/jobs.py#L928) requeues every failure and technical review. | Resolve blocked descendants explicitly. Distinguish a missing output from a published incomplete one. A user decision reopens only affected work (§7). |
 | The original plan used a versioned reader in the first operation but scheduled it after synthesis. A page or window alone loses the exact passage. | Build the source index first. Keep findings, evidence, decisions and output links independently addressable (§4). |
 | The same collection can change before Start, while reading, or after publication. Metadata belongs to the asset even when the cited version is historical. | Define the checks at each boundary. Freeze the read set and guard every mutation against the current target (§3, §6). |
@@ -110,7 +110,7 @@ Add **Tasks** to Models for installed operations. Extend [save_server](../../src
 
 ### 3.1 One request contract
 
-Add `prepare_analysis_job` to the [tool registry](../../src/backend/earth_explorer/tools.py#L2162) and a Jobs form backed by the same service. The tool creates a job in `scanning` and returns the job number, UUID, normalized operation, current state and card reference. The model can prepare and present the job in one turn. One click authorizes the displayed batch, including ordinary writes under its policy. Only a user action can launch it. [propose_job_action](../../src/backend/earth_explorer/tools.py#L1993) continues to address existing jobs.
+Add `prepare_analysis_job` to the [tool registry](../../src/backend/earth_explorer/tools.py#L2166) and a Jobs form backed by the same service. The tool creates a job in `scanning` and returns the job number, UUID, normalized operation, current state and card reference. The model can prepare and present the job in one turn. One click authorizes the displayed batch, including ordinary writes under its policy. Only a user action can launch it. [propose_job_action](../../src/backend/earth_explorer/tools.py#L1995) continues to address existing jobs.
 
 Example arguments for the reported request
 
@@ -149,7 +149,7 @@ Keep the two compound operations explicit, metadata with references and heading 
 
 ### 3.2 Attribution and repeat requests
 
-Pass the verified session and an application-generated turn/request ID from [Electron](../../src/frontend/main/main.js#L99) through [backend-process.js](../../src/frontend/main/backend-process.js#L184), [the chat endpoint](../../src/backend/earth_explorer/main.py#L576), [run_tool](../../src/backend/earth_explorer/models.py#L937) and dispatch. Keep the call ID for audit. A Jobs form uses a stable submission ID without requiring a session. Avoid nullable columns in the uniqueness key. Never take attribution from model arguments or store it on a shared toolbox.
+Pass the verified session and an application-generated turn/request ID from [Electron](../../src/frontend/main/main.js#L100) through [backend-process.js](../../src/frontend/main/backend-process.js#L184), [the chat endpoint](../../src/backend/earth_explorer/main.py#L603), [run_tool](../../src/backend/earth_explorer/models.py#L937) and dispatch. Keep the call ID for audit. A Jobs form uses a stable submission ID without requiring a session. Avoid nullable columns in the uniqueness key. Never take attribution from model arguments or store it on a shared toolbox.
 
 Use a unique key over origin, request ID and canonical intent. A transport replay or repeated equivalent call in the same turn returns the original job, even after membership changes. Check it before resolving live defaults again. Create the key, request and frozen source list in [Jobs.create](../../src/backend/earth_explorer/jobs.py#L732) together. On a uniqueness race, roll back and return the winner. A deliberate new turn is a new request. A dropped chat stream can rediscover its job from Jobs.
 
@@ -165,7 +165,7 @@ Distinguish background requests from direct edits in the prompt and dispatcher. 
 ### 3.4 Revision and launch rules
 
 - Scope changes require a fresh plan. Update draft settings with the displayed revision as a precondition. Recompute affected eligibility, steps, budgets and estimates before enabling Start. Reject stale edits. Changes to approval content increment `jobs.revision`. Polling, names and runtime progress never increment it.
-- Show the live [chat card](../../src/frontend/renderer/job-card.js), [Jobs detail](../../src/frontend/renderer/panels/job-panel.js#L347) and both kind filters. [Chat proposals](../../src/frontend/renderer/conversation.js#L287) and [slash Start](../../src/frontend/renderer/app.js#L800) must open the actual overview for analysis if it has not been shown. A proposal alone lacks the full scope. Never fetch a newer revision and approve it automatically. Restoring a transcript can reconnect a card, never replay a preparation or decision.
+- Show the live [chat card](../../src/frontend/renderer/job-card.js), [Jobs detail](../../src/frontend/renderer/panels/job-panel.js#L349) and both kind filters. [Chat proposals](../../src/frontend/renderer/conversation.js#L287) and [slash Start](../../src/frontend/renderer/app.js#L800) must open the actual overview for analysis if it has not been shown. A proposal alone lacks the full scope. Never fetch a newer revision and approve it automatically. Restoring a transcript can reconnect a card, never replay a preparation or decision.
 - At [Jobs.start](../../src/backend/earth_explorer/jobs.py#L812) require the displayed revision, unexpired state and a kind validation hook in the same transaction. Compare membership, resolved versions, digests, metadata baselines, destination and the selected model routes with the overview. Ignore unrelated configuration changes. A change requires refreshed review. Historical references stay bound to their named versions. Recheck actual bytes on use. No network or archive I/O inside this transaction.
 - After Start, ignore additions. Recheck membership and availability before sending data and committing output. A removed member stops contributing new work. Preserve committed effects. Skip remaining per-document work with a reason. In synthesis, treat removal as a gap, invalidate all affected combinations and require the decision in §7.4 before publishing. An unavailable source is a named gap. A newer version alone leaves pinned read-only work valid, with a stale-source notice. Automatic metadata and version writes require the approved current parent. Never silently substitute a newer source.
 - While running, protect pinned versions from trash through [busy_with](../../src/backend/earth_explorer/assets.py#L847) and the corresponding delete paths, including retry waits and completed reads still needed downstream. Release protection on stop or termination. Revalidate on Resume, Retry and review. Normal editing can create a newer version. Review must show any intervening change.
@@ -303,7 +303,7 @@ For example, eight remaining independent reads take two waves of 10 seconds on f
 
 ### 5.5 What the user sees
 
-Reuse [progressOf and progressBlock](../../src/frontend/renderer/panels/job-panel.js#L116) and the [chat card](../../src/frontend/renderer/job-card.js#L247). Use the native accessible progress bar with an accurate text label, a percentage from the same fraction and stage counts beside it. Show a secondary bar for the active stage in Details when useful. Label simultaneous read and combine work. Display current documents, the unit within a long document, bottleneck and time left. Give scans their own count or indeterminate bar. An empty scan has no execution bar.
+Reuse [progressOf and progressBlock](../../src/frontend/renderer/panels/job-panel.js#L116) and the [chat card](../../src/frontend/renderer/job-card.js#L249). Use the native accessible progress bar with an accurate text label, a percentage from the same fraction and stage counts beside it. Show a secondary bar for the active stage in Details when useful. Label simultaneous read and combine work. Display current documents, the unit within a long document, bottleneck and time left. Give scans their own count or indeterminate bar. An empty scan has no execution bar.
 
 - **Per document** · “Describing pictures · 18 of 40 pictures · 0 of 1 document saved · about 2 min left”.
 - **Synthesis** · “19 of 32 steps · 19 of 27 documents read · 4 reading · about 2 min left”.
@@ -335,7 +335,7 @@ Ship `extract_metadata` first. Use the [field registry and author validators](..
 
 The [metadata validator](../../src/backend/earth_explorer/document_metadata.py) accepts up to 1,000 references of 1,000 characters each, collapses whitespace and deduplicates strings. Keep the original ordered evidence and the projection to the stored list separately. Flag loss of distinct occurrences. Offer `write: "review"` for every candidate. Only explicit review can replace existing values.
 
-Metadata is **asset-wide**. [document_id](../../src/backend/earth_explorer/document_metadata.py) strips a version suffix, so verify the pinned version independently. Factor the transaction body of [change](../../src/backend/earth_explorer/document_metadata.py#L210) into a helper taking the current connection. Compare each baseline value and change number, including a set-then-remove race. Apply the safe subset atomically, record other candidates for review, update `assets.title` and list revisions as needed, write `metadata_changes` and link the receipt in that transaction. Use `model` for an automatic fill and `user` for an explicit acceptance, with proposal attribution preserved. No new DCLX.
+Metadata is **asset-wide**. [document_id](../../src/backend/earth_explorer/document_metadata.py) strips a version suffix, so verify the pinned version independently. Factor the transaction body of [change](../../src/backend/earth_explorer/document_metadata.py#L240) into a helper taking the current connection. Compare each baseline value and change number, including a set-then-remove race. Apply the safe subset atomically, record other candidates for review, update `assets.title` and list revisions as needed, write `metadata_changes` and link the receipt in that transaction. Use `model` for an automatic fill and `user` for an explicit acceptance, with proposal attribution preserved. No new DCLX.
 
 ### 6.2 Describe pictures and tables
 
@@ -460,7 +460,7 @@ Group results by source version. Filter saved, unchanged, missing, incomplete, c
 | `POST /api/jobs/analysis` | The Jobs form and preparation tool share validation and creation. Return the durable job reference. |
 | `GET /api/jobs/{reference}/results` | Paginate a fixed result revision by document, status or stage. Include stable result IDs, coverage, evidence handles, allowed actions and linked outputs. |
 | `GET /api/jobs/{reference}/evidence/{id}` | Resolve an authorized finding’s evidence to the exact version and bounded context, or report unavailable. Never accept file paths or executable XPath from clients. |
-| `POST /api/jobs/change` | Extend the existing [action endpoint](../../src/backend/earth_explorer/main.py#L547) with checked selection, review, gap, retry, export and undo actions. Validate state, target IDs, relevant revisions and a unique action ID for mutations. Return current state and any receipt. |
+| `POST /api/jobs/change` | Extend the existing [action endpoint](../../src/backend/earth_explorer/main.py#L571) with checked selection, review, gap, retry, export and undo actions. Validate state, target IDs, relevant revisions and a unique action ID for mutations. Return current state and any receipt. |
 
 Wire the actions through the Electron main process, preload allowlist, backend client and renderer. Repeat submissions with the same ID and payload return the same result. Reject changed payloads or stale selections and reload the diff. A decision closes that candidate revision. Revalidate unselected changes against the new parent. Record rejections without conflating them with failed attempts.
 
@@ -513,6 +513,17 @@ The phases are built one after another in one pull request, with their tests and
 - The time left has no bands for the size of a step yet: all steps of a stage count as equally long.
 - To change the options of a job that waits for Start, ask again. **Look again** renews its overview, with the documents and models of now.
 - An answer has at most 4 MiB, and a request the characters that its stage allows. A limit for images is left to phase 7, the first phase that sends them.
+
+**Phase 4, built on 29 December.** [extract_metadata.py](../../src/backend/earth_explorer/extract_metadata.py) and [analysis_results.py](../../src/backend/earth_explorer/analysis_results.py), tested in [test_extract_metadata.py](../../tests/backend/test_extract_metadata.py). The review is in [analysis-results.js](../../src/frontend/renderer/panels/analysis-results.js).
+
+- The model never writes the text of a reference. It names the elements of an entry, and for an element with several entries their first words. The app takes the text from the document. This also keeps the answers short.
+- Lists of references are found on this computer, by a heading in one of several languages or by entries that follow each other. On the 56 local documents, read without any model, it found the list of all with such a heading and of 19 without one. Whether a document without a result has a list was not checked.
+- Every element of a window must be an entry or be named as something else. What is left out, a gap in printed numbers, a table in the list or an incomplete conversion makes the list wait for review.
+- Live, 27 made-up papers with 1,157 references, by a small and a large remote model: all fields and all references right, and the four lists that were there untouched, in 52 and 30 seconds with 27 agents. The first run had found two mistakes that are now corrected in code: marks such as "1" kept with affiliations, and "v. 46" as a volume. Real papers are harder: that is what the trial is for.
+- The type and the language are conclusions of the model, so they always wait for review.
+- An abstract of more than 2,000 characters is shown and can't be stored. The limit of the field was not changed.
+- Results have a revision that counts up with each saved document and each decision, instead of a manifest that is sealed at the end. Decisions are refused while the job runs, so what is reviewed doesn't move. `analysis_decisions` can rebuild an earlier revision, but no route reads one yet.
+- There is no filter for documents and no tool that gives the results to a chat model yet: `list_jobs` has only their counts.
 
 Add the optional agent executor only if fixed windows fail the long-document fixtures. Require a measured coverage improvement under the same input, evidence and cost constraints. Keep the deterministic fallback for operations that need no inference.
 

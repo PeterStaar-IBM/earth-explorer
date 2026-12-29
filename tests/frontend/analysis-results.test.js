@@ -1,0 +1,44 @@
+// The results of an analysis in Jobs: values in words, and a decision that names what was on screen.
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const library = require("../../src/frontend/renderer/panels/library-panel.js");
+Object.assign(globalThis, { METADATA_FIELDS: library.METADATA_FIELDS, authorName: library.authorName });
+const { createAnalysisResults, resultValue, resultsLine, reviewOf } = require("../../src/frontend/renderer/panels/analysis-results.js");
+const { endText } = require("../../src/frontend/renderer/job-card.js");
+
+test("values are shown in words, and a list says how long it is", () => {
+  assert.equal(resultValue("year", 2006), "2006");
+  assert.equal(resultValue("journal", null), "nothing");
+  assert.equal(resultValue("keywords", ["chalk", "marl"]), "chalk; marl");
+  assert.equal(resultValue("authors", [{ last_name: "Müller", first_name: "Anna", affiliations: ["ETH Zurich"], corresponding: true }, { last_name: "Smith" }]),
+    "Anna Müller (ETH Zurich; corresponding), Smith");
+  assert.equal(resultValue("references", ["A", "B", "C"], 48), "A\nB\nC\nand 45 more");
+});
+
+test("the counts of a job, also at its end in the chat", () => {
+  const results = { revision: 3, states: { pending: 2, saved: 24 }, documents_to_review: 1 };
+  assert.equal(resultsLine(results), "2 to review · 24 saved");
+  assert.equal(endText({
+    number: 5, state: "done", title: "Extract · Papers", started: "2026-12-29T10:00:00Z", look_first: true, counts: { done: 3 },
+    progress: { unit: "steps", documents: { done: 3, total: 3 }, results },
+  }), "Extract · Papers: 3 of 3 documents done. 2 results wait for your review.");
+});
+
+test("a decision names the revision on screen, and each click has its own ID", () => {
+  const first = reviewOf({ revision: 7 }, ["a", "b"]);
+  assert.deepEqual([first.revision, first.changes], [7, ["a", "b"]]);
+  assert.match(first.action_id, /^[0-9a-f-]{36}$/);
+  assert.notEqual(first.action_id, reviewOf({ revision: 7 }, ["a", "b"]).action_id);
+});
+
+test("nothing is asked for while the job runs, or without results", () => {
+  const node = () => ({ append() {}, replaceChildren() {}, querySelector: () => null });
+  globalThis.document = { createElement: node };
+  const asked = [];
+  const view = createAnalysisResults({ call: async (...args) => asked.push(args), onOpenDocument() {}, onDecided() {} });
+  view.show({ number: 1, state: "running", progress: { results: { revision: 1, states: {} } } });
+  view.show({ number: 1, state: "done", progress: { results: null } });
+  view.show({ number: 1, state: "done" });
+  assert.deepEqual([asked, view.element.hidden], [[], true]);
+  delete globalThis.document;
+});

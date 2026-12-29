@@ -155,11 +155,13 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
   const MARKS = { done: "✓", running: "●", waiting: "○", planned: "○", failed: "!", needs_review: "!", stopped: "–",
     skipped: "–" };
 
-  function createJobPanel({ element, call, onOpenItem, onChange }) {
+  function createJobPanel({ element, call, onOpenItem, onOpenDocument, onDecided, onChange }) {
     const list = element.querySelector(".card-list");
     const message = element.querySelector(".page-message");
     const filter = element.querySelector(".job-kind");
     const analysis = createAnalysisForm({ element, call, onPrepared: (number) => openJob(number) });
+    // The results of an analysis, which stay as they are drawn while the job is drawn again.
+    const results = createAnalysisResults({ call, onOpenDocument, onDecided });
     const details = element.querySelector(".job-details");
     const listBox = element.querySelector(".job-list");
     const pager = createListPager(list, { onMore: (cursor) => loadList(cursor), onRefresh: () => loadList() });
@@ -413,6 +415,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           tools: [actions(job)],
         });
         const focused = details.contains(document.activeElement);
+        results.show(job);
         details.replaceChildren(
           bar,
           ...(job.started ? [progressBlock(job)] : []),
@@ -420,6 +423,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           overviewBox,
           ...(job.state === "waiting_for_start" && overview.formats?.length ? [formatChoices(job)] : []),
           ...(job.state === "waiting_for_start" && job.kind === "library_add" ? [collectionChoice(job)] : []),
+          results.element,
           create("div", "job-items-head", create("h4", "", plural(job.total ?? 0, job.items_name ?? ["item", "items"])),
             failedToggle),
           itemList, more,

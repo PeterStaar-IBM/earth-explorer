@@ -316,7 +316,7 @@ Every change of a title or a field, so that it can be looked up and undone.
 
 ### `analysis_evidence`
 
-Exact places in versions of documents, checked once against the file (`evidence.py`). What analysis jobs find will point to them. Nothing in the app writes them yet. A place in a new version of a document is new evidence.
+Exact places in versions of documents, checked once against the file (`evidence.py`). What analysis jobs find points to them (`analysis_finding_evidence`). A place in a new version of a document is new evidence.
 
 | Column | Meaning |
 | --- | --- |
@@ -434,6 +434,75 @@ Every request that was sent to a model, also without an answer. Never what was a
 | `outcome` | `answered`, `invalid` (an answer that could not be used), `limited` (turned away), `failed`, or `uncertain`: sent, and nobody knows whether it was answered and paid for |
 | `code`, `status` | Why, and the HTTP status |
 | `seconds`, `input_tokens`, `output_tokens` | How long it took, and what the server counted |
+
+### `analysis_findings`
+
+One value that a job found in a version of a document (`analysis_results.py`). It never changes.
+
+| Column | Meaning |
+| --- | --- |
+| `finding_id` | Primary key, a UUID |
+| `job_no`, `ordinal`, `unit` | The document in the job, and the step that found it |
+| `run_revision` | The approved run |
+| `asset_id`, `number` | The version that was read |
+| `field`, `position` | What it is about, such as `references`, and its place in the list, from 1. Unique in a document of a job |
+| `value` | JSON |
+| `method` | `transcribed`: the words are in the document. `inferred`: the model concluded it |
+| `model`, `operation_revision` | Who found it: the name of the model, and the revision of the operation with its prompts |
+| `created` | When |
+
+### `analysis_finding_evidence`
+
+| Column | Meaning |
+| --- | --- |
+| `finding_id`, `position` | Primary key |
+| `evidence_id` | The place, in `analysis_evidence`. Index `analysis_finding_evidence_by_evidence` finds what cites a place |
+
+### `analysis_changes`
+
+What a job made of its findings for one field of a document. One row for each field.
+
+| Column | Meaning |
+| --- | --- |
+| `change_id` | Primary key, a UUID |
+| `job_no`, `ordinal`, `field` | Unique together |
+| `asset_id`, `number` | The version that was read |
+| `before`, `baseline` | JSON: what the document said, and the number of the latest change of the field then |
+| `after` | JSON: what was found, or empty |
+| `digest` | Of the value as it is compared. Index `analysis_changes_by_value` finds what was rejected before |
+| `state` | `saved`, `unchanged`, `pending` (waits for the user), `accepted`, `rejected`, `undone`, `unsavable` (too long, or too many) or `none_found`. Index `analysis_changes_by_state` |
+| `reason` | Why it waits, or what to know about it |
+| `change_no` | The change in `metadata_changes` that it made |
+
+### `analysis_result_revisions`
+
+Counted up with each document that is saved and each decision. A view and a decision name the revision that they mean.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `revision` | Primary key |
+| `action` | `document`, or what the user did: `accept`, `reject`, `undo` or `reopen` |
+| `action_id`, `asked`, `result` | For a decision: a UUID for the click, unique; the digest of what it asked; and what came out, as JSON, for a click that comes twice |
+| `created` | When |
+
+### `analysis_decisions`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `revision`, `change_id` | Primary key: the decision and the result. Index `analysis_decisions_by_change` has the history of a result |
+| `state_before`, `state_after` | Its states |
+| `change_no` | The change in `metadata_changes` that it made, or empty |
+
+### `analysis_receipts`
+
+Written in the transaction that saves the results of a document, so that a document is saved once, also when the app stops right after.
+
+| Column | Meaning |
+| --- | --- |
+| `operation_id` | Primary key, from `job_items` |
+| `job_no`, `ordinal`, `revision` | The document, and the revision of the results that it made |
+| `notes` | JSON: the fields that were not found, how the list of references was found, and whether the document could be read in full |
+| `created` | When |
 
 ## Jobs
 

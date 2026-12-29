@@ -25,7 +25,7 @@ Type `/tools` to see what a model can do:
 | `list_jobs` | Shows the background jobs, the documents they made, and why items failed. It only reads |
 | `edit_document_metadata` | Sets or removes the title and metadata of documents, never their content |
 | `propose_job_action` | Proposes to start, cancel, stop, resume or retry a job. Only you can do it |
-| `prepare_analysis_job` | Prepares a background job that asks a model about many documents. Only you can start it. Offered once this version has an analysis to choose |
+| `prepare_analysis_job` | Prepares a background job that asks a model about many documents. Only you can start it. So far it extracts metadata and references |
 | `identify` | Tells what an ID is: a job, a collection, a document, a table or a session. It only reads |
 | `list_collections` | Shows the collections, with their descriptions and topics. It only reads |
 | `propose_collection_description` | Drafts the description and topics of a collection. Only you can save it |
