@@ -45,7 +45,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
 | `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, Stop and the lock around each step that changes the library, and what a restart does |
 | `src/backend/earth_explorer/document_metadata.py` | The title and metadata of documents (authors, year, countries, basins…) that a model or the user gives, never their content, with every change kept |
-| `src/backend/earth_explorer/job_names.py` | A name for people for a job: the chat model in use proposes it from the given folder's name and the file names when it runs on this computer and the job is not a dry run, or the app says "8 PDFs from update111" |
+| `src/backend/earth_explorer/job_names.py` | A name for people for a job: the chat model in use proposes it from the given folder's name and the file names when it runs on this computer (not one of Ollama's cloud models) and the job is not a dry run, or the app says "8 PDFs from update111" |
 | `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
 | `src/backend/earth_explorer/library_add.py` | `/library add` and `/library reconvert`: the kinds of job that scan files, folders and addresses, make the overview, and convert each file |
 | `src/backend/earth_explorer/pdf_models.py` | Whether Docling's models for PDFs and images are installed, page counts, and the download that `npm run setup -- --pdf` runs |

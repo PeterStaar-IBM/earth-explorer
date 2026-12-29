@@ -342,7 +342,7 @@ Background work of all kinds, such as adding a folder to the library. Written by
 | Column | Meaning |
 | --- | --- |
 | `job_no` | The number that `/jobs` shows, such as `#12`. Primary key, never used again |
-| `name` | Its name for people, such as "Carbonate reservoir field reports": the chat model in use proposes it when the scan ends, from the given folder's name and the file names, if the model runs on this computer and the job is not a dry run; or else "8 PDFs from update111" (`job_names.py`). Empty until it is named |
+| `name` | Its name for people, such as "Carbonate reservoir field reports": the chat model in use proposes it when the scan ends, from the given folder's name and the file names, if the model runs on this computer (not one of Ollama's cloud models) and the job is not a dry run; or else "8 PDFs from update111" (`job_names.py`). Empty until it is named |
 | `job_id` | A UUID (version 4), unique: the number counts up in this catalogue, the UUID names the job anywhere. Migration 15 gave the jobs from before a random one |
 | `kind` | What the job does, such as `library_add`. The kind adds its own tables for its options |
 | `state` | `scanning` → `waiting_for_start` (or `dry_run`, `failed`, `cancelled`) → `running` → `done`, `done_with_errors`, `failed` or `stopped` |

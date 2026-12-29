@@ -79,8 +79,9 @@ async def ask_model(found: dict[str, Any]) -> str | None:
             return None
         server, model = chosen
         # The names of the files stay on this computer: a chat model elsewhere doesn't get them, even after Start,
-        # as nothing in the overview asks for that (implementation review 1).
-        if not services.on_this_computer(server.url):
+        # as nothing in the overview asks for that (implementation review 1). Ollama passes a model whose name ends in
+        # "cloud", such as gpt-oss:120b-cloud, on to its own servers, though its address is this computer's.
+        if not services.on_this_computer(server.url) or model.lower().endswith("cloud"):
             return None
         files = ", ".join(found["files"]) + (f", and {found['count'] - len(found['files'])} more"
                                              if found["count"] > len(found["files"]) else "")

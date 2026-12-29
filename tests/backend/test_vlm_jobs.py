@@ -459,6 +459,15 @@ class VlmJobTest(unittest.TestCase):
             models_file.write_text('default: Here\nmodels:\n  - { name: Here, url: "http://127.0.0.1:9/v1", model: m }\n')
             self.assertEqual(job_names.name_for(found), "1 PDF from update111")
             self.assertEqual(sent, ["http://127.0.0.1:9/v1/chat/completions"])
+            # Ollama passes a cloud model on to its own servers, also behind an address of this computer.
+            sent.clear()
+            for model in ("glm-5:cloud", "gpt-oss:120b-cloud", "GPT-OSS:120b-Cloud"):
+                models_file.write_text(f'default: Here/{model}\nmodels:\n  - {{ name: Here, url: "http://127.0.0.1:9/v1" }}\n')
+                self.assertEqual(job_names.name_for(found), "1 PDF from update111")
+                self.assertEqual(sent, [], model)
+            models_file.write_text('default: Here/gpt-oss:20b\nmodels:\n  - { name: Here, url: "http://127.0.0.1:9/v1" }\n')
+            self.assertEqual(job_names.name_for(found), "1 PDF from update111")
+            self.assertEqual(sent, ["http://127.0.0.1:9/v1/chat/completions"])
 
     def test_a_dry_run_is_named_without_a_model(self):
         samples.make(self.papers, "md")
