@@ -410,3 +410,26 @@ I checked all eight findings against the code; all hold. Two correct my notes in
 - **Not covered.** No test drives a panel's Show more button in a DOM; the source check stands in for that.
 
 **Still open.** R8, a recorded run of §9.4 in Electron.
+
+### 12.3 R8 · The §9.4 scenarios in Electron · 29 December 2026
+
+Claude ran the app (`electron .`, at `bd87e40`) on a scratch data home, with every outside service and the chat model pointed at a local fake server that recorded each model request. Claude drove the window over the DevTools protocol, and read each request's system note and the `screen` entries of the session logs. The globe's map tiles came from their usual sources. The scratch home was seeded with two web pages as documents, collections Basins A and Rifts B, a table of two wells with coordinates, and a collection C whose name was set to A's whole UUID directly in the catalogue, as older data can have it. The numbers are the recorded requests.
+
+| Scenario and route | Result |
+| --- | --- |
+| Open A by clicking its card, then B, then Back (#0–#2) | Pass. Notes name A, then B, then "No collection is selected"; the three `screen` traces have the same subjects. |
+| Open A by `/collections show <A's UUID>`, with C named after it (#5–#6) | Pass. The note names A by its ID; `list_assets` with A's UUID, as `collection_id` and as `collection`, gave only A's member, not C's. |
+| Open C by clicking its card (#7) | Pass. The note gives C's own ID, quoting its UUID-shaped name as a name. |
+| `/collections delete <A's UUID>`, then look it up (#8) | Pass. The confirmation named "Basins A"; A went to the trash, C stayed. Both lookups of A's UUID failed with "There is no collection…", neither fell to C. |
+| **Add to a collection…** with C's name typed (R2) | Pass. With A in the trash, the document was added to C: the picker sent C's ID, where the typed text would have been refused. |
+| A document in two collections (C and Rifts B) (#10, #11) | Pass. The exact version `31ec854a_v1`, no collection taken from membership; `reading: text`, as the page has no page images (R5). |
+| Its table 1 opened on its own (#12) | Pass. "looking at table 1 of this document, on its own". |
+| A broken picture, or closed before decode | Not run. A web page gives no pictures; this needs a PDF and Docling's PDF models. The unit tests of `createPartState` remain the check. |
+| Back to the list during a two-step answer (#13–#15) | Pass. Both steps kept the document; the next question got the list. |
+| Globe with Wells shown and a well selected (#16, R6) | Pass. Assets `e2dc3414_v2` and the selected result at 40.100, 83.200. |
+| A second session opens Rifts B and asks; switch to the first during the answer, and ask there (#17–#19) | Pass. Both steps of session 2 (the second sent after the switch) name Rifts B; session 1 reports its own globe with Wells. The selection was cleared by the switch, as `results.js` does. |
+| Open Rifts B by its chip on a Library card (#20) | Pass. |
+
+**Found.** A result without a name is called "Unnamed" in the list, and the note quotes that placeholder as the result's name (`"Unnamed" at 40.100, 83.200`). The coordinates still identify it; leaving the name out when it is the placeholder would be more exact. The text column `well` was not taken as the results' name.
+
+With this, R1–R8 of §11 are done, except the broken picture in the app and the globe's drawing versus its record (with the map plan).
