@@ -175,6 +175,10 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
 
     async function loadList(cursor = null, quiet = false) {
       const current = cursor || quiet ? state.more() : state.begin({ mode: "list" });
+      // Something else is opening: it draws, and polls again if needed.
+      if (current === null) {
+        return;
+      }
       opened = null;
       details.hidden = true;
       listBox.hidden = false;
@@ -271,6 +275,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
 
     async function openJob(number, quiet = false) {
       const current = quiet ? state.more() : state.begin({ mode: "detail" });
+      if (current === null) {
+        return;
+      }
       opened = number;
       try {
         const [job, items] = await Promise.all([

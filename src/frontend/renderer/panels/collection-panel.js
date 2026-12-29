@@ -184,6 +184,9 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList, creat
 
     async function more(cursor) {
       const current = state.more();
+      if (current === null) {
+        return;
+      }
       try {
         const page = await call("collections", cursor, topic ?? undefined);
         if (state.isLatest(current)) {
@@ -271,6 +274,9 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList, creat
     async function open(wanted, cursor = null) {
       // More members keep the collection that is shown; another collection replaces it.
       const current = cursor ? state.more() : state.begin("detail");
+      if (current === null) {
+        return;
+      }
       message.textContent = cursor ? "" : "Opening the collection…";
       try {
         const page = await call("collectionMembers", wanted, cursor);
@@ -371,38 +377,33 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList, creat
   // What the Collections view shows, and which request may change it. Only the latest request draws: an older
   // answer that arrives later changes nothing. A new list or collection clears what was shown until it is drawn;
   // more rows of the same list or collection keep it.
+  // The shared request rules of every view (screen-context.js), and whether the open collection is being edited.
   function createCollectionState() {
-    let latest = 0;
-    let now = { mode: "list", status: "loading", shown: null, topic: null, editing: false };
+    const views = typeof screenContext !== "undefined" ? screenContext : require("../screen-context.js");
+    const view = views.createViewState({ mode: "list", shown: null, topic: null });
+    let editing = false;
     return {
       begin(mode, topic = null) {
-        latest += 1;
-        now = { mode, status: "loading", shown: null, topic: mode === "list" ? topic : null, editing: false };
-        return latest;
+        editing = false;
+        return view.begin({ mode, shown: null, topic: mode === "list" ? topic : null });
       },
-      more() {
-        latest += 1;
-        return latest;
-      },
-      isLatest: (ticket) => ticket === latest,
+      more: () => view.more(),
+      isLatest: (ticket) => view.isLatest(ticket),
       drawn(ticket, shown = null) {
-        if (ticket === latest) {
-          const same = now.status === "ready" && now.shown === shown;
-          now = { ...now, status: "ready", shown, editing: same && now.editing };
+        if (view.isLatest(ticket)) {
+          // Another page of the same collection keeps the edit form; anything else is not being edited.
+          editing = editing && view.now.status === "ready" && view.now.shown === shown;
+          view.drawn(ticket, { shown });
         }
       },
-      failed(ticket) {
-        if (ticket === latest && now.status === "loading") {
-          now = { ...now, status: "error" };
-        }
-      },
+      failed: (ticket) => view.failed(ticket),
       editing(on) {
-        if (now.mode === "detail" && now.status === "ready") {
-          now = { ...now, editing: on };
+        if (view.now.mode === "detail" && view.now.status === "ready") {
+          editing = on;
         }
       },
-      get shown() { return now.shown; },
-      get screen() { return collectionScreen(now); },
+      get shown() { return view.now.shown; },
+      get screen() { return collectionScreen({ ...view.now, editing }); },
     };
   }
 

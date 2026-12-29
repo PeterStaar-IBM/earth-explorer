@@ -210,6 +210,9 @@ function createSessionPanel({ element, call, isOpen, onOpen }) {
 
   async function more(cursor) {
     const current = state.more();
+    if (current === null) {
+      return;
+    }
     try {
       const page = await call("sessions", cursor);
       if (state.isLatest(current)) {

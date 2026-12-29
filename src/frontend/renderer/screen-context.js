@@ -57,11 +57,17 @@ const screenContext = (() => {
         now = { ...next, status: "loading" };
         return latest;
       },
+      // More of what is drawn: a next page, or a quiet refresh. Null while something else is opening: the old view's
+      // Show more or a poll must not cancel the opening, which would then never draw nor leave loading (Codex's
+      // review, R7). A caller does nothing with null.
       more() {
+        if (now.status === "loading") {
+          return null;
+        }
         latest += 1;
         return latest;
       },
-      isLatest: (ticket) => ticket === latest,
+      isLatest: (ticket) => ticket !== null && ticket === latest,
       drawn(ticket, next = {}) {
         if (ticket === latest) {
           now = { ...now, ...next, status: "ready" };

@@ -351,6 +351,9 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
 
     async function more(cursor) {
       const current = state.more();
+      if (current === null) {
+        return;
+      }
       try {
         const page = await call("library", cursor, filtered?.id, query, made.model, made.pipeline);
         if (state.isLatest(current)) {

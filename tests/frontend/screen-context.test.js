@@ -308,3 +308,41 @@ test("the globe reports the selected result by its name and place (§11 R6)", ()
   }
   assert.equal(globeScreen({}, { name: "y".repeat(500), lat: 0, lon: 0 }).marker.name.length, 200);
 });
+
+test("Show more or a poll of the old view never cancels an opening (§11 R7)", () => {
+  for (const [name, state, open, draw] of [
+    ["a view", createViewState({ mode: "list" }), (s) => s.begin({ mode: "document" }), (s, t) => s.drawn(t, { document: "3f0c1a2b_v2" })],
+    ["Collections", createCollectionState(), (s) => s.begin("detail"), (s, t) => s.drawn(t, A)],
+  ]) {
+    state.drawn(name === "a view" ? state.begin({ mode: "list" }) : state.begin("list"));
+    const opening = open(state);
+    // The old list's Show more, while the opening waits: refused, so the opening still draws.
+    const late = state.more();
+    assert.equal(late, null, name);
+    assert.equal(state.isLatest(late), false, name);
+    state.drawn(late, {});
+    state.failed(late);
+    assert.equal(state.isLatest(opening), true, name);
+    draw(state, opening);
+    assert.equal((name === "a view" ? state.now : state.screen).status, "ready", name);
+    // Once it is drawn, more of it is allowed again.
+    assert.notEqual(state.more(), null, name);
+  }
+});
+
+test("every caller of more() does nothing with null", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const folder = path.join(__dirname, "../../src/frontend/renderer/panels");
+  const callers = [];
+  for (const file of fs.readdirSync(folder).filter((name) => name.endsWith(".js"))) {
+    const source = fs.readFileSync(path.join(folder, file), "utf8");
+    for (const match of source.matchAll(/const current = [^;\n]*state\.more\(\)[^;\n]*;\n((?:\s*\/\/[^\n]*\n)*)\s*([^\n]*)/g)) {
+      callers.push(file);
+      assert.equal(match[2], "if (current === null) {", `${file}: ${match[0].split("\n")[0]}`);
+    }
+  }
+  assert.deepEqual([...new Set(callers)].sort(),
+    ["asset-panel.js", "collection-panel.js", "job-panel.js", "library-panel.js", "session-panel.js"]);
+  assert.equal(callers.length, 7);
+});

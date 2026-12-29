@@ -400,3 +400,13 @@ I checked all eight findings against the code; all hold. Two correct my notes in
 - **R6, selected marker.** `results.js` exposes `selected` (name, latitude, longitude) read-only; showing other results, clearing the map and a session switch already deselect. `globeScreen(map, selected)` sends it as `marker` when its name and coordinates are usable; the backend checks it (exactly name, lat and lon, numbers in range), and the note says the user selected that result, which "this one" or "it" then mean. Tests on both sides, with wrong markers rejected and a sentinel never logged.
 - **R6, not done.** Whether the globe's record matches what actually drew, and camera bounds: with the map plan. The marker's clearing on a session switch is the existing behaviour of `results.js`, not covered by a test here.
 - `docs/api.md` names `marker` and what `reading` does. `npm test`: 85 of 85.
+
+### 12.2 R7
+
+- **The race was in every panel, not only Collections.** `more()` took a new ticket, so **Show more** on the old list (Library, Assets, Collections, Sessions, more members of a collection) or a quiet poll of Jobs, while another view was opening, made the opening too old to draw: it never appeared, and the chat was told `loading` until the next opening.
+- **Fix, once, in `createViewState`.** While an opening is loading, `more()` returns null and `isLatest(null)` is false; each of the seven callers returns at once without asking the backend. A skipped Jobs poll is not lost: the opening that is drawn polls again if a job is active.
+- **One set of rules.** `createCollectionState` is built on `createViewState`; only whether the open collection is being edited stays in Collections (kept across another page of the same collection, dropped otherwise).
+- **Tests.** The race on both states: Show more during an opening gives null, the opening still draws and reports ready, and more is allowed again after. A source check that each of the seven `state.more()` callers starts with `if (current === null)`. With the old `more()` put back, the race test fails. The Collections tests from step 3 pass unchanged. `npm test`: 87 of 87.
+- **Not covered.** No test drives a panel's Show more button in a DOM; the source check stands in for that.
+
+**Still open.** R8, a recorded run of §9.4 in Electron.

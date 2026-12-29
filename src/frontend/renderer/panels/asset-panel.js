@@ -91,6 +91,9 @@ const { createAssetPanel, assetScreen } = (() => {
 
     async function more(cursor) {
       const current = state.more();
+      if (current === null) {
+        return;
+      }
       try {
         const page = await call("assets", cursor, filtered?.id);
         if (state.isLatest(current)) {
