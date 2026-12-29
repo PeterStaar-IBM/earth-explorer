@@ -525,7 +525,7 @@ A first probe on 29 December sent short synthetic requests to one remote server.
 
 - **Load.** Two models each answered 1, 16 and 50 requests at once, all correctly and without a rate limit. The 50 took 7.5 and 5.8 seconds, against 4.0 and 2.0 for one. The default of 16 agents is safe there. Long documents were not measured.
 - **Threads.** The requests shared one event loop, but the process had 21 threads, as many as the loop's default executor can start. Give the loop of the jobs its own small executor, else name lookups alone exceed `threads`.
-- **Capabilities.** This server reports none. Seven of 15 chat models refused an image with an error, and one accepted it and answered that it saw no picture. A successful response therefore does not prove vision. Trust `vision` in `models.yaml`, or a check that asks about a known image. One model did not answer within 45 seconds, and one gave a wrong structured answer, so deadlines and validation apply to every model.
+- **Capabilities.** This server reports none. Eight of 15 chat models refused an image with an error, and one accepted it and answered that it saw no picture. A successful response therefore does not prove vision. Trust `vision` in `models.yaml`, or a check that asks about a known image. One model did not answer within 45 seconds, and one gave a structured answer that failed the check, so deadlines and validation apply to every model.
 
 ## 10. Explicitly deferred
 
