@@ -2041,10 +2041,23 @@ def analysis_properties(_box: Toolbox) -> dict[str, Any]:
     """What prepare_analysis_job takes, with the operations of this version."""
     offered = list(analysis_operations.OPERATIONS.values())
     options: dict[str, Any] = {}
+    texts = {"type": "string"}
+    kinds = {
+        "labels": {"type": "array", "items": {"type": "object", "properties": {"name": texts, "means": texts}, "required": ["name", "means"]}},
+        "columns": {"type": "array", "items": {"type": "object", "required": ["name", "type"], "properties": {
+            "name": texts, "type": {"type": "string", "enum": list(analysis_operations.TYPES)},
+            "unit": {"type": "string", "description": "Of a number, such as % or m"},
+            "means": {"type": "string", "description": "What belongs in it"},
+            "required": {"type": "boolean", "description": "true for a value that a row can't miss"}}}},
+    }
     for operation in offered:
         for name, option in operation.options.items():
             about = f"{option.title} ({operation.name}; default {json.dumps(option.default)}){f': {option.hint}' if option.hint else ''}"
-            options[name] = {"type": "array", "items": {"type": "string", "enum": list(option.choices)},
+            if name in options:  # Two operations have it.
+                options[name]["description"] += f"; {about}"
+                continue
+            options[name] = {**kinds[option.kind], "description": about} if option.kind in kinds else {
+                             "type": "array", "items": {"type": "string", "enum": list(option.choices)},
                              "description": f"{about}: leave it out for all"} if option.kind == "names" else {
                              "type": "boolean" if option.kind == "flag" else "string", "description": about,
                              **({"enum": list(option.choices)} if option.kind == "choice" else {})}

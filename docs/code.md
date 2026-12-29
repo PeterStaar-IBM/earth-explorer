@@ -48,7 +48,12 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/evidence.py` | Evidence: places in versions of documents that were checked against the file, kept once each, and opened again only from the same file |
 | `src/backend/earth_explorer/analysis_operations.py` | What an analysis can do: each operation with its stages, limits and options, and the check of a request for one |
 | `src/backend/earth_explorer/extract_metadata.py` | The analysis that reads the metadata and the references of documents: how lists of references are found and cut into windows, the prompts, and the check of each answer against the document |
+| `src/backend/earth_explorer/classify_documents.py` | The analysis that gives documents labels from a list |
+| `src/backend/earth_explorer/extract_rows.py` | The analysis that collects rows with columns that the user chooses, and checks each value against the document |
+| `src/backend/earth_explorer/document_windows.py` | The text of a document in windows for a model, and the check of the places that an answer names |
+| `src/backend/earth_explorer/printed_numbers.py` | What a printed number says, such as 1,234.5 or 1.2 × 10⁻³, and whether it is a limit or a range |
 | `src/backend/earth_explorer/analysis_results.py` | What an analysis found and saved, and what the user decides about it: accept, reject, undo |
+| `src/backend/earth_explorer/analysis_tables.py` | Saves the labels or rows of a job as a table |
 | `src/backend/earth_explorer/analysis_jobs.py` | The jobs that ask a model about documents: the request and the versions that it means, the scan, the overview, the checks at Start, Resume and Retry, the steps of a document, and the progress |
 | `src/backend/earth_explorer/analysis_calls.py` | Their requests to a model: within what was approved, written down before they are sent, asked again when that helps, and the reasons to stop a job |
 | `src/backend/earth_explorer/analysis_progress.py` | How long the rest of such a job takes, from the times of its steps and how many run at once |
@@ -91,6 +96,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0019_analysis_jobs.sql` | The requests, versions, steps, approved runs and sent requests of the jobs that ask a model about documents |
 | `src/backend/earth_explorer/store/migrations/0020_analysis_results.sql` | What these jobs found and where, what they changed, and the decisions of the user |
 | `src/backend/earth_explorer/store/migrations/0021_kept_results.sql` | A value that a document already has stays, and the one that a job found is kept next to it |
+| `src/backend/earth_explorer/store/migrations/0022_reusable_findings.sql` | Results that stay in the job, and the tables that are saved from them |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`
@@ -148,6 +154,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/scripts/setup.sh` | `npm run setup`: installs everything from the lockfiles; with `-- --pdf` also Docling's models for PDFs and images |
 | `src/scripts/check-analysis.py` | By hand: a whole analysis job with a model server of yours and made-up documents, with Stop, Resume, a failed step and Retry, compared with what its overview and its progress said |
 | `src/scripts/check-extraction.py` | By hand: 27 made-up papers read by a model server of yours, compared with their known metadata and references |
+| `src/scripts/check-collecting.py` | By hand: 27 made-up papers classified and collected into a table by a model server of yours, compared with what they say |
 | `src/scripts/check-agents.py` | By hand: 50 agents on 4 threads with a model server of yours and made-up questions, fewer agents while they run, Stop and Resume |
 | `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |
 | `src/scripts/move-legacy-data.sh` | Moves data from before 25 December 2026 aside (see [data.md](data.md)) |

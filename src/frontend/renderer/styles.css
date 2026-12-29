@@ -2149,8 +2149,63 @@ code.row-id {
   cursor: pointer;
 }
 
-.job-review {
+.job-review,
+.job-tables {
   margin-top: 1rem;
+}
+
+.job-tables {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 0.8rem;
+}
+
+.result-label {
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+}
+
+.result-label.unclear {
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.result-labels p {
+  margin: 0.3rem 0;
+}
+
+.result-rows {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.result-rows td {
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+.result-rows td .model-detail {
+  margin: 0.1rem 0 0;
+}
+
+.result-rows tr.rejected td,
+.result-labels.rejected > p {
+  opacity: 0.5;
+}
+
+.analysis-lines .model-detail {
+  margin: 0.3rem 0 0.8rem;
+}
+
+.analysis-lines textarea {
+  display: block;
+  width: 100%;
+  font: inherit;
 }
 
 .job-fold .analysis-results,

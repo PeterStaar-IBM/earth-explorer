@@ -238,6 +238,9 @@ def write_table_facts(
                 **key, "ordinal": ordinal, "input_asset_id": item["id"], "input_number": item["version"],
                 "input_title": item["title"],
             })
+    # A table from an analysis job: every document of the job, and what it gave.
+    for source in details.get("sources") or []:
+        insert(db, "analysis_artifact_sources", {**key, **source})
 
 
 class PartialNotSaved(AppError):
@@ -928,13 +931,13 @@ class AssetStore:
     def add(
         self, title: str, origin: dict[str, Any], license_text: str, write: Callable[[Path], Any], *,
         areas: list[dict[str, Any]], details: dict[str, Any], replaces: str | None = None,
-        schema: list[dict[str, Any]] | None = None,
+        schema: list[dict[str, Any]] | None = None, job_item: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Saves a table as a new asset, or as a new version of one.
 
         That is the asset to replace, or else the one with the results of the same search.
         The schema has the kinds of column that the Parquet file can't tell, such as a choice and its options.
-        A search has its request and query in origin.
+        A search has its request and query in origin. job_item: the ID of what saves it, which saves only once (saved_by).
         """
         with self.lock:
             asset = self.read(replaces) if replaces else self.find(origin["key"]) if "key" in origin else None
@@ -949,7 +952,7 @@ class AssetStore:
             search = origin if origin["type"] == "search" else None
             return self.save(
                 asset, "table", title, origin, license_text, stage,
-                lambda db, key, measured: write_table_facts(db, key, measured, details, search, areas),
+                lambda db, key, measured: write_table_facts(db, key, measured, details, search, areas), job_item,
             )
 
     def table_path(self, asset: dict[str, Any], version: dict[str, Any]) -> Path:
@@ -985,13 +988,15 @@ class AssetStore:
 
     def add_table(
         self, title: str, columns: list[dict[str, Any]], rows: list[list[Any]], recipe: dict[str, Any],
-        license_text: str = "", replaces: str | None = None,
+        license_text: str = "", replaces: str | None = None, job_item: str | None = None,
+        sources: list[dict[str, Any]] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Saves a table that was made or changed in the app or the chat. The rows must fit the columns."""
         try:
             return self.add(
                 title, {"type": recipe["type"]}, license_text, writer(columns, rows), areas=[], replaces=replaces,
-                details={"what": title, "source": None, "by_area": [], "extra": {}, "recipe": recipe}, schema=schema(columns),
+                details={"what": title, "source": None, "by_area": [], "extra": {}, "recipe": recipe, "sources": sources},
+                schema=schema(columns), job_item=job_item,
             )
         except OSError as error:
             raise AppError("The table could not be saved.") from error

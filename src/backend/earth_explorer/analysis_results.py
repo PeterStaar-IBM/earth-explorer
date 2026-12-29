@@ -25,10 +25,15 @@ from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
 
 # From which states each action works, and what comes out.
-ACTIONS = {"accept": (("pending", "kept"), "accepted"), "reject": (("pending",), "rejected"),
+ACTIONS = {"accept": (("pending", "kept"), "accepted"), "reject": (("pending", "found"), "rejected"),
            "undo": (("saved", "accepted"), "undone"), "reopen": (("rejected", "undone"), "pending")}
-STATES = ("pending", "saved", "accepted", "kept", "unchanged", "rejected", "undone", "unsavable", "none_found")
+# Results that stay in the job (keep): the field of the labels of a document, and of its rows: row:1, row:2 and so on. rows
+# says that there is none.
+LABELS, ROWS, ROW = "labels", "rows", "row:"
+STATES = ("pending", "saved", "accepted", "kept", "unchanged", "rejected", "undone", "unsavable", "none_found", "found")
 PAGE_DOCUMENTS = 20
+# Of the rows of one document, how many a page shows. The table that is saved has all.
+PAGE_ROWS = 200
 MOST_DECIDED = 500
 # Of a long list, how many items and places a page shows. One change alone has all.
 SHOWN_ITEMS = 3
@@ -57,6 +62,28 @@ class Proposal:
     remarks: list[str] = field(default_factory=list)
     # The value as it was found, when it can't be stored.
     unsavable: Any = None
+
+
+@dataclass
+class Kept:
+    """A result that stays in the job: what it says in short, and its findings. state: found, or none_found."""
+    field: str
+    value: Any
+    found: list[Found] = field(default_factory=list)
+    reason: str | None = None
+    state: str = "found"
+
+
+def stays(name: str) -> bool:
+    """Whether a result stays in the job, and is no field of the metadata."""
+    return name in (LABELS, ROWS) or name.startswith(ROW)
+
+
+def place_of(name: str) -> tuple[int, int]:
+    """The order of the results of a document: the metadata in its order, and rows by their number."""
+    if name.startswith(ROW):
+        return 1, int(name.removeprefix(ROW))
+    return 0, list(document_metadata.FIELDS).index(name) if name in document_metadata.FIELDS else 99
 
 
 def compared(name: str, value: Any) -> Any:
@@ -106,14 +133,61 @@ def revision_now(db: sqlite3.Connection, job_no: int) -> int:
     return db.execute("SELECT coalesce(max(revision), 0) FROM analysis_result_revisions WHERE job_no = ?", (job_no,)).fetchone()[0]
 
 
+def write_findings(db: sqlite3.Connection, context: Any, name: str, findings: list[Found], stamp: str) -> None:
+    """What was found for a field, each with its places."""
+    item, source, index = context.item, context.source, context.index
+    asset_id, number, model = source["asset_id"], source["number"], next(route.name for route in context.routes.values())
+    for position, found in enumerate(findings, 1):
+        finding = str(uuid4())
+        db.execute("INSERT INTO analysis_findings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (finding, item.job_no, item.ordinal, found.unit, context.run_revision, asset_id, number, name, position,
+                    json.dumps(found.value, ensure_ascii=False), found.method, model, context.operation.revision, stamp))
+        kept = dict.fromkeys(evidence.save(db, asset_id, number, index, place) for place in found.evidence)
+        db.executemany("INSERT INTO analysis_finding_evidence VALUES (?, ?, ?)",
+                       [(finding, place, one) for place, one in enumerate(kept, 1)])
+
+
+def write_receipt(db: sqlite3.Connection, item: Any, revision: int, notes: dict[str, Any], stamp: str) -> None:
+    db.execute("INSERT INTO analysis_receipts VALUES (?, ?, ?, ?, ?, ?)",
+               (item.operation_id, item.job_no, item.ordinal, revision, json.dumps(notes, ensure_ascii=False), stamp))
+
+
+def has_receipt(db: sqlite3.Connection, operation_id: str) -> bool:
+    return db.execute("SELECT 1 FROM analysis_receipts WHERE operation_id = ?", (operation_id,)).fetchone() is not None
+
+
+def keep(context: Any, results: list[Kept], notes: dict[str, Any]) -> None:
+    """Writes results that stay in the job, all of a document at once. Called in the guarded step of its item, as
+    publish is. Nothing in the library changes, so a newer version of the document only adds a note."""
+    item, source = context.item, context.source
+
+    def write(db: sqlite3.Connection) -> None:
+        if has_receipt(db, item.operation_id):
+            return
+        asset_id, number = source["asset_id"], source["number"]
+        current = db.execute("SELECT current_number FROM assets WHERE asset_id = ? AND state = 'live'", (asset_id,)).fetchone()
+        if not current:
+            raise AppError("The document is in the trash.")
+        revision, stamp = next_revision(db, item.job_no, "document"), now()
+        newer = {"newer_version": current[0]} if current[0] != number else {}
+        for each in results:
+            write_findings(db, context, each.field, each.found, stamp)
+            db.execute("INSERT INTO analysis_changes VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL)", (
+                str(uuid4()), item.job_no, item.ordinal, asset_id, number, each.field,
+                None if each.value is None else json.dumps(each.value, ensure_ascii=False),
+                None if each.value is None else digest(each.value), each.state, each.reason))
+        write_receipt(db, item, revision, {**notes, **newer}, stamp)
+
+    context.jobs.catalogue.write(write)
+
+
 def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], mode: str) -> None:
     """Writes all results of a document at once. mode: fill_missing fills in its empty fields, overwrite also replaces
     what the user didn't type, and review only shows them. Called in the guarded step of its item (Jobs.side_effect)."""
-    item, source, index = context.item, context.source, context.index
-    models = {role: route.name for role, route in context.routes.items()}
+    item, source = context.item, context.source
 
     def write(db: sqlite3.Connection) -> None:
-        if db.execute("SELECT 1 FROM analysis_receipts WHERE operation_id = ?", (item.operation_id,)).fetchone():
+        if has_receipt(db, item.operation_id):
             return  # It was written, and the app stopped before it could say so.
         asset_id, number = source["asset_id"], source["number"]
         current = db.execute("SELECT current_number FROM assets WHERE asset_id = ? AND state = 'live'", (asset_id,)).fetchone()
@@ -124,15 +198,7 @@ def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], mode
         decided: list[tuple[Proposal, str, str | None, Any, int | None, str | None]] = []
         fills: dict[str, Any] = {}
         for each in proposals:
-            for position, found in enumerate(each.found, 1):
-                finding = str(uuid4())
-                db.execute("INSERT INTO analysis_findings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                           (finding, item.job_no, item.ordinal, found.unit, context.run_revision, asset_id, number, each.field,
-                            position, json.dumps(found.value, ensure_ascii=False), found.method, next(iter(models.values())),
-                            context.operation.revision, stamp))
-                kept = dict.fromkeys(evidence.save(db, asset_id, number, index, place) for place in found.evidence)
-                db.executemany("INSERT INTO analysis_finding_evidence VALUES (?, ?, ?)",
-                               [(finding, place, one) for place, one in enumerate(kept, 1)])
+            write_findings(db, context, each.field, each.found, stamp)
             before, change = value_now(db, asset_id, each.field)
             sign = digest(compared(each.field, each.value)) if each.value is not None else None
             doubts = [*each.doubts]
@@ -164,8 +230,7 @@ def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], mode
                 str(uuid4()), item.job_no, item.ordinal, asset_id, number, each.field,
                 None if before is None else json.dumps(before, ensure_ascii=False), change,
                 None if after is None else json.dumps(after, ensure_ascii=False), sign, state, reason, saved.get(each.field)))
-        db.execute("INSERT INTO analysis_receipts VALUES (?, ?, ?, ?, ?, ?)",
-                   (item.operation_id, item.job_no, item.ordinal, revision, json.dumps(notes, ensure_ascii=False), stamp))
+        write_receipt(db, item, revision, notes, stamp)
 
     context.jobs.catalogue.write(write)
 
@@ -184,7 +249,7 @@ def refused_before(db: sqlite3.Connection, asset_id: str, number: int, name: str
 
 def restored(db: sqlite3.Connection, row: sqlite3.Row) -> bool:
     """At start: a document whose results were written is done, also when the app stopped before it said so."""
-    if not db.execute("SELECT 1 FROM analysis_receipts WHERE operation_id = ?", (row["operation_id"],)).fetchone():
+    if not has_receipt(db, row["operation_id"]):
         return False
     db.execute("UPDATE analysis_units SET state = 'done', updated = ? WHERE job_no = ? AND ordinal = ? "
                "AND state IN ('waiting', 'answered')", (now(), row["job_no"], row["ordinal"]))
@@ -200,7 +265,12 @@ def counts(db: sqlite3.Connection, job_no: int) -> dict[str, Any] | None:
         return None
     found = dict(db.execute("SELECT state, count(*) FROM analysis_changes WHERE job_no = ? GROUP BY state", (job_no,)))
     waiting = db.execute("SELECT count(DISTINCT ordinal) FROM analysis_changes WHERE job_no = ? AND state = 'pending'", (job_no,)).fetchone()[0]
-    return {"revision": revision, "states": {state: found[state] for state in STATES if state in found}, "documents_to_review": waiting}
+    return {"revision": revision, "states": {state: found[state] for state in STATES if state in found}, "documents_to_review": waiting,
+            # The tables that were saved from it, the latest first.
+            "tables": [{"id": row["asset_id"], "table": f"{row['asset_id'][:8]}_v{row['current_number']}", "title": row["title"]}
+                       for row in db.execute(
+                "SELECT asset_id, title, current_number FROM assets WHERE state = 'live' AND asset_id IN "
+                "(SELECT asset_id FROM analysis_artifact_sources WHERE job_no = ?) ORDER BY created DESC", (job_no,))]}
 
 
 def places(db: sqlite3.Connection, change: sqlite3.Row, most: int | None) -> list[dict[str, Any]]:
@@ -221,6 +291,8 @@ def places(db: sqlite3.Connection, change: sqlite3.Row, most: int | None) -> lis
 def described(db: sqlite3.Connection, change: sqlite3.Row, whole: bool) -> dict[str, Any]:
     before, after = (None if change[name] is None else json.loads(change[name]) for name in ("before", "after"))
     short = {}
+    if stays(change["field"]):
+        whole = True  # A row is short, and is shown with all its values.
     if not whole:
         for name, value in (("before", before), ("after", after)):
             if isinstance(value, list) and len(value) > SHOWN_ITEMS and change["field"] != "authors":
@@ -255,15 +327,16 @@ def page(db: sqlite3.Connection, job_no: int, state: str | None, cursor: str | N
         "LEFT JOIN assets a ON a.asset_id = s.asset_id WHERE r.job_no = ? AND r.ordinal > ? AND (? IS NULL OR r.ordinal = ?) AND (? IS NULL OR EXISTS "
         "(SELECT 1 FROM analysis_changes c WHERE c.job_no = r.job_no AND c.ordinal = r.ordinal AND c.state = ?)) "
         "ORDER BY r.ordinal LIMIT ?", (job_no, after, ordinal, ordinal, state, state, PAGE_DOCUMENTS + 1)).fetchall()
-    order = {name: place for place, name in enumerate(document_metadata.FIELDS)}
     documents = []
     for row in rows[:PAGE_DOCUMENTS]:
         changes = db.execute("SELECT * FROM analysis_changes WHERE job_no = ? AND ordinal = ? AND (? IS NULL OR state = ?)",
                              (job_no, row["ordinal"], state, state)).fetchall()
+        changes.sort(key=lambda one: place_of(one["field"]))
         documents.append({
             "ordinal": row["ordinal"], "asset": f"{row['asset_id'][:8]}_v{row['number']}", "asset_id": row["asset_id"],
             "version": row["number"], "title": row["title"], "available": bool(row["here"]), "notes": json.loads(row["notes"]),
-            "changes": [described(db, change, False) for change in sorted(changes, key=lambda one: order.get(one["field"], 99))]})
+            "changes": [described(db, change, False) for change in changes[:PAGE_ROWS]],
+            "more": max(0, len(changes) - PAGE_ROWS)})
     more = len(rows) > PAGE_DOCUMENTS
     return {"revision": known["revision"], "counts": known, "documents": documents, "has_more": more,
             "next_cursor": f"{known['revision']}:{documents[-1]['ordinal']}" if more else None}
@@ -318,6 +391,12 @@ def decide(catalogue: Any, job_no: int, action: str, review: Any) -> dict[str, A
         revision = next_revision(db, job_no, action, action_id, asked)
         done, changed = [], []
         for row in rows:
+            if stays(row["field"]):  # Left out, or taken in again. No document changes.
+                after = "found" if action == "reopen" else outcome
+                db.execute("UPDATE analysis_changes SET state = ? WHERE change_id = ?", (after, row["change_id"]))
+                db.execute("INSERT INTO analysis_decisions VALUES (?, ?, ?, ?, ?, NULL)", (job_no, revision, row["change_id"], row["state"], after))
+                done.append(row["change_id"])
+                continue
             # Why it waited is said while it waits, and with what was turned down.
             made, reason = None, row["reason"] if action == "reject" else None
             if action != "reject":

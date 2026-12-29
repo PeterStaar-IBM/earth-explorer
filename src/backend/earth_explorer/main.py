@@ -13,8 +13,8 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import analysis_operations, analysis_results, document_metadata, extract_metadata, job_names, job_sessions, models
-from earth_explorer import paths, services, speed, tools
+from earth_explorer import analysis_operations, analysis_results, analysis_tables, classify_documents, document_metadata, extract_metadata
+from earth_explorer import extract_rows, job_names, job_sessions, models, paths, services, speed, tools
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
@@ -75,7 +75,8 @@ async def lifespan(app: FastAPI):
         app.state.library_reconvert = LibraryReconvert(app.state.library_add)
         # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
         app.state.toolbox.worker = app.state.library_add.worker
-        analysis_operations.install(extract_metadata.OPERATION)
+        for each in (extract_metadata, classify_documents, extract_rows):
+            analysis_operations.install(each.OPERATION)
         app.state.analysis = AnalysisJobs(app.state.assets, app.state.toolbox.library)
         app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind,
                                           app.state.analysis.kind], speed.SpeedFile(), job_names.name_for, slots)
@@ -600,10 +601,13 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     elif action in analysis_results.ACTIONS:
         decided = analysis_results.decide(jobs.catalogue, number, action, payload.get("review"))
         return {"result": {**jobs.read(number), "review": decided}}
+    elif action == "save_table":
+        table = analysis_tables.save(request.app.state.assets, number, payload.get("review"))
+        return {"result": {**jobs.read(number), "saved": table}}
     elif action == "look_again":
         jobs.look_again(number, payload.get("revision"))
     else:
-        raise AppError("Choose start, select, look_again, cancel, stop, resume, retry, accept, reject, undo, reopen or hide.")
+        raise AppError("Choose start, select, look_again, cancel, stop, resume, retry, accept, reject, undo, reopen, save_table or hide.")
     return {"result": jobs.read(number)}
 
 

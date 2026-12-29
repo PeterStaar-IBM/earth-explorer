@@ -23,10 +23,82 @@ FULL_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 WRITE = "write"
 
 
+# The types of a column that an analysis can fill, and what people read.
+TYPES = {"text": "text", "number": "number", "integer": "whole number", "boolean": "yes or no"}
+TYPE_NAMES = {**{name: name for name in TYPES}, **{title: name for name, title in TYPES.items()}, "yes/no": "boolean"}
+MOST_LABELS, MOST_COLUMNS, LONGEST_NAME, LONGEST_UNIT, LONGEST_MEANING = 30, 30, 60, 20, 300
+
+
+def named_items(name: str, value: Any, keys: tuple[str, ...], most: int, parse: Callable[[str], dict[str, Any]]) -> list[dict[str, Any]]:
+    """The items of a list of labels or columns, each with its own name, from objects, names or lines of text."""
+    if isinstance(value, str):
+        value = [line for line in value.splitlines() if line.strip()]
+    if not isinstance(value, list) or len(value) > most:
+        raise AppError(f"{name} is a list of 1 to {most} {name}.")
+    found: list[dict[str, Any]] = []
+    for item in value:
+        item = parse(item) if isinstance(item, str) else item
+        only(item, f"Each of {name}", keys)
+        for key, longest in (("name", LONGEST_NAME), ("means", LONGEST_MEANING)):
+            text = item.get(key)
+            if not (isinstance(text, str) or text is None and key == "means") or len(" ".join((text or "").split())) > longest:
+                raise AppError(f"{key} in {name} is text of at most {longest} characters.")
+        made = {**item, "name": " ".join(item["name"].split()), "means": " ".join((item.get("means") or "").split())}
+        if not made["name"]:
+            raise AppError(f"Each of {name} needs a name.")
+        if made["name"].casefold() in {other["name"].casefold() for other in found}:
+            raise AppError(f"{made['name']} is twice in {name}.")
+        found.append(made)
+    return found
+
+
+def label_of(line: str) -> dict[str, Any]:
+    """model: Introduces a model"""
+    name, _, means = line.partition(":")
+    return {"name": name.strip(), "means": means.strip()}
+
+
+def column_of(line: str) -> dict[str, Any]:
+    """Porosity, number (%)*: Of the sample. The star is for a value that every row needs."""
+    head, _, means = line.partition(":")
+    head = head.strip()
+    found: dict[str, Any] = {"means": means.strip(), "required": head.endswith("*")}
+    head = head.rstrip("* ")
+    for _ in range(2):  # The unit can be before the type or after it.
+        name, _, kind = head.rpartition(",")
+        if name and " ".join(kind.split()).casefold() in TYPE_NAMES:
+            found["type"], head = " ".join(kind.split()).casefold(), name.strip()
+        if "unit" not in found and (match := re.fullmatch(r"(.*\S)\s*\(([^()]+)\)", head)):
+            head, found["unit"] = match[1], match[2]
+    return {**found, "name": head}
+
+
+def checked_labels(name: str, value: Any) -> list[dict[str, Any]]:
+    return [{"name": each["name"], "means": each["means"]} for each in named_items(name, value, ("name", "means"), MOST_LABELS, label_of)]
+
+
+def checked_table_columns(name: str, value: Any) -> list[dict[str, Any]]:
+    columns = []
+    for each in named_items(name, value, ("name", "type", "unit", "means", "required"), MOST_COLUMNS, column_of):
+        kind, unit, required = each.get("type") or "text", each.get("unit"), each.get("required") or False
+        if kind not in TYPE_NAMES:
+            raise AppError(f"The type of {each['name']} is one of {', '.join(TYPES)}.")
+        if unit is not None and (not isinstance(unit, str) or len(unit.strip()) > LONGEST_UNIT):
+            raise AppError(f"The unit of {each['name']} is text of at most {LONGEST_UNIT} characters.")
+        if not isinstance(required, bool):
+            raise AppError(f"required of {each['name']} is true or false.")
+        kind = TYPE_NAMES[kind]
+        if (unit or "").strip() and kind not in ("number", "integer"):
+            raise AppError(f"{each['name']} has a unit, so its type is number or integer.")
+        columns.append({"name": each["name"], "type": kind, "unit": (unit or "").strip() or None, "means": each["means"], "required": required})
+    return columns
+
+
 @dataclass(frozen=True)
 class Option:
-    """A choice of a request: flag (true or false), choice (one of choices), names (all, none or a list of choices)
-    or text."""
+    """A choice of a request: flag (true or false), choice (one of choices), names (all, none or a list of choices),
+    text, labels (a list of labels with what they mean) or columns (the columns of a table). Labels and columns can also
+    be given as text, one on each line, as the form in Jobs does."""
     kind: str
     title: str
     default: Any = None
@@ -39,6 +111,11 @@ class Option:
     hint: str = ""
 
     def said(self, value: Any) -> str:
+        if self.kind == "labels":
+            return "; ".join(f"{each['name']} ({each['means']})" if each["means"] else each["name"] for each in value)
+        if self.kind == "columns":
+            return "; ".join(f"{each['name']} ({', '.join([TYPES[each['type']], *filter(None, (each['unit'], 'needed' if each['required'] else None))])})"
+                             for each in value)
         if value in self.choices[:len(self.labels)]:
             return self.labels[self.choices.index(value)]
         return ", ".join(value) if isinstance(value, list) else {True: "yes", False: "no"}.get(value, str(value))
@@ -50,6 +127,8 @@ class Option:
             return value
         if self.kind == "text" and isinstance(value, str) and len(value.strip()) <= self.longest:
             return " ".join(value.split()) or None
+        if self.kind in ("labels", "columns"):
+            return (checked_labels if self.kind == "labels" else checked_table_columns)(name, value)
         if self.kind == "names":
             named = value if isinstance(value, list) else [part for part in str(value).replace(",", " ").split()]
             if named in (["all"], ["none"]):
@@ -130,6 +209,8 @@ class Operation:
     check: Callable[[dict[str, Any]], None] = lambda options: None
     scopes: tuple[str, ...] = SCOPES
     options: dict[str, Option] = field(default_factory=dict)
+    # For results that stay in the job: the columns and rows of the table that they can be saved as (analysis_tables.py).
+    table: Callable[[dict[str, Any], list[dict[str, Any]]], tuple[list[dict[str, Any]], list[list[Any]]]] | None = None
     # The kind of element that parts can choose, such as picture.
     parts: str | None = None
     # The metadata that it may change: a change of one of them before Start asks for another look.

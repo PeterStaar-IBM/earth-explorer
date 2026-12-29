@@ -903,7 +903,8 @@ async function boot() {
     // A done item of a library job opens its document.
     onOpenItem: (item) => openDocument(item.asset),
     onOpenDocument: openDocument,
-    // Titles and metadata changed.
+    onOpenTable: (reference) => openTable(reference),
+    // Titles, metadata or tables changed.
     onDecided: refreshLibrary,
     onChange: followJob,
   });

@@ -58,7 +58,7 @@ One row for each table or document, live or in the trash. Written by `AssetStore
 | `created` | When the first version was made |
 | `updated` | When the current version was made. The order of the lists |
 | `license` | The license notice of the data, such as "© OpenStreetMap contributors, ODbL 1.0 …", or empty |
-| `origin_type` | How it was made: `search`, `web`, `derived`, `edited`, `copy`, `extracted`, `app`, `chat`, `file` (from `/library add`) or `collection` (the description of a collection). Migration 4 made the table again to add the last two |
+| `origin_type` | How it was made: `search`, `web`, `derived`, `edited`, `copy`, `extracted`, `app`, `chat`, `file` (from `/library add`), `collection` (the description of a collection) or `analysis` (saved from the results of an analysis job). Migrations 4 and 22 made the table again to add the last three |
 | `origin_key` | What makes a new version of this asset, not a new asset: `search:<sha256>` for a search, the address for a web page. Unique among live assets of a kind (index `assets_origin`) |
 | `last_number` | The highest version number given, also to a version that was never finished or is in the trash. Numbers are never used twice |
 | `current_number` | The version that is shown. Empty while the first version is written |
@@ -216,7 +216,7 @@ How a table version was made when it was not a search.
 | Column | Meaning |
 | --- | --- |
 | `asset_id`, `number` | Primary key |
-| `type` | `derived` (by SQL), `edited`, `copy`, `extracted` (from a document), `app` (New table) or `chat` (`create_table`) |
+| `type` | `derived` (by SQL), `edited`, `copy`, `extracted` (from a document), `app` (New table), `chat` (`create_table`) or `analysis` (the documents are in `analysis_artifact_sources`) |
 | `sql` | The SQL of a derived table |
 | `from_number` | The version that was edited or copied |
 | `table_number` | The table of the document that was extracted |
@@ -470,7 +470,7 @@ What a job made of its findings for one field of a document. One row for each fi
 | `before`, `baseline` | JSON: what the document said, and the number of the latest change of the field then |
 | `after` | JSON: what was found, or empty |
 | `digest` | Of the value as it is compared. Index `analysis_changes_by_value` finds what was rejected before |
-| `state` | `saved`, `unchanged`, `kept` (the document has another value, which stays; migration 21), `pending` (waits for the user, in a job that was asked to), `accepted`, `rejected`, `undone`, `unsavable` (too long, or too many) or `none_found`. Index `analysis_changes_by_state` |
+| `state` | `saved`, `unchanged`, `kept` (the document has another value, which stays; migration 21), `pending` (waits for the user, in a job that was asked to), `accepted`, `rejected`, `undone`, `unsavable` (too long, or too many), `none_found` or `found` (a label or a row that stays in the job; migration 22). `rejected` then means left out. Index `analysis_changes_by_state` |
 | `reason` | Why it isn't saved, or what to know about it |
 | `change_no` | The change in `metadata_changes` that it made |
 
@@ -503,6 +503,18 @@ Written in the transaction that saves the results of a document, so that a docum
 | `job_no`, `ordinal`, `revision` | The document, and the revision of the results that it made |
 | `notes` | JSON: the fields that were not found, how the list of references was found, and whether the document could be read in full |
 | `created` | When |
+
+### `analysis_artifact_sources`
+
+The documents behind a table that was saved from an analysis job (`analysis_tables.py`): every document of the job, also those that gave nothing. Each row of the table has the `change_id` of its result in the column **Result ID**.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `ordinal` | Primary key: the version of the table, and the document in the job |
+| `job_no` | The job. Index `analysis_artifact_sources_by_job` finds the tables of a job |
+| `revision` | The revision of the results that was saved |
+| `disposition` | `used`, `none` (nothing was found, or everything was left out), `failed` or `excluded` (not read) |
+| `rows` | How many of its results are in the table |
 
 ## Jobs
 

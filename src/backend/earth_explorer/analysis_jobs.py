@@ -712,7 +712,7 @@ class AnalysisJobs:
             return None
         revision = run["run_revision"] if run else 0
         results = analysis_results.counts(db, job_no)
-        kept = (job_no, job["ended"], revision, results and results["revision"])
+        kept = (job_no, job["ended"], revision, results and (results["revision"], *(str(each) for each in results["tables"])))
         settled = job["ended"] is not None and not any(number == job_no for number, _ in list(self.jobs.running))
         if settled and kept in self.settled:
             return self.settled[kept]
@@ -750,6 +750,8 @@ class AnalysisJobs:
             "stages": stages, "current": [], "active": 0, "limit": None,
             "failed": sum(each.get("failed", 0) for each in counts.values()), "blocked": 0,
             "pending_review": results["documents_to_review"] if results else 0, "results": results,
+            # Whether what was found can be saved as a table (analysis_tables.py).
+            "can_save": bool(operation and operation.table and results and results["states"].get("found")),
             "calls": {"sent": run["calls"], "most": run["max_calls"]} if run else None,
             "seconds_left": None, "eta_basis": None, "wait_reason": None,
         }
@@ -862,6 +864,9 @@ class AnalysisJobs:
                 "SELECT ordinal, state, count(*) FROM analysis_changes WHERE job_no = ? AND ordinal IN "
                 "(SELECT value FROM json_each(?)) GROUP BY ordinal, state", (job_no, json.dumps(ordinals))):
             results.setdefault(ordinal, {})[state] = count
+        labels = {ordinal: json.loads(after) for ordinal, after in db.execute(
+            "SELECT ordinal, after FROM analysis_changes WHERE job_no = ? AND field = ? AND state = 'found' AND ordinal IN "
+            "(SELECT value FROM json_each(?))", (job_no, analysis_results.LABELS, json.dumps(ordinals)))}
         for row in db.execute("""
                 SELECT i.ordinal, j.job_id, o.operation_id, s.asset_id, s.number, s.title, s.excluded IS NOT NULL AS excluded,
                        (SELECT count(*) FROM analysis_units u WHERE u.job_no = i.job_no AND u.ordinal = i.ordinal) AS steps,
@@ -878,6 +883,7 @@ class AnalysisJobs:
                 # How many results it has in each state, for a line that says what became of it.
                 **({"results": {state: results[row["ordinal"]][state] for state in analysis_results.STATES if state in results[row["ordinal"]]}}
                    if row["ordinal"] in results else {}),
+                **({"labels": labels[row["ordinal"]]} if row["ordinal"] in labels else {}),
                 **({"session": row["operation_id"]} if file_of(row["job_id"], row["operation_id"]).exists() else {}),
             }
         return found

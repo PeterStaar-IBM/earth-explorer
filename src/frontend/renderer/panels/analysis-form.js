@@ -45,7 +45,23 @@ const { createAnalysisForm, analysisRequest } = (() => {
       return select;
     }
 
+    // Lists that are written one on each line. The backend reads the lines (analysis_operations.py).
+    const LINES = {
+      labels: ["model: Introduces a new model\nbenchmark: Introduces a dataset or a metric", "One label on each line, with what it means"],
+      columns: ["Model*: The name of the model\nDataset: What it was measured on\nScore, number (%): As printed",
+        "One column on each line: its name, then number, whole number or yes/no if it isn't text, a unit in brackets, and what belongs in it. "
+        + "A * is for a value that every row needs"],
+    };
+
     function optionInput(option) {
+      if (LINES[option.kind]) {
+        const [example, help] = LINES[option.kind];
+        const lines = document.createElement("textarea");
+        lines.name = `option-${option.name}`;
+        lines.rows = 5;
+        lines.placeholder = example;
+        return create("div", "analysis-lines", labelled(option.title, lines), create("p", "model-detail", `${help}.`));
+      }
       const input = option.kind === "choice" ? choice(option.name, option.choices.map((each, place) => [each, option.labels[place] ?? each]))
         : document.createElement("input");
       input.name = `option-${option.name}`;

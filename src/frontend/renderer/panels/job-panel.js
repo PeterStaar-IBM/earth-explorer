@@ -172,7 +172,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       create("span", `job-state ${mark}`, `${count.toLocaleString("en")} ${name}`)));
   }
 
-  function createJobPanel({ element, call, onOpenItem, onOpenDocument, onDecided, onChange }) {
+  function createJobPanel({ element, call, onOpenItem, onOpenDocument, onOpenTable, onDecided, onChange }) {
     const list = element.querySelector(".card-list");
     const message = element.querySelector(".page-message");
     const filter = element.querySelector(".job-kind");
@@ -412,13 +412,40 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     function foldsOf(item, job) {
       const running = job.state === "running";
       return [
-        ...(item.results ? [foldOf(`result:${item.ordinal}`, "Result", resultsLine({ states: item.results }),
+        ...(item.results ? [foldOf(`result:${item.ordinal}`, "Result",
+          keeps(job) ? keptLine(item) : resultsLine({ states: item.results }),
           () => createAnalysisResults({ call, onOpenDocument, onDecided: decided, ordinal: item.ordinal }),
           // While the job runs, the results of the other documents change nothing here.
           (view) => view.show(job, running ? JSON.stringify(item.results) : `ended ${job.progress?.results?.revision}`))] : []),
         ...(item.session ? [foldOf(`session:${item.ordinal}`, "Session", "",
           () => createJobSession({ call, id: item.session }), (view) => view.load())] : []),
       ];
+    }
+
+    // Whether the results of a job stay in it, such as labels and rows, until they are saved as a table.
+    const keeps = (job) => ["classify", "extract"].includes(job.overview?.operation);
+
+    // Save as table, and the tables that were saved before. One click makes one table, also when it is sent twice.
+    function tableLine(job) {
+      const { can_save: canSave, results } = job.progress ?? {};
+      if (ACTIVE.has(job.state) || !keeps(job) || (!canSave && !results?.tables?.length)) {
+        return null;
+      }
+      const actionId = crypto.randomUUID();
+      const save = button("Save as table", "", async () => {
+        save.disabled = true;
+        try {
+          const { saved } = await call("changeJob", "save_table", job.number, null, null, null, null, { action_id: actionId, revision: results.revision });
+          onDecided();
+          await openJob(job.number, true);
+          onOpenTable(saved.table);
+        } catch (error) {
+          message.textContent = error.message;
+          save.disabled = false;
+        }
+      });
+      return create("div", "job-tables", ...(canSave ? [save] : []), ...(results?.tables?.length ? [create("span", "model-detail", "Saved: "),
+        ...results.tables.map(({ table, title }) => button(title, "text-button", () => onOpenTable(table)))] : []));
     }
 
     function decided() {
@@ -513,7 +540,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           overviewBox,
           ...(job.state === "waiting_for_start" && overview.formats?.length ? [formatChoices(job)] : []),
           ...(job.state === "waiting_for_start" && job.kind === "library_add" ? [collectionChoice(job)] : []),
-          reviewFold,
+          reviewFold, tableLine(job) ?? "",
           create("div", "job-items-head", create("h4", "", plural(job.total ?? 0, job.items_name ?? ["item", "items"])),
             stateCounts(counts), failedToggle),
           itemList, more,

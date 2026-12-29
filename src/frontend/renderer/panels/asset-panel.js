@@ -126,7 +126,7 @@ const { createAssetPanel, assetScreen } = (() => {
         `Version ${version.number}`, count(version.rows, "row"), count(version.columns.length, "column"),
         formatSize(version.bytes), dateTime(version.created), inputs && `made from ${inputs}`,
         recipe?.type === "edited" && `edited from version ${recipe.from_version}`,
-        { app: "made in the app", chat: "made in a chat" }[recipe?.type], asset.license,
+        { app: "made in the app", chat: "made in a chat", analysis: "from an analysis job" }[recipe?.type], asset.license,
       ].filter(Boolean).join(" · ");
       // What the list no longer shows: the ID, the versions, the sessions and the collections.
       detailsBox({ box: details.querySelector(".table-about"), rows: aboutTable(asset, version) });
@@ -217,7 +217,7 @@ const { createAssetPanel, assetScreen } = (() => {
         ["Columns", version.columns.map((column) => column.name).join(", ")],
         ["Size", formatSize(version.bytes)],
         ["Saved", dateTime(version.created)],
-        ["Made", { search: "by a search", app: "in the app", chat: "in a chat", edited: `edited from version ${recipe?.from_version}` }[recipe?.type ?? asset.origin?.type]],
+        ["Made", { search: "by a search", app: "in the app", chat: "in a chat", analysis: "by an analysis job", edited: `edited from version ${recipe?.from_version}` }[recipe?.type ?? asset.origin?.type]],
         ["Made from", recipe?.inputs?.map(({ title, version: number }) => `${title} (version ${number})`)],
         ["Versions", [...asset.versions].reverse().map(versionLine)],
         ["Used in", asset.sessions.map((session) => session.summary ?? session.started)],

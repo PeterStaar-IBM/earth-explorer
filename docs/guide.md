@@ -158,7 +158,7 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 
 ### Jobs that ask a model about documents
 
-So far there is one: [extract metadata and references](#extract-metadata-and-references). This is how they work:
+There are three: [extract metadata and references](#extract-metadata-and-references), [classify documents](#classify-documents) and [extract a table](#extract-a-table). This is how they work:
 
 - **You ask once,** in the chat ("do … for this collection, as a job") or with **Analyse documents** in Jobs. The job writes down the exact versions of the documents. What you add to the collection later is not read, and asking the same thing twice in one question makes one job.
 - **The overview says what Start allows:** the documents, and those that are left out with the reason; the model, why it is that one, and whether it runs on this computer or where the text is sent; how many requests it needs, and the most that it may send; and what it writes. Until Start, no model reads anything. If something changed since then, such as a new version or another model, Start says so, and **Look again** makes a new overview.
@@ -183,6 +183,41 @@ Open a collection and ask "extract the metadata and references of this collectio
 - What is longer than a field can hold, such as an abstract of more than 2,000 characters, is shown and never cut.
 - **Session**, under each document of the job, shows everything that the model was asked about it and answered, also answers that could not be used. Each has its own UUID and a file on your computer; see [Session logs](sessions.md#sessions-of-jobs).
 - The documents themselves don't change, and get no new version.
+
+### Classify documents
+
+Ask "classify this collection as a job: does a paper introduce a model, a dataset or neither?", or choose **Classify** in the form, with one label on each line:
+
+```text
+model: Introduces a new model
+benchmark: Introduces a dataset or a metric
+```
+
+- **Each document gets one label of your list,** or several when you ask for that. Under it are the reason and the words of the document that show it. A document that fits no label is **unclear**, with the reason.
+- **The model reads the start of each document,** its headings and the start of each section, not every word.
+
+### Extract a table
+
+Ask "make a table of all results in these papers, as a job: the model, the dataset and the score", or choose **Extract a table** in the form, with one column on each line:
+
+```text
+Model*: The name of the model
+Dataset: What it was measured on
+Score, number (%): As printed
+```
+
+After the name come the type when it isn't text (number, whole number or yes/no), and a unit in brackets. A `*` is for a value that every row needs. The model in the chat can suggest labels and columns.
+
+- **Every value is what the document prints.** The model says where a value is, and the app reads it there. What isn't there is left out, and the result says so. The whole text and all tables are read, but not the pictures and the lists of references.
+- **A number is never converted or rounded.** What is printed as a limit, a range or in another unit, such as `<5`, `3–5` or `250 °F` in a column of °C, is no number: the cell stays empty, and **Notes** has what is printed.
+- **A job can miss a row.** Compare with the document where every row counts.
+
+### Save the labels or rows as a table
+
+Labels and rows stay in the job, and nothing in the library changes. When the job has ended, **Save as table** above its documents makes a table in Assets, with the name of the job. You can filter, change, chart and export it as any other.
+
+- **Leave out** under a result keeps it out of the table, and **Take in again** brings it back. Save again for a new table: the one from before stays as it was.
+- **Each row can be traced back:** it has the document with its version, the page and the ID of its result.
 
 ## Sessions
 

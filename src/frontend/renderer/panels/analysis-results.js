@@ -1,9 +1,9 @@
 // What an analysis job found, in the Jobs view: for each document the fields with their value before and after, the
 // places in the document that say so, and what the user decides: accept, reject, undo (analysis_results.py).
-const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
+const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cellsOf } = (() => {
   const STATES = {
     pending: "To review", saved: "Saved", accepted: "Accepted", kept: "Kept what was there", unchanged: "Unchanged", rejected: "Rejected", undone: "Undone",
-    unsavable: "Can't be stored", none_found: "Not found",
+    unsavable: "Can't be stored", none_found: "Not found", found: "Found",
   };
   const ACTIONS = { undo: "Undo", reopen: "Review again" };
 
@@ -39,6 +39,23 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
       return `${value.join(field === "references" ? "\n" : "; ")}${more > 0 ? `\nand ${more.toLocaleString("en")} more` : ""}`;
     }
     return String(value);
+  }
+
+  // What came out of a document whose results stay in the job: "model · benchmark", "12 rows · 1 left out".
+  function keptLine({ labels, results = {} }) {
+    const rows = results.found ?? 0;
+    return [...(labels ?? (rows ? [`${rows.toLocaleString("en")} ${rows === 1 ? "row" : "rows"}`] : [])),
+      ...(results.rejected ? [`${results.rejected.toLocaleString("en")} left out`] : []), ...(results.none_found ? ["nothing found"] : [])].join(" · ");
+  }
+
+  // The cells of a row by their column, with what is shown for each: the value, or what is printed when it is no number
+  // of its column.
+  function cellsOf(change) {
+    return new Map(change.found.map(({ value, evidence }) => [value.column, {
+      text: value.value === null || value.value === undefined ? value.printed
+        : typeof value.value === "boolean" ? (value.value ? "yes" : "no") : String(value.value),
+      note: value.note, evidence,
+    }]));
   }
 
   // "3 to review · 24 saved · 5 unchanged"
@@ -171,13 +188,73 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
             button(ACTIONS[action], "text-button", () => decide(action, [change.id])))));
     }
 
+    // Leaves a label or a row out of what can be saved as a table, or takes it in again.
+    function leaveOut(change) {
+      const action = change.state === "found" ? ["reject", "Leave out"] : change.state === "rejected" ? ["reopen", "Take in again"] : null;
+      return action && job.state !== "running" ? button(action[1], "text-button", () => decide(action[0], [change.id])) : "";
+    }
+
+    function drawLabels(change) {
+      const under = create("div", "");
+      const given = change.found.map(({ value, evidence }) => create("p", "", create("strong", "result-label", value.label), ` ${value.why ?? ""} `,
+        ...evidence.map((one) => placeButton(one, under))));
+      return create("div", `result-labels ${change.state}`, ...(given.length ? given : [create("p", "", create("strong", "result-label unclear", "unclear"))]),
+        ...(change.reason ? [create("p", "model-detail", change.reason)] : []), under, leaveOut(change));
+    }
+
+    // Rows as a table, in the columns that were asked for.
+    function drawRows(changes, more) {
+      const asked = job.overview?.options?.columns ?? [];
+      const names = asked.length ? asked.map(({ name }) => name) : [...new Set(changes.flatMap((change) => [...cellsOf(change).keys()]))];
+      const unit = (name) => asked.find((column) => column.name === name)?.unit;
+      const table = create("table", "result-rows", create("thead", "", create("tr", "",
+        ...names.map((name) => create("th", "", unit(name) ? `${name} (${unit(name)})` : name)), create("th", "", ""))));
+      const body = create("tbody", "");
+      for (const change of changes) {
+        const cells = cellsOf(change);
+        const place = create("td", "");
+        place.colSpan = names.length + 1;
+        const below = create("tr", "result-row-place", place);
+        below.hidden = true;
+        body.append(create("tr", change.state, ...names.map((name) => {
+          const cell = cells.get(name);
+          const node = create("td", "", ...(cell ? [cell.text, " ", ...cell.evidence.map((one) => {
+            const link = placeButton(one, place);
+            link.addEventListener("click", () => {
+              below.hidden = false;
+            });
+            return link;
+          })] : ["–"]));
+          if (cell?.note) {
+            node.append(create("p", "model-detail", cell.note));
+          }
+          return node;
+        }), create("td", "", ...(change.reason ? [create("p", "model-detail", change.reason)] : []), leaveOut(change))), below);
+      }
+      table.append(body);
+      return create("div", "table-scroller", table,
+        ...(more ? [create("p", "model-detail", `And ${more.toLocaleString("en")} more. The table that you save has all.`)] : []));
+    }
+
+    function drawChanges(each) {
+      const rows = each.changes.filter(({ field }) => field.startsWith("row:"));
+      return [
+        ...each.changes.filter((change) => !rows.includes(change)).map((change) => (change.field === "labels" ? drawLabels(change)
+          : change.field === "rows" ? create("p", "model-detail", change.reason ?? "Nothing was found.") : drawChange(change, each))),
+        ...(rows.length ? [drawRows(rows, each.more)] : []),
+        ...(each.notes.left_out && rows.length ? [create("p", "model-detail",
+          `${each.notes.left_out.toLocaleString("en")} more could not be checked against the document, and ${each.notes.left_out === 1 ? "is" : "are"} left out.`)] : []),
+        ...(each.notes.newer_version ? [create("p", "model-detail", `The document has version ${each.notes.newer_version} now. This was read in version ${each.version}.`)] : []),
+      ];
+    }
+
     function drawDocument(each) {
       const missing = [...(each.notes.not_verified ?? []).map((field) => `${fieldName(field)} (not in these words)`),
         ...(each.notes.not_found ?? []).map(fieldName)];
       return create("article", "result-document",
         ...(ordinal ? [] : [create("h5", "", button(each.title, "text-button", () => onOpenDocument(each.asset)),
           create("span", "model-detail", ` version ${each.version}${each.available ? "" : " · in the trash"}`))]),
-        ...each.changes.map((change) => drawChange(change, each)),
+        ...drawChanges(each),
         ...(missing.length && !state ? [create("p", "model-detail", `Not found: ${missing.join(", ")}.`)] : []));
     }
 
@@ -271,9 +348,9 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
     };
   }
 
-  return { createAnalysisResults, resultValue, resultsLine, reviewOf };
+  return { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cellsOf };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { createAnalysisResults, resultValue, resultsLine, reviewOf };
+  module.exports = { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cellsOf };
 }

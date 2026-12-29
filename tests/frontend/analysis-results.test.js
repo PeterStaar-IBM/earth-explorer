@@ -43,3 +43,16 @@ test("nothing is asked for while the job runs, or without results", () => {
   assert.deepEqual([asked, view.element.hidden], [[], true]);
   delete globalThis.document;
 });
+
+test("results that stay in the job: labels, rows and what is printed", () => {
+  const { keptLine, cellsOf } = require("../../src/frontend/renderer/panels/analysis-results.js");
+  assert.equal(keptLine({ labels: ["model", "benchmark"], results: { found: 1 } }), "model · benchmark");
+  assert.equal(keptLine({ results: { found: 12, rejected: 1 } }), "12 rows · 1 left out");
+  assert.equal(keptLine({ results: { found: 1 } }), "1 row");
+  assert.equal(keptLine({ results: { none_found: 1 } }), "nothing found");
+  const cells = cellsOf({ found: [
+    { value: { column: "Score", value: null, printed: "<50", note: "printed as <50" }, evidence: [] },
+    { value: { column: "Open", value: false, printed: "closed", note: null }, evidence: [] },
+    { value: { column: "Pages", value: 0, printed: "0", note: null }, evidence: [] }] });
+  assert.deepEqual([...cells].map(([name, { text }]) => [name, text]), [["Score", "<50"], ["Open", "no"], ["Pages", "0"]]);
+});
