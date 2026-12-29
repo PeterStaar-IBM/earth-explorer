@@ -18,8 +18,7 @@ from typing import Any
 
 import httpx
 
-from earth_explorer import pdf_models, services
-from earth_explorer import document_metadata
+from earth_explorer import analysis_operations, document_metadata, pdf_models, services
 from earth_explorer.assets import AssetStore, age_of, age_text, reference, search_key
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
@@ -66,6 +65,8 @@ OVERPASS_TIMEOUT_SECONDS = 180
 # Public servers are often busy for a moment. Wait longer after each attempt.
 RETRY_DELAYS = (5, 15, 30)
 MAX_RETRY_DELAY = 60
+# Tools that change something at once. An answer that prepares a job uses none of them.
+DIRECT_CHANGES = ("edit_document_metadata",)
 
 Notify = Callable[[dict[str, Any]], None]
 Outcome = tuple[dict[str, Any], str]
@@ -73,6 +74,20 @@ Outcome = tuple[dict[str, Any], str]
 
 class ToolError(AppError):
     """A problem that the model should know about, so that it can try something else."""
+
+
+@dataclass
+class Question:
+    """One question in the chat, as the app knows it: never from the arguments of a model."""
+    model: str
+    session: str | None
+    # Made by the app for this question, so that sending it again makes nothing twice.
+    request_id: str
+    # The answer prepares a job, so it changes nothing by itself: the user decides with Start.
+    background: bool = False
+
+    def asked_for(self, names: list[str]) -> None:
+        self.background = self.background or "prepare_analysis_job" in names
 
 
 @dataclass(frozen=True)
@@ -88,16 +103,22 @@ class Tool:
     run: Callable[["Toolbox", dict[str, Any], Notify], Awaitable[Outcome]]
     # Services that improve the results, but that the tool can do without.
     also: tuple[str, ...] = ()
+    # Whether there is something to use it for now.
+    offered: Callable[["Toolbox"], bool] = lambda box: True
+    # Its properties, when they depend on what the app has now.
+    live_properties: Callable[["Toolbox"], dict[str, Any]] | None = None
+    # Called with the question and the ID of the call too.
+    asks: bool = False
 
-    @property
-    def definition(self) -> dict[str, Any]:
+    def definition_for(self, box: "Toolbox") -> dict[str, Any]:
         return {
             "type": "function",
             "function": {
                 "name": self.name,
                 "description": self.description,
                 "parameters": {
-                    "type": "object", "properties": self.properties, "required": list(self.required),
+                    "type": "object", "required": list(self.required),
+                    "properties": self.live_properties(box) if self.live_properties else self.properties,
                 },
             },
         }
@@ -125,6 +146,8 @@ class Toolbox:
         self.geocoder = geocoder
         # The background jobs (jobs.py), set by the backend when it starts.
         self.jobs: Any = None
+        # The jobs that ask models about documents (analysis_jobs.py), set by the backend when it starts.
+        self.analysis: Any = None
         # The collections (collection_store.py), set by the backend when it starts.
         self.collections: Any = None
         # The worker process that converts PDFs (workers.py), shared with the jobs; set by the backend.
@@ -151,11 +174,11 @@ class Toolbox:
         saved = services.read_section("tools")
         return {
             name: tool for name, tool in TOOLS.items()
-            if saved.get(name, {}).get("enabled", True) and not self.missing_services(tool)
+            if saved.get(name, {}).get("enabled", True) and not self.missing_services(tool) and tool.offered(self)
         }
 
     def definitions(self) -> list[dict[str, Any]]:
-        return [tool.definition for tool in self.available().values()]
+        return [tool.definition_for(self) for tool in self.available().values()]
 
     def overview(self) -> dict[str, Any]:
         saved = services.read_section("tools")
@@ -167,7 +190,7 @@ class Toolbox:
                 "services": [services.SERVICES[service].name for group in (*tool.needs, tool.also) for service in group],
                 "enabled": saved.get(tool.name, {}).get("enabled", True),
                 "missing": self.missing_services(tool),
-            } for tool in TOOLS.values()],
+            } for tool in TOOLS.values() if tool.offered(self)],
         }
 
     @staticmethod
@@ -237,14 +260,20 @@ class Toolbox:
             details = self.places.get(value, {}).get("display_name", value)
         return tool.title if tool else name, details[:300]
 
-    async def run(self, name: str, arguments: str, notify: Notify) -> tuple[str, str, bool, str | None]:
+    async def run(self, name: str, arguments: str, notify: Notify, question: Question | None = None,
+                  call_id: str | None = None) -> tuple[str, str, bool, str | None]:
         """Returns the answer for the model, a summary for the user, whether it worked, and an image (a data URL)
         for a model that can see images, such as a picture of a document. The image is not in the answer."""
         try:
             tool = self.available().get(name)
             if not tool:
                 raise ToolError(f"The tool {name} is not available.")
-            content, summary = await tool.run(self, self.parse(arguments), notify)
+            if question and question.background and name in DIRECT_CHANGES:
+                raise ToolError("This answer prepares a job, which waits for the user's Start. Nothing is changed directly "
+                                "in the same answer. If the user wants a direct change instead, they can ask for it next.")
+            values = self.parse(arguments)
+            content, summary = await (tool.run(self, values, notify, question, call_id) if tool.asks else
+                                      tool.run(self, values, notify))
         except AppError as error:
             return json.dumps({"error": str(error)}), str(error), False, None
         image = content.pop("image", None)
@@ -1674,10 +1703,25 @@ MODEL_REASONS = {
     "service_unapproved": "The job has no approved address of Docling Serve. The file was not sent.",
     "service_sending": "Docling Serve may have the file. Retry may duplicate a conversion.",
     "error": "The app had an error with this item.",
+    "left_collection": "It left the collection after Start.",
+    "excluded": "It is not a document to read.",
+    "nothing_to_do": "There was nothing to do for it.",
+    "unreadable": "The document could not be read.",
+    "tries": "It was asked for as often as approved, without an answer to use.",
+    "no_calls_left": "All approved requests were sent.",
+    "invalid": "The model gave no answer that can be used.",
+    "too_large": "It is longer than one request may be.",
+    "refused": "The model's server refused the request.",
+    "unreachable": "The model's server could not be reached.",
+    "server_error": "The model's server had an error.",
+    "timeout": "The model took too long to answer.",
+    "rate_limited": "The model's server asked to wait.",
+    "deadline": "It took longer than one document may.",
+    "not_saved": "Its result could not be saved.",
 }
 OTHER_REASON = "It failed. The user can see why in /jobs."
 # The messages of a job that the app writes itself. Any other message can hold a path.
-MODEL_MESSAGES = re.compile(r"Nothing to do\.|Cancelled\.|Not started within 24 hours\.|Scanning… [\d,]+ files?")
+MODEL_MESSAGES = re.compile(r"Nothing to do\.|Cancelled\.|Not started within 24 hours\.|Scanning… [\d,]+ (?:files?|documents?(?: of [\d,]+)?)")
 MORE = re.compile(r"(.*?)( and \d+ more)?")
 
 
@@ -1707,8 +1751,22 @@ def job_for_model(job: dict[str, Any]) -> dict[str, Any]:
         "items": job["total"], "done": counts.get("done", 0), "failed": counts.get("failed", 0),
         "to_review": counts.get("needs_review", 0), "skipped": counts.get("skipped", 0),
         "waiting": counts.get("waiting", 0) + counts.get("retry_wait", 0) + counts.get("planned", 0),
-        "running": counts.get("running", 0), "minutes_left": round(job["seconds_left"] / 60) if job["seconds_left"] else None,
+        "running": counts.get("running", 0), "minutes_left": max(1, round(job["seconds_left"] / 60)) if job["seconds_left"] else None,
         "message": message_for_model(job), "started": age_text(job["started"]) if job["started"] else None,
+        **steps_for_model(job),
+    }
+
+
+def steps_for_model(job: dict[str, Any]) -> dict[str, Any]:
+    """The steps of a job that counts them, with the same numbers as the views."""
+    progress = job.get("progress")
+    if not progress or progress["unit"] != "steps" or not job["started"]:
+        return {}
+    return {
+        "steps_done": progress["done"], "steps": progress["total"], "seconds_left": job["seconds_left"],
+        "stages": [{"stage": each["title"], "done": each["done"], "of": each["total"], "unit": each["unit"][1]}
+                   for each in progress["stages"]],
+        **({"waits_because": progress["wait_reason"]} if progress["wait_reason"] else {}),
     }
 
 
@@ -1737,7 +1795,8 @@ def item_for_model(item: dict[str, Any], every: bool) -> dict[str, Any]:
     return {
         "name": name, "state": item["state"].replace("_", " "),
         **({"document_id": item["asset"]} if item.get("asset") else {}),
-        **({"reason": reason} if item["state"] in ("failed", "needs_review") else {}),
+        **({"reason": reason} if item["state"] in ("failed", "needs_review") or
+           (item["state"] == "skipped" and item.get("code") in MODEL_REASONS) else {}),
     }
 
 
@@ -1950,11 +2009,63 @@ async def propose_job_action(box: Toolbox, arguments: dict[str, Any], _notify: N
     detail = {"start": f"{about['items']} items", "retry": f"{again} item{'' if again == 1 else 's'}",
               "resume": f"{counts.get('stopped', 0)} stopped items"}.get(action)
     proposal = {"job": number, "job_id": job["id"], "name": name, "action": action, "verb": verb,
-                "revision": job["revision"], "detail": detail}
+                "revision": job["revision"], "detail": detail,
+                # The user must see the whole overview first, or what Retry may send.
+                **({"look_first": True} if job.get("look_first") and action in ("start", "retry") else {})}
     return {
         "job_proposal": proposal, "job_state": about["state"],
         "note": "Shown to the user with a button and Cancel. Nothing changes until the user clicks it.",
     }, f"{verb} job #{number}{f' ({detail})' if detail else ''}"
+
+
+async def prepare_analysis_job(box: Toolbox, arguments: dict[str, Any], _notify: Notify, question: Question | None,
+                               call_id: str | None) -> Outcome:
+    """Makes a job that scans and then waits for Start. The app shows its overview in the chat."""
+    if box.jobs is None or question is None:
+        raise ToolError("Background jobs are not available.")
+    number = await asyncio.to_thread(
+        box.analysis.prepare, box.jobs, arguments, "chat", question.request_id, question.session, call_id, question.model)
+    job = await asyncio.to_thread(box.jobs.read, number)
+    return {
+        "prepared_job": {"job": number, "job_id": job["id"]}, "operation": arguments.get("operation"),
+        "state": job["state"].replace("_", " "),
+        "note": "The chat shows the overview of the job, with Start and Cancel, as soon as the documents are scanned. "
+                "Nothing is read by a model and nothing changes until the user clicks Start. Say in one sentence what "
+                "the job will do, and don't do its work yourself.",
+    }, f"Job #{number}: {job['title']}"
+
+
+def analysis_properties(_box: Toolbox) -> dict[str, Any]:
+    """What prepare_analysis_job takes, with the operations of this version."""
+    offered = list(analysis_operations.OPERATIONS.values())
+    options: dict[str, Any] = {}
+    for operation in offered:
+        for name, option in operation.options.items():
+            about = f"{option.title} ({operation.name}; default {json.dumps(option.default)})"
+            options[name] = {"type": "boolean" if option.kind == "flag" else "string", "description": about,
+                             **({"enum": list(option.choices)} if option.kind == "choice" else {})}
+    return {
+        "operation": {"type": "string", "enum": [each.name for each in offered],
+                      "description": "; ".join(f"{each.name}: {each.about}" for each in offered)},
+        "scope": {
+            "type": "object", "description": "Exactly one of these. library only when the user says the whole library.",
+            "properties": {
+                "collection_id": {"type": "string", "description": "The whole ID of a collection, for all its documents"},
+                "documents": {"type": "array", "items": {"type": "string"},
+                              "description": "Documents, such as ['3f0c1a2b_v1']"},
+                "library": {"type": "boolean", "description": "true for every document of the library"},
+            },
+        },
+        "options": {"type": "object", "properties": options, "description": "Only what the user asked for"},
+        **({"parts": {
+            "type": "object", "description": "Only some parts, such as {'kind': 'picture', 'select': 'all'} or, for one "
+                                             "document, {'kind': 'picture', 'numbers': [1, 6]}",
+            "properties": {"kind": {"type": "string", "enum": sorted({each.parts for each in offered if each.parts})},
+                           "select": {"type": "string", "enum": ["all"]},
+                           "numbers": {"type": "array", "items": {"type": "integer"}}},
+        }} if any(each.parts for each in offered) else {}),
+        "dry_run": {"type": "boolean", "description": "true to only show the overview, without Start"},
+    }
 
 
 async def propose_collection_change(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
@@ -2372,6 +2483,18 @@ TOOLS = {tool.name: tool for tool in (
             "action": {"type": "string", "enum": list(JOB_ACTIONS)},
         },
         ("job", "action"), (), propose_job_action,
+    ),
+    Tool(
+        "prepare_analysis_job", "Prepare an analysis job",
+        "Prepares a background job that asks a model about many documents. It waits for Start.",
+        "Prepare a background job that reads many documents with a model: a whole collection, some documents or the "
+        "library. Use it when the user asks for a job, for work in the background, or for the same work on more than a "
+        "few documents. The user sees an overview with the documents, the model and the most requests, and starts it "
+        "there. It changes nothing by itself. Don't read the documents one by one instead, and don't make the changes "
+        "of the job yourself. For this collection, use the collection_id of the user's screen.",
+        {}, ("scope", "operation"), (), prepare_analysis_job,
+        offered=lambda box: box.analysis is not None and bool(analysis_operations.OPERATIONS),
+        live_properties=analysis_properties, asks=True,
     ),
     Tool(
         "identify", "Identify an ID", "Tells what an ID is: a job, a collection, a document, a table or a session.",

@@ -13,7 +13,8 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import document_metadata, job_names, models, paths, services, speed, tools
+from earth_explorer import analysis_operations, document_metadata, job_names, models, paths, services, speed, tools
+from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
 from earth_explorer.documents import archive_for_viewer, page_thumbnail
@@ -73,9 +74,11 @@ async def lifespan(app: FastAPI):
         app.state.library_reconvert = LibraryReconvert(app.state.library_add)
         # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
         app.state.toolbox.worker = app.state.library_add.worker
-        app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind],
-                              speed.SpeedFile(), job_names.name_for, slots)
-        app.state.toolbox.jobs = app.state.jobs
+        app.state.analysis = AnalysisJobs(app.state.assets, app.state.toolbox.library)
+        app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind,
+                                          app.state.analysis.kind], speed.SpeedFile(), job_names.name_for, slots)
+        app.state.analysis.jobs = app.state.toolbox.jobs = app.state.jobs
+        app.state.toolbox.analysis = app.state.analysis
         # Downloads and originals of jobs that ended before this start go to the trash.
         app.state.library_add.tidy(app.state.jobs)
         app.state.jobs.start_runner()
@@ -507,6 +510,23 @@ def list_jobs(request: Request, kind: str | None = None, cursor: str | None = No
     return {"result": request.app.state.jobs.list_page(kind, cursor, limit, hidden)}
 
 
+@app.get("/api/jobs/operations")
+def list_operations() -> dict[str, Any]:
+    """What the analysis jobs of this version can do, for the form in Jobs. Empty when there is nothing yet."""
+    return {"result": {"operations": analysis_operations.described()}}
+
+
+@app.post("/api/jobs/analysis")
+def prepare_analysis(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """The form in Jobs: {"request_id", "request", "session"}. The same request_id with the same request answers with
+    the job that it made first."""
+    session = payload.get("session")
+    number = request.app.state.analysis.prepare(
+        request.app.state.jobs, payload.get("request"), "jobs", payload.get("request_id"),
+        session if isinstance(session, str) else None)
+    return {"result": {"job": number}}
+
+
 @app.get("/api/jobs/{reference}")
 def read_job(request: Request, reference: str) -> dict[str, Any]:
     return {"result": request.app.state.jobs.read(job_number(request, reference))}
@@ -540,18 +560,26 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
         kind.select(jobs, number, payload.get("selection"))
     elif action in ("cancel", "stop"):
         getattr(jobs, action)(number)
-    elif action in ("resume", "retry"):
-        getattr(jobs, action)(number)
+    elif action == "resume":
+        jobs.resume(number)
+    elif action == "retry":
+        # approval: what the button said, for a job whose Retry sends requests to a model.
+        jobs.retry(number, payload.get("approval"))
+    elif action == "look_again":
+        jobs.look_again(number, payload.get("revision"))
     else:
-        raise AppError("Choose start, select, cancel, stop, resume, retry or hide.")
+        raise AppError("Choose start, select, look_again, cancel, stop, resume, retry or hide.")
     return {"result": jobs.read(number)}
 
 
 @app.post("/api/chat")
 async def chat(request: Request, payload: dict[str, Any]) -> StreamingResponse:
     name = str(payload.get("model") or "")
+    # The session and the question, from the desktop app: it knows which window asks.
+    session, request_id = payload.get("session"), payload.get("request_id")
     events = models.chat(
         request.app.state.client, request.app.state.toolbox, name, payload.get("messages"), payload.get("screen"),
+        session if isinstance(session, str) else None, request_id if isinstance(request_id, str) else None,
     )
     return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
 

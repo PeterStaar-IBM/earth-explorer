@@ -350,6 +350,91 @@ Which document a source belongs to. The same content from two places is one docu
 | `asset_id` | The document |
 | `unbound` | When the source moved to another document, or empty. Index `source_bindings_open` allows one open binding for each source; `source_bindings_by_asset` finds the sources of a document |
 
+### `analysis_requests`
+
+What a job that asks a model about documents was asked for, one row for each job (`analysis_jobs.py`). `origin`, `request_id` and `intent` are unique together, so the same request finds its job again.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no` | Primary key, the job |
+| `origin` | `chat` or `jobs` (the form) |
+| `request_id` | A UUID from the app: the question in the chat, or one use of the form. Never from a model |
+| `intent` | SHA-256 of the request with its defaults filled in |
+| `call_id` | The tool call that asked, or empty |
+| `operation`, `operation_revision` | What it does (`analysis_operations.py`), and the revision that the overview was made with |
+| `index_revision` | How the places in documents were counted (`REVISION` in `document_index.py`) |
+| `request` | JSON: scope, options, parts, models and `dry_run` |
+| `routes` | JSON: for each part of the operation its model, why it is that one, where it runs, and a digest of its address. Never a key |
+| `basis` | SHA-256 of the operation and its models. Index `analysis_requests_by_basis` finds earlier jobs whose times can be compared |
+
+### `analysis_sources`
+
+The versions that a job reads, written down when it is asked for.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `position` | Primary key |
+| `asset_id`, `number` | The version, once in a job. No foreign key. Index `analysis_sources_by_asset` finds the jobs that use a document |
+| `title` | Its title then |
+| `sha256` | Of its DCLX file. Another file is not read. Empty for a table |
+| `baseline` | JSON: the metadata that the operation may change, with the latest change of each field |
+| `excluded` | Why it is not read, or empty |
+
+### `document_analysis_items`
+
+One row for each document of such a job, beside its row in `job_items`.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal` | Primary key |
+| `position` | The document in `analysis_sources` |
+| `coverage` | JSON: what of it can be read, and what not. Empty when it is skipped |
+
+### `analysis_units`
+
+The steps of a document, with their answers. A step with an answer is not asked for again.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal`, `position` | Primary key: the document, and the step in it. Index `analysis_units_by_state` counts them |
+| `stage` | The stage of the operation, such as `read`, or `finish` |
+| `key`, `label` | Its name in the document, unique there, and for people |
+| `selector` | JSON: what it reads |
+| `state` | `waiting`, `answered` (the answer is kept, the document is not saved yet), `done`, `failed`, or `excluded` (no longer wanted) |
+| `run_revision`, `generation` | The run and the attempt of the document that settled it |
+| `result` | JSON: the answer, after its check |
+| `seconds` | How long it took, without waiting for its turn |
+| `code`, `reason` | Why it failed |
+| `updated` | When it changed |
+
+### `analysis_runs`
+
+What was approved: one row for Start, and one for each Retry.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `run_revision` | Primary key |
+| `documents` | How many documents it was approved for |
+| `max_calls` | The most requests that it may send |
+| `calls` | Those that it took, counted before each is sent. One that the server turned away for its rate limit is given back |
+| `approved` | When |
+
+### `analysis_calls`
+
+Every request that was sent to a model, also without an answer. Never what was asked or said.
+
+| Column | Meaning |
+| --- | --- |
+| `call_no` | Primary key |
+| `job_no`, `ordinal`, `position` | The step. Index `analysis_calls_by_unit` counts its requests |
+| `run_revision`, `generation` | The run and the attempt of the document |
+| `role` | The part of the operation whose model it asked |
+| `repair` | 1 when it asks again after an answer that could not be used |
+| `started`, `ended` | When. Index `analysis_calls_open` has those without an end |
+| `outcome` | `answered`, `invalid` (an answer that could not be used), `limited` (turned away), `failed`, or `uncertain`: sent, and nobody knows whether it was answered and paid for |
+| `code`, `status` | Why, and the HTTP status |
+| `seconds`, `input_tokens`, `output_tokens` | How long it took, and what the server counted |
+
 ## Jobs
 
 Background work of all kinds, such as adding a folder to the library. Written by `Jobs` (`jobs.py`). Each job waits for **Start** after its scan; see [the plan of the library](https://github.com/PeterStaar-IBM/earth-explorer/blob/main/.plans/completed/2026-12-25-library-add-v2.md), §5.

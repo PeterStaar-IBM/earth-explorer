@@ -21,7 +21,7 @@ import httpx
 from earth_explorer import paths, screen_context, services
 from earth_explorer.model_slots import Endpoint, slots
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
-from earth_explorer.tools import Toolbox
+from earth_explorer.tools import Question, Toolbox
 from earth_explorer.trace import listening, trace_entry
 
 LOCAL_SERVERS = (
@@ -936,6 +936,7 @@ async def stream_turn(
 
 async def run_tool(
     toolbox: Toolbox, call: dict[str, Any], result: dict[str, str], images: list[dict[str, str]], sees_images: bool,
+    question: Question | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Runs one tool call, passes on its events while it runs, and stores the answer for the model.
 
@@ -953,7 +954,7 @@ async def run_tool(
     async def work() -> tuple[str, str, bool, str | None]:
         try:
             with listening(lambda entry: events.put_nowait({"trace": entry})):
-                return await toolbox.run(function["name"], function["arguments"], events.put_nowait)
+                return await toolbox.run(function["name"], function["arguments"], events.put_nowait, question, identifier)
         finally:
             events.put_nowait(None)
 
@@ -1026,19 +1027,21 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> Asy
 
 
 async def chat(
-    client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any, screen: Any = None
+    client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any, screen: Any = None,
+    session: str | None = None, request_id: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yields events while the model thinks, writes and uses tools. Trace events are for the session log.
 
     screen is what the user has open left of the chat (screen_context.py), such as {"v": 1, "view": "library",
-    "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}. The last event has
-    the new messages, which belong in the next request.
+    "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}. session and request_id come from the app: the
+    open session, and this question. The last event has the new messages, which belong in the next request.
     """
     global questions_asked
     conversation = check_messages(messages)
     server, model, level, tools, minutes = find_model(name, toolbox)
     most_steps = tool_steps(read_document()[1])
     questions_asked += 1
+    question = Question(name, session, request_id or str(uuid4()))
     if not tools:
         # The session may have used tools before, with another model.
         conversation = [
@@ -1084,9 +1087,11 @@ async def chat(
         if not turn.calls:
             break
         images: list[dict[str, str]] = []
+        # All calls are looked at before the first one runs.
+        question.asked_for([call["function"]["name"] for call in turn.message["tool_calls"]])
         for call in turn.message["tool_calls"]:
             result: dict[str, str] = {}
-            async for event in run_tool(toolbox, call, result, images, sees_images):
+            async for event in run_tool(toolbox, call, result, images, sees_images, question):
                 yield event
             history.append(result)
         if images:

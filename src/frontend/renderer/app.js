@@ -410,6 +410,13 @@ async function boot() {
           chatForm.requestSubmit();
         }
       },
+      onJobCard: (conversation, bubble, number, restored) => {
+        if (!restored) {
+          conversation.started = true;
+        }
+        showJobCard(conversation, bubble, number, restored);
+      },
+      onShowJob: showJob,
       home: () => homeFolder, screen: whatIsOnScreen,
     });
     open.set(session.id, session);
@@ -685,22 +692,38 @@ async function boot() {
     }
   }
 
+  function showJob(number) {
+    layout.showView("jobs");
+    jobPanel.open(number).catch(showError);
+  }
+
+  // The cards of each job, to follow it again when it goes on.
+  const jobCards = new Map();
+
+  function showJobCard(conversation, bubble, number, restored = false) {
+    const card = createJobCard({
+      bubble, call, number, restored,
+      record: (entry) => conversation.record(entry),
+      onShow: showJob,
+      onLibrary: showLibrary,
+      onEnd: refreshLibrary,
+    });
+    jobCards.set(number, [...(jobCards.get(number) ?? []), card]);
+  }
+
+  function followJob(job) {
+    if (job.state === "running") {
+      jobCards.get(job.number)?.forEach((card) => card.follow());
+    }
+  }
+
   // Files and folders for the library, from /library add, Add files… or a drop. The job follows in the chat.
   async function addToLibrary(request) {
     const conversation = active;
     const { job } = await call("addFiles", { ...request, session: conversation.id });
     // Adding files changes the library, so the session gets its file, with the documents that the job adds.
     conversation.started = true;
-    createJobCard({
-      bubble: conversation.addBubble("", "bot"), call, number: job,
-      record: (entry) => conversation.record(entry),
-      onShow: (number) => {
-        layout.showView("jobs");
-        jobPanel.open(number).catch(showError);
-      },
-      onLibrary: showLibrary,
-      onEnd: refreshLibrary,
-    });
+    showJobCard(conversation, conversation.addBubble("", "bot"), job);
   }
 
   // /library reconvert: a job that waits for Start, with its card in the chat.
@@ -708,16 +731,7 @@ async function boot() {
     const conversation = active;
     const { job } = await call("reconvert", { ...documentRequest(text, true), session: conversation.id });
     conversation.started = true;
-    createJobCard({
-      bubble: conversation.addBubble("", "bot"), call, number: job,
-      record: (entry) => conversation.record(entry),
-      onShow: (number) => {
-        layout.showView("jobs");
-        jobPanel.open(number).catch(showError);
-      },
-      onLibrary: showLibrary,
-      onEnd: refreshLibrary,
-    });
+    showJobCard(conversation, conversation.addBubble("", "bot"), job);
   }
 
   // /library delete: what would move to the trash, and a confirmation in the chat.
@@ -731,7 +745,7 @@ async function boot() {
         ? ` Used in ${item.sessions.length === 1 ? "1 session" : `${item.sessions.length} sessions`}: ${item.sessions.map((session) => `“${session.summary ?? session.started}”`).join(", ")}.` : "";
       const collections = item.collections.length
         ? ` In ${item.collections.length === 1 ? "1 collection" : `${item.collections.length} collections`}: ${item.collections.map(({ name }) => `“${name}”`).join(", ")}.` : "";
-      const busy = item.busy ? ` Job ${item.busy} writes to it now.` : "";
+      const busy = item.busy ? ` Job ${item.busy} uses it now.` : "";
       return `“${item.title}” (${item.id.slice(0, 8)}), ${what}, ${formatSize(item.bytes)}.${used}${collections}${busy}`;
     });
     const busy = documents.find((item) => item.busy)?.busy;
@@ -781,11 +795,23 @@ async function boot() {
     return (await call("job", wanted)).number;
   }
 
-  // A change from the chat: Start needs the revision of the overview, so the view shows it first.
+  // A change from the chat: Start needs the revision of the overview, so the view shows it first. A job that sends
+  // documents to a model starts only when that overview was on screen, and its Retry only from its button.
   async function changeJob(action, text) {
     const number = await jobNumber(text);
     const job = await call("job", number);
+    if (action === "start" && job.look_first && job.state === "waiting_for_start" && !sawOverview(job)) {
+      showJob(number);
+      addMessage(`The overview of job #${number} is open: it says what is read, and by which model. Start it there, or type /jobs start ${number} again.`);
+      return;
+    }
+    if (action === "retry" && job.retry) {
+      showJob(number);
+      addMessage(`Job #${number} is open: ${retryLabel(job.retry)}. Click it there.`);
+      return;
+    }
     const changed = await call("changeJob", action, number, job.revision);
+    followJob(changed);
     addMessage(jobLine(changed));
     if (!jobsView.classList.contains("hidden-view")) {
       await jobPanel.open(number);
@@ -876,6 +902,7 @@ async function boot() {
     call,
     // A done item of a library job opens its document.
     onOpenItem: (item) => openDocument(item.asset),
+    onChange: followJob,
   });
   const panel = createModelPanel({
     element: modelsView,

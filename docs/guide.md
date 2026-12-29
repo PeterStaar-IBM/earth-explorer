@@ -36,7 +36,9 @@ Jobs work in the background. `/settings` says how much they do at the same time,
 - **Agents** is how many items a model works on at the same time, in all jobs. The default is 16. With a model that runs elsewhere it can be much higher than the threads, because an agent mostly waits.
 - **A server on this computer gets one request of the jobs at a time,** and your questions in the chat go first. For another number, edit the server in `/model`: **Requests of jobs at the same time**.
 
-A change counts at once. With fewer agents, those that are working finish first. Today the jobs of the library convert documents, which has its own limits, so agents have no work yet.
+A change counts at once. With fewer agents, those that are working finish first. Today the jobs of the library convert documents, which has its own limits, so agents have no work yet: they are for the [jobs that ask a model about documents](#jobs-that-ask-a-model-about-documents).
+
+When a server answers that it gets too many requests, the jobs wait as long as it asks, and then send it half as many at the same time. The number goes up again with each round that works.
 
 **Tasks** in `/model` chooses the model for work that the app asks for by itself. It is the chat's model, unless you choose another for all tasks or for one. If a chosen model is gone, the panel says so, and no other model takes its place. So far there is one task: **Name jobs** gives a new job a short name. It only uses a model that runs on this computer, so that the names of your files don't leave it.
 
@@ -152,6 +154,19 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 - **A restart doesn't lose work.** A job that was running continues where it was, and an item that was saved is not saved again.
 - **Clear finished jobs** hides them from the view. The jobs stay in the catalogue.
 - A model can see the jobs and why items failed (`list_jobs`). It can propose to start, stop or retry one (`propose_job_action`), but only your click on its button does it.
+- A document that a running job writes to or reads can't go to the trash. Stop the job first, or wait.
+
+### Jobs that ask a model about documents
+
+This version has everything such a job needs, but no analysis to choose yet: the first one, metadata and references, is the next step. Until then, neither the chat nor Jobs offers one. This is how they work:
+
+- **You ask once,** in the chat ("do … for this collection, as a job") or with **Analyse documents** in Jobs. The job writes down the exact versions of the documents. What you add to the collection later is not read, and asking the same thing twice in one question makes one job.
+- **The overview says what Start allows:** the documents, and those that are left out with the reason; the model, why it is that one, and whether it runs on this computer or where the text is sent; how many requests it needs, and the most that it may send; and what it writes. Until Start, no model reads anything. If something changed since then, such as a new version or another model, Start says so, and **Look again** makes a new overview.
+- **Only the overview starts it.** `/jobs start` and a proposal in the chat open the overview first, if it was not on screen.
+- **The bar counts steps,** such as the parts of a long document, and says what is read now and the time left. The time comes from the steps that are done, so at first it says "estimating the time".
+- **Stop, Resume and a restart** keep every answer. They never send more than Start allowed.
+- **Retry** asks again for what failed, and its button says what that allows: "Retry 3 documents · up to 24 requests". A document of which a step fails is left as it was.
+- **A job stops by itself** when its server doesn't take the key, doesn't have the model, or fails five times in a row for the same reason. It says why, and **Resume** goes on.
 
 ## Sessions
 

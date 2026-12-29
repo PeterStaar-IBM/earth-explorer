@@ -1,0 +1,383 @@
+"""The requests of the analysis jobs to models, within what was approved (plan of the analysis jobs, §5.1–5.2).
+
+Before each request: the job still runs, the document is still wanted, the model is still the one that the overview
+named, and there is a request left of the approved ones. It is written down before it is sent, so that no restart
+forgets it. Afterwards: a server that is busy is asked again later, with fewer requests at the same time; one that is
+gone, or that doesn't take the key, stops the job with the reason instead of failing every document.
+
+What a document or a model says is only data: an answer counts when the check of its step takes it.
+"""
+
+import asyncio
+import json
+import re
+import sqlite3
+import time
+from collections.abc import Callable
+from contextlib import suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any
+
+import httpx
+
+from earth_explorer import models
+from earth_explorer.analysis_operations import Stage, digest
+from earth_explorer.jobs import ItemFailed, Jobs
+from earth_explorer.model_slots import Endpoint
+from earth_explorer.settings import AppError
+from earth_explorer.store.database import now
+
+# After so many failures in a row for the same reason, a job stops.
+SAME_FAILURES = 5
+# The wait before a step is asked for again: three times as long after each failure.
+RETRY_SECONDS = 5.0
+# A server may turn a step away so often, and ask to wait so long, before the job stops.
+MOST_REFUSALS = 10
+LONGEST_WAIT = 900.0
+CONNECT_SECONDS = 15.0
+MAX_ANSWER_BYTES = 4 * 1024 * 1024
+# Of an answer that could not be used, when it is asked for again.
+SHOWN_ANSWER = 4_000
+
+
+class Unusable(Exception):
+    """An answer that a step can't use. The reason goes back to the model once, so it says what to change."""
+
+
+class StepFailed(Exception):
+    """One step that failed for good, with the reason for people. Its document goes on with its other steps."""
+
+    def __init__(self, reason: str, code: str) -> None:
+        super().__init__(reason)
+        self.reason, self.code = reason, code
+
+
+class Halt(Exception):
+    """Nothing more can be sent: the job stops with this reason."""
+
+
+@dataclass(frozen=True)
+class Route:
+    """The model for a part of an operation, as the overview showed it."""
+    role: str
+    name: str
+    level: str | None
+    # Why this model: request, task, default or chat.
+    reason: str
+    # Whether it runs on this computer, and else where: the host of its server.
+    here: bool
+    server: str
+    host: str
+    # Of the address, the model and where it runs: never the key.
+    fingerprint: str
+
+
+def route_of(role: str, chosen: models.TaskModel) -> Route:
+    here = models.runs_here(chosen.server, chosen.model)
+    return Route(role, chosen.name, chosen.level, chosen.reason, here, chosen.server.name, chosen.server.address[0],
+                 digest([chosen.server.url, chosen.model, here]))
+
+
+class Routes:
+    """The models as models.yaml has them now, read again only when the file changed."""
+
+    def __init__(self) -> None:
+        self.read: tuple[Any, list[models.Server]] | None = None
+
+    def servers(self) -> list[models.Server]:
+        try:
+            about = models.models_file().stat()
+            stamp = (about.st_mtime_ns, about.st_size, about.st_ino)
+        except OSError:
+            stamp = None
+        if self.read is None or self.read[0] != stamp:
+            self.read = (stamp, models.parse_document(models.read_document()[1])[0])
+        return self.read[1]
+
+    def find(self, route: Route) -> tuple[models.Server, str]:
+        """The server and the model of a route. Raises AppError when it is not the one that was approved."""
+        found = models.resolve(self.servers(), route.name)
+        if not found:
+            raise AppError(f"The model {route.name} is no longer in /model.")
+        if route_of(route.role, models.TaskModel(*found, route.name, None, "")).fingerprint != route.fingerprint:
+            raise AppError(f"The model {route.name} has another address than the overview showed.")
+        return found
+
+
+@dataclass
+class Step:
+    """What is asked for now: one step of a document, in one attempt."""
+    job_no: int
+    ordinal: int
+    position: int
+    generation: int
+    run_revision: int
+    stage: Stage
+    route: Route
+    # How long it waited for its turn, and when its request was sent.
+    waited: float = 0.0
+    sent: float | None = None
+
+
+@dataclass
+class Answer:
+    text: str
+    call_no: int
+    seconds: float
+    input_tokens: int | None
+    output_tokens: int | None
+    cut_off: bool
+
+
+def characters(messages: list[dict[str, Any]]) -> int:
+    """The text of the messages. Images are counted by their step."""
+    return sum(len(message["content"]) if isinstance(message["content"], str) else
+               sum(len(part.get("text", "")) for part in message["content"]) for message in messages)
+
+
+def json_of(text: str) -> Any:
+    """The JSON of an answer, also between ``` or after a sentence."""
+    fenced = re.search(r"```(?:json)?\s*\n(.*?)```", text, re.DOTALL)
+    body = (fenced[1] if fenced else text).strip()
+    starts = [place for place in (body.find("{"), body.find("[")) if place >= 0]
+    if not starts:
+        raise Unusable("Answer with JSON only.")
+    try:
+        return json.JSONDecoder().raw_decode(body[min(starts):])[0]
+    except (ValueError, RecursionError) as error:
+        raise Unusable("The JSON is not valid. Answer with valid JSON only.") from error
+
+
+def asked_wait(response: httpx.Response) -> float | None:
+    """Retry-After: seconds or a date."""
+    value = response.headers.get("retry-after", "").strip()
+    if re.fullmatch(r"\d{1,9}(\.\d+)?", value):
+        return float(value)
+    with suppress(TypeError, ValueError):
+        return max(0.0, (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
+    return None
+
+
+class Caller:
+    def __init__(self, routes: Routes, wanted: Callable[[sqlite3.Connection, int, int], None]) -> None:
+        self.routes = routes
+        # Raises ItemFailed when the document of an item is no longer to be read.
+        self.wanted = wanted
+        # The last failures in a row, by job and server: their code, and how many.
+        self.trouble: dict[tuple[int, str], tuple[str, int]] = {}
+
+    def forget(self, job_no: int) -> None:
+        for key in [key for key in self.trouble if key[0] == job_no]:
+            del self.trouble[key]
+
+    # The book of requests
+
+    def reserve(self, db: sqlite3.Connection, step: Step, repair: bool, made: list[int]) -> None:
+        """Takes one of the approved requests, if this attempt may still send one."""
+        row = db.execute("SELECT j.state AS job, i.state AS item, i.generation FROM jobs j JOIN job_items i USING (job_no) "
+                         "WHERE i.job_no = ? AND i.ordinal = ?", (step.job_no, step.ordinal)).fetchone()
+        if tuple(row) != ("running", "running", step.generation):
+            raise ItemFailed("Stopped.", "stopped")
+        self.wanted(db, step.job_no, step.ordinal)
+        sent = db.execute(
+            "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
+            "AND repair = ? AND outcome IS NOT 'limited'",
+            (step.job_no, step.ordinal, step.position, step.run_revision, repair)).fetchone()[0]
+        if sent >= (step.stage.repairs if repair else step.stage.tries):
+            raise StepFailed(f"It was asked for {sent} {'time' if sent == 1 else 'times'}, without an answer to use.", "tries")
+        if not db.execute("UPDATE analysis_runs SET calls = calls + 1 WHERE job_no = ? AND run_revision = ? "
+                          "AND calls < max_calls", (step.job_no, step.run_revision)).rowcount:
+            raise StepFailed("All approved requests were sent.", "no_calls_left")
+        made.append(db.execute(
+            "INSERT INTO analysis_calls (job_no, ordinal, position, run_revision, generation, role, repair, started) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING call_no",
+            (step.job_no, step.ordinal, step.position, step.run_revision, step.generation, step.route.role, repair,
+             now())).fetchone()[0])
+
+    @staticmethod
+    def settle(db: sqlite3.Connection, call_no: int, outcome: str, code: str | None = None, status: int | None = None,
+               answer: Answer | None = None) -> None:
+        row = db.execute(
+            "UPDATE analysis_calls SET ended = ?, outcome = ?, code = ?, status = ?, seconds = ?, input_tokens = ?, "
+            "output_tokens = ? WHERE call_no = ? RETURNING job_no, run_revision",
+            (now(), outcome, code, status, answer and answer.seconds, answer and answer.input_tokens,
+             answer and answer.output_tokens, call_no)).fetchone()
+        if outcome == "limited":
+            db.execute("UPDATE analysis_runs SET calls = calls - 1 WHERE job_no = ? AND run_revision = ?", tuple(row))
+
+    @staticmethod
+    def give_back(db: sqlite3.Connection, call_no: int) -> None:
+        """A request that was written down and never sent."""
+        row = db.execute("DELETE FROM analysis_calls WHERE call_no = ? RETURNING job_no, run_revision", (call_no,)).fetchone()
+        db.execute("UPDATE analysis_runs SET calls = calls - 1 WHERE job_no = ? AND run_revision = ?", tuple(row))
+
+    @staticmethod
+    def recover(db: sqlite3.Connection) -> None:
+        """At start: a request without an end may have been answered. It stays counted."""
+        db.execute("UPDATE analysis_calls SET ended = ?, outcome = 'uncertain', code = 'app_stopped' WHERE ended IS NULL",
+                   (now(),))
+
+    # Asking
+
+    async def ask(self, jobs: Jobs, step: Step, messages: list[dict[str, Any]], read: Callable[[str], Any]) -> Any:
+        """What read makes of the answer. read raises Unusable for one that can't be used, which is asked for again."""
+        if characters(messages) > step.stage.input_characters:
+            raise StepFailed("It is longer than one request may be.", "too_large")
+        asked, repair = messages, False
+        while True:
+            answer = await self.send(jobs, step, asked, repair)
+            try:
+                if answer.cut_off:
+                    raise Unusable("The answer was too long and was cut off. Answer shorter.")
+                value = read(answer.text)
+            except Unusable as error:
+                await jobs.record(jobs.catalogue.write, lambda db: self.settle(
+                    db, answer.call_no, "invalid", "cut_off" if answer.cut_off else "invalid", answer=answer))
+                if repair or not step.stage.repairs:
+                    raise StepFailed("The model gave no answer that can be used.", "invalid") from error
+                repair = True
+                asked = [*messages, {"role": "assistant", "content": answer.text[:SHOWN_ANSWER] or "(empty)"},
+                         {"role": "user", "content": f"This answer can't be used. {error}"[:1000]}]
+                continue
+            await jobs.record(jobs.catalogue.write, lambda db: self.settle(db, answer.call_no, "answered", answer=answer))
+            return value
+
+    async def send(self, jobs: Jobs, step: Step, messages: list[dict[str, Any]], repair: bool) -> Answer:
+        def find() -> tuple[models.Server, str, Endpoint, dict[str, str]]:
+            server, model = self.routes.find(step.route)
+            return server, model, models.endpoint_of(server, model), server.headers
+
+        began = time.monotonic()
+        try:
+            endpoint = (await jobs.record(find))[2]
+            async with jobs.slots.job(endpoint):
+                # Its turn can come much later: the settings are read again.
+                server, model, _, headers = await jobs.record(find)
+                step.waited += time.monotonic() - began
+                return await self.post(jobs, step, server, model, endpoint, headers, messages, repair)
+        except AppError as error:
+            raise Halt(f"{error} Nothing more was sent. Set it back in /model and resume, or ask for a new job.") from error
+
+    async def post(self, jobs: Jobs, step: Step, server: models.Server, model: str, endpoint: Endpoint,
+                   headers: dict[str, str], messages: list[dict[str, Any]], repair: bool) -> Answer:
+        body: dict[str, Any] = {"model": model, "messages": messages, "stream": False, "max_tokens": step.stage.output_tokens}
+        if step.route.level and models.EFFORTS[step.route.level]:
+            body["reasoning_effort"] = models.EFFORTS[step.route.level]
+        made: list[int] = []
+        settled = False
+
+        async def settle(*about: Any, **more: Any) -> None:
+            nonlocal settled
+            settled = True
+            await jobs.record(jobs.catalogue.write, lambda db: self.settle(db, made[0], *about, **more))
+
+        sent = False
+        try:
+            await jobs.record(jobs.catalogue.write, lambda db: self.reserve(db, step, repair, made))
+            step.sent, sent = time.monotonic(), True
+            try:
+                async with asyncio.timeout(step.stage.timeout):
+                    status, content, wait = await self.exchange(jobs, server, headers, body)
+            except TimeoutError:
+                await settle("uncertain", "timeout")
+                raise await self.failed(jobs, step, endpoint, "timeout", f"{server.name} took too long to answer.") from None
+            except httpx.ConnectError:
+                await settle("failed", "unreachable")
+                raise await self.failed(jobs, step, endpoint, "unreachable", f"{server.name} could not be reached.") from None
+            except httpx.HTTPError:
+                await settle("uncertain", "connection")
+                raise await self.failed(jobs, step, endpoint, "unreachable", f"The connection to {server.name} broke.") from None
+            seconds = time.monotonic() - step.sent
+            if status == 429 or (status == 503 and wait is not None):
+                await settle("limited", "rate_limited", status)
+                raise await self.turned_away(jobs, step, endpoint, wait)
+            if not 200 <= status < 300:
+                await settle("failed", "server_error" if status >= 500 or status == 408 else "refused", status)
+                raise await self.failed(jobs, step, endpoint, *self.reason_of(status, server, step.route))
+            self.trouble.pop((step.job_no, endpoint.key), None)
+            jobs.slots.went_well(endpoint)
+            try:
+                payload = json.loads(content)
+                choice, usage = payload["choices"][0], payload.get("usage") or {}
+                text = models.split_thinking(choice["message"].get("content") or "")[1].strip()
+                tokens = [value if type(value := usage.get(name)) is int else None
+                          for name in ("prompt_tokens", "completion_tokens")]
+                answer = Answer(text, made[0], seconds, *tokens, choice.get("finish_reason") == "length")
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
+                await settle("invalid", "invalid", status)
+                raise await self.failed(jobs, step, endpoint, "invalid", f"{server.name} sent something that is no answer.") from None
+            # Settled by ask, once the answer was looked at.
+            settled = True
+            return answer
+        finally:
+            step.sent = None
+            if made and not settled:
+                # Stopped: a request that was on its way may still be answered, and paid for.
+                await jobs.record(jobs.catalogue.write, lambda db: self.settle(db, made[0], "uncertain", "stopped")
+                                  if sent else self.give_back(db, made[0]))
+
+    @staticmethod
+    async def exchange(jobs: Jobs, server: models.Server, headers: dict[str, str],
+                       body: dict[str, Any]) -> tuple[int, bytes, float | None]:
+        """Sends one request: the status, the answer and Retry-After. An answer that is too large breaks off."""
+        content = bytearray()
+        async with jobs.client.stream("POST", f"{server.url}/chat/completions", headers=headers, json=body,
+                                      follow_redirects=False, timeout=httpx.Timeout(None, connect=CONNECT_SECONDS)) as response:
+            async for part in response.aiter_bytes():
+                content += part
+                if len(content) > MAX_ANSWER_BYTES:
+                    raise httpx.ReadError("The answer is too large.")
+            return response.status_code, bytes(content), asked_wait(response)
+
+    @staticmethod
+    def reason_of(status: int, server: models.Server, route: Route) -> tuple[str, str]:
+        if status in (401, 403):
+            return "key_rejected", f"{server.name} doesn't accept the key."
+        if status == 402:
+            return "no_credit", f"{server.name} says that it must be paid first."
+        if status == 404:
+            return "no_model", f"{server.name} doesn't have {route.name}."
+        if 300 <= status < 400:
+            return "moved", f"{server.name} sends to another address, which the overview didn't show."
+        if status >= 500 or status == 408:
+            return "server_error", f"{server.name} had an error ({status})."
+        return "refused", f"{server.name} refused the request ({status})."
+
+    # What follows from a failure
+
+    async def failed(self, jobs: Jobs, step: Step, endpoint: Endpoint, code: str, reason: str) -> Exception:
+        """What to raise: the job stops, the step fails for good, or it is asked for again after a while."""
+        if code in ("key_rejected", "no_credit", "no_model", "moved"):
+            return Halt(f"{reason} Nothing more was sent. Look at it in /model, then resume.")
+        key = (step.job_no, endpoint.key)
+        last, count = self.trouble.get(key, (code, 0))
+        self.trouble[key] = (code, count + 1 if last == code else 1)
+        if self.trouble[key][1] >= SAME_FAILURES:
+            return Halt(f"{reason} This happened {SAME_FAILURES} times in a row, so nothing more was sent. Resume tries again.")
+
+        def failures(db: sqlite3.Connection) -> int:
+            return db.execute(
+                "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
+                "AND repair = 0 AND outcome IS NOT 'limited'",
+                (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
+
+        count = await jobs.record(jobs.catalogue.write, failures)
+        if code == "refused" or count >= step.stage.tries:
+            return StepFailed(reason, code)
+        return ItemFailed(reason, code, after=RETRY_SECONDS * 3 ** max(0, count - 1))
+
+    async def turned_away(self, jobs: Jobs, step: Step, endpoint: Endpoint, wait: float | None) -> Exception:
+        def refusals(db: sqlite3.Connection) -> int:
+            return db.execute(
+                "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
+                "AND outcome = 'limited'", (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
+
+        count = await jobs.record(jobs.catalogue.write, refusals)
+        seconds = max(1.0, wait if wait is not None else RETRY_SECONDS * 2 ** min(count - 1, 5))
+        if seconds > LONGEST_WAIT or count > MOST_REFUSALS:
+            return Halt(f"{endpoint.name} takes no more requests now" + (
+                f", and asks to wait {round(seconds / 60)} min." if seconds > LONGEST_WAIT else ".") + " Resume later.")
+        jobs.slots.slow_down(endpoint, seconds)
+        return ItemFailed(f"{endpoint.name} asked to wait.", "rate_limited", after=seconds)

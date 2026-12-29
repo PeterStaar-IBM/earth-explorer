@@ -1,0 +1,229 @@
+"""What the analysis jobs can do with documents (plan of the analysis jobs, §3.1): the operations, and the check of a
+request for one.
+
+An operation says which documents and options it takes, its stages with the most that each request may read and write,
+how a document becomes steps, and what one step does. It is offered only when it is in OPERATIONS. A request can choose
+among what the operation has, and nothing else: no other fields, tools, paths or servers.
+"""
+
+import hashlib
+import json
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from earth_explorer.settings import AppError
+
+SCOPES = ("collection_id", "documents", "library")
+MOST_DOCUMENTS = 2000
+MOST_PARTS = 500
+FULL_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# The role of a stage that writes the result: write_model chooses its model, and model that of all others.
+WRITE = "write"
+
+
+@dataclass(frozen=True)
+class Option:
+    """A choice of a request: flag (true or false), choice (one of choices) or text."""
+    kind: str
+    title: str
+    default: Any = None
+    choices: tuple[str, ...] = ()
+    # The most characters of a text.
+    longest: int = 500
+
+    def checked(self, name: str, value: Any) -> Any:
+        if self.kind == "flag" and isinstance(value, bool):
+            return value
+        if self.kind == "choice" and isinstance(value, str) and value in self.choices:
+            return value
+        if self.kind == "text" and isinstance(value, str) and len(value.strip()) <= self.longest:
+            return " ".join(value.split()) or None
+        wanted = {"flag": "true or false", "choice": f"one of {', '.join(self.choices)}",
+                  "text": f"text of at most {self.longest} characters"}[self.kind]
+        raise AppError(f"{name} is {wanted}.")
+
+
+@dataclass(frozen=True)
+class Stage:
+    """Steps of the same kind, with the limits of each. role: the part whose model it asks, or None for a step that
+    this computer does without a model."""
+    name: str
+    # "Reading references", and what a step is: ("window", "windows").
+    title: str
+    unit: tuple[str, str]
+    role: str | None = "read"
+    # Of one request: the characters that it sends, the tokens that it may answer with, and the seconds that it may take.
+    input_characters: int = 60_000
+    output_tokens: int = 8_000
+    timeout: float = 180.0
+    # How often a step is asked for when the server fails, and how often again when its answer can't be used.
+    tries: int = 3
+    repairs: int = 1
+    # How long a step takes, when that is known before the first one.
+    seconds: float | None = None
+
+    @property
+    def most_calls(self) -> int:
+        """The most requests for one step in one run."""
+        return self.tries + self.repairs if self.role else 0
+
+
+# The last step of a document with several steps: its result is put together and saved.
+FINISH = Stage("finish", "Finishing", ("document", "documents"), None, seconds=0.2)
+
+
+@dataclass(frozen=True)
+class Unit:
+    """One step of a document. key names it in the document, whatever else the document has."""
+    key: str
+    stage: str
+    label: str
+    selector: dict[str, Any] = field(default_factory=dict)
+
+
+class Skip(Exception):
+    """A document that the operation has nothing to do for, with the reason for people and a code."""
+
+    def __init__(self, reason: str, code: str = "nothing_to_do") -> None:
+        super().__init__(reason)
+        self.reason, self.code = reason, code
+
+
+@dataclass(frozen=True)
+class Operation:
+    name: str
+    title: str
+    about: str
+    # Raised with each change of its prompts, its steps or its checks: answers of another revision are not mixed.
+    revision: int
+    stages: tuple[Stage, ...]
+    # The steps of a document (index, request, source), or Skip. Runs in a thread, before Start: it asks no model.
+    units: Callable[[Any, dict[str, Any], dict[str, Any]], list[Unit]]
+    # One step: asks with the Context of its document (analysis_jobs.py), and returns the checked answer as JSON values.
+    run: Callable[[Any, Unit], Awaitable[Any]]
+    # In a thread, after all steps: puts the answers together, and saves them.
+    finish: Callable[[Any, list[Any]], None] = lambda context, results: None
+    # What it writes, for the overview.
+    writes: str = "Nothing is changed in the library."
+    scopes: tuple[str, ...] = SCOPES
+    options: dict[str, Option] = field(default_factory=dict)
+    # The kind of element that parts can choose, such as picture.
+    parts: str | None = None
+    # The metadata that it may change: a change of one of them before Start asks for another look.
+    fields: tuple[str, ...] = ()
+    # The most seconds for one document.
+    deadline: float = 3600.0
+
+    def stage(self, name: str) -> Stage:
+        return next(stage for stage in (*self.stages, FINISH) if stage.name == name)
+
+    @property
+    def roles(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(stage.role for stage in self.stages if stage.role))
+
+
+# The operations that this version offers, by name.
+OPERATIONS: dict[str, Operation] = {}
+
+
+def install(operation: Operation) -> None:
+    """Offers an operation, and the choice of its models in /model."""
+    from earth_explorer import models  # It needs the tools, which need this.
+
+    OPERATIONS[operation.name] = operation
+    models.TASKS[operation.name] = models.Task(
+        operation.title, operation.about, operation.roles if len(operation.roles) > 1 else ())
+
+
+def described() -> list[dict[str, Any]]:
+    """The operations for the form in Jobs."""
+    return [{
+        "name": each.name, "title": each.title, "about": each.about, "writes": each.writes, "scopes": list(each.scopes),
+        "parts": each.parts,
+        "options": [{"name": name, "kind": option.kind, "title": option.title, "default": option.default,
+                     "choices": list(option.choices)} for name, option in each.options.items()],
+    } for each in OPERATIONS.values()]
+
+
+def only(value: Any, where: str, allowed: tuple[str, ...]) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise AppError(f"{where} is an object.")
+    unknown = sorted(str(name) for name in set(value) - set(allowed))
+    if unknown:
+        raise AppError(f"{where} has no {', '.join(unknown)[:200]}. It has {', '.join(allowed) or 'nothing to choose'}.")
+    return value
+
+
+def checked_scope(scope: Any, operation: Operation) -> dict[str, Any]:
+    """The scope alone, before anything is looked up. Its documents stay as they were given."""
+    only(scope, "scope", operation.scopes)
+    if len(scope) != 1:
+        raise AppError(f"scope has exactly one of {', '.join(operation.scopes)}.")
+    [(kind, value)] = scope.items()
+    if kind == "library":
+        if value is not True:
+            raise AppError("library is true, for every document of the library.")
+    elif kind == "collection_id":
+        value = value.strip().lower() if isinstance(value, str) else ""
+        if not FULL_ID.fullmatch(value):
+            raise AppError("collection_id is the whole ID of a collection. list_collections shows it.")
+    elif not isinstance(value, list) or not 1 <= len(value) <= MOST_DOCUMENTS or \
+            not all(isinstance(item, str) and item.strip() for item in value):
+        raise AppError(f"documents is a list of 1 to {MOST_DOCUMENTS} documents, such as ['3f0c1a2b_v1'].")
+    return {kind: value}
+
+
+def checked_parts(parts: Any, operation: Operation, scope: dict[str, Any]) -> dict[str, Any] | None:
+    if parts is None:
+        return None
+    if not operation.parts:
+        raise AppError(f"{operation.title} takes whole documents, without parts.")
+    only(parts, "parts", ("kind", "select", "numbers"))
+    if parts.get("kind") != operation.parts:
+        raise AppError(f"The parts of {operation.title} are of the kind {operation.parts}.")
+    if ("numbers" in parts) == ("select" in parts):
+        raise AppError("parts has either select or numbers.")
+    if "select" in parts:
+        if parts["select"] != "all":
+            raise AppError("select is all.")
+        return {"kind": operation.parts, "select": "all"}
+    numbers = parts["numbers"]
+    if not isinstance(numbers, list) or not 1 <= len(numbers) <= MOST_PARTS or \
+            not all(type(number) is int and number >= 1 for number in numbers) or len(set(numbers)) != len(numbers):
+        raise AppError(f"numbers is a list of 1 to {MOST_PARTS} different numbers from 1.")
+    if len(scope.get("documents", [])) != 1:
+        raise AppError("numbers names parts of one document: give one document.")
+    return {"kind": operation.parts, "numbers": sorted(numbers)}
+
+
+def checked(request: Any) -> dict[str, Any]:
+    """The request with its defaults filled in, always in the same form. Raises AppError for anything else."""
+    only(request, "The request", ("scope", "operation", "options", "parts", "model", "write_model", "dry_run"))
+    operation = OPERATIONS.get(request.get("operation")) if isinstance(request.get("operation"), str) else None
+    if not operation:
+        raise AppError(f"operation is one of {', '.join(OPERATIONS)}." if OPERATIONS else
+                       "This version of Earth Explorer has no analysis yet.")
+    given = only(request.get("options") or {}, "options", tuple(operation.options))
+    options = {name: option.checked(name, given[name]) if given.get(name) is not None else option.default
+               for name, option in operation.options.items()}
+    dry_run = request.get("dry_run")
+    if dry_run is not None and not isinstance(dry_run, bool):
+        raise AppError("dry_run is true or false.")
+    chosen = {}
+    for name in ("model", "write_model"):
+        value = request.get(name)
+        if value is None:
+            continue
+        roles = [role for role in operation.roles if (role == WRITE) == (name == "write_model")]
+        if not roles or not isinstance(value, str) or not value.strip():
+            raise AppError(f"{operation.title} has no {name} to choose." if not roles else f"{name} is the name of a model.")
+        chosen |= dict.fromkeys(roles, value.strip())
+    scope = checked_scope(request.get("scope"), operation)
+    return {"operation": operation.name, "scope": scope, "options": options,
+            "parts": checked_parts(request.get("parts"), operation, scope), "models": chosen, "dry_run": bool(dry_run)}
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()

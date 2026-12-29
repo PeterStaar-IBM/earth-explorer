@@ -2,7 +2,7 @@
 // Sessions that aren't on screen keep working, and are up to date when they are shown again.
 function createConversation({
   id, title = null, started = false, call, debug, onChange, onMap, onTable, onDocument, onChart, onCollection,
-  onLibraryChanged, onContinue, home = () => "", screen = () => null,
+  onLibraryChanged, onContinue, onJobCard, onShowJob, home = () => "", screen = () => null,
 }) {
   const element = document.createElement("section");
   element.className = "chat-log";
@@ -193,6 +193,12 @@ function createConversation({
           open.textContent = "Open document";
           open.addEventListener("click", () => onDocument?.(output.document_id));
           step.append(open);
+        } else if (Number.isInteger(output?.prepared_job?.job)) {
+          // A job that the model prepared: its overview, with Start and Cancel. A restored step finds the job again,
+          // and prepares and starts nothing.
+          const card = document.createElement("div");
+          step.append(card);
+          onJobCard?.(conversation, card, output.prepared_job.job, restored);
         } else if (output?.job_proposal && Number.isInteger(output.job_proposal.job)) {
           step.append(drawJobProposal(output.job_proposal, restored));
         } else if (Array.isArray(output?.proposal?.members)) {
@@ -277,7 +283,8 @@ function createConversation({
 
   // An action on a job that a model proposed: nothing changes until the button is clicked. Start sends the revision
   // of the overview that the model read, so a job whose overview changed since then is not started.
-  function drawJobProposal({ job, name, action, verb, revision, detail }, restored) {
+  // look_first: the user must see the whole overview, or what Retry sends, so the button opens the job instead.
+  function drawJobProposal({ job, name, action, verb, revision, detail, look_first: lookFirst }, restored) {
     const box = document.createElement("div");
     box.className = "collection-proposal";
     const label = `${verb} job #${job} “${name}”${detail ? ` (${detail})` : ""}`;
@@ -286,6 +293,14 @@ function createConversation({
     if (restored) {
       actions.className = "model-detail";
       actions.textContent = `Proposed: ${label}.`;
+      return box;
+    }
+    if (lookFirst) {
+      const look = document.createElement("button");
+      look.type = "button";
+      look.textContent = `Look at job #${job} “${name}”`;
+      look.addEventListener("click", () => onShowJob?.(job));
+      actions.append(look, ` ${verb} is there.`);
       return box;
     }
     const apply = document.createElement("button");

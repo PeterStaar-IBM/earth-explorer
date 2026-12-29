@@ -89,12 +89,14 @@ def last_name(locator: str) -> str:
 
 
 class ItemFailed(Exception):
-    """One item that could not be done. retry: try again later. review: it changed since Start."""
+    """One item that could not be done. retry: try again later. review: it changed since Start. after: go on with it
+    after so many seconds, however often: its kind counts. skipped: it is no longer wanted."""
 
     def __init__(self, reason: str, code: str = "failed", retry: bool = False, review: bool = False,
-                 worker_stopped: bool = False) -> None:
+                 worker_stopped: bool = False, after: float | None = None, skipped: bool = False) -> None:
         super().__init__(reason)
         self.reason, self.code, self.retry, self.review, self.worker_stopped = reason, code, retry, review, worker_stopped
+        self.after, self.skipped = after, skipped
 
 
 @dataclass
@@ -153,6 +155,18 @@ class Kind:
     # How far a job is, for its progress bar: {"unit", "done", "total", "seconds_left", "current"}, or None to count
     # the items.
     progress: Callable[[sqlite3.Connection, int], dict[str, Any] | None] | None = None
+    # Before Start, outside its transaction: returns what checks in the transaction that the overview still holds.
+    starting: Callable[[int], Callable[[sqlite3.Connection], None]] | None = None
+    # The same before Resume and Retry, with the states of the items to run again and what the user approved.
+    resuming: Callable[[int, tuple[str, ...], Any], Callable[[sqlite3.Connection], None]] | None = None
+    # What Retry would run again and at most send, for its button. Kinds that have it approve no other Retry.
+    retry_offer: Callable[[sqlite3.Connection, int], dict[str, Any] | None] | None = None
+    # Looks up again what an overview is about, for a new overview (Jobs.look_again).
+    look_again: Callable[[sqlite3.Connection, int], None] | None = None
+    # At start, in the transaction of recover: what the kind has of its own to repair.
+    recover: Callable[[sqlite3.Connection], None] | None = None
+    # The user must have seen the overview itself before Start: a name and a count are not enough.
+    look_first: bool = False
 
 
 @dataclass
@@ -396,6 +410,9 @@ class Jobs:
                 if (job_no, ordinal) in self.running or not kind.ready(db, job_no, ordinal):
                     continue
                 endpoint = kind.endpoint(db, job_no, ordinal) if lane == "model" else None
+                if endpoint and (pause := self.slots.pause(endpoint)):
+                    self.waiting[job_no] = f"{endpoint.name} asked to wait {round(pause) or 1} s."
+                    continue
                 if endpoint and asked.get(endpoint.key, 0) >= self.slots.limit(endpoint):
                     self.waiting[job_no] = f"{endpoint.name} takes {self.slots.limit(endpoint)} at a time."
                     continue
@@ -490,6 +507,18 @@ class Jobs:
         # Not in the threads of /settings: they can all be busy.
         await self.loop.run_in_executor(None, self.ended, running, outcome, failure)
 
+    async def record(self, change: Callable[..., Any], *values: Any) -> Any:
+        """A short change or look in the catalogue for a model item, outside the event loop and the threads of
+        /settings. It ends before the item does, also when that is told to stop meanwhile."""
+        future = self.loop.run_in_executor(None, change, *values)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            if not future.done():
+                await asyncio.wait([future])
+                future.exception()
+            raise
+
     async def local(self, work: Callable[..., Any], *values: Any) -> Any:
         """Work of a model item on this computer, such as reading a document: in the threads of /settings."""
         return await asyncio.wrap_future(self.pool.submit(work, *values))
@@ -526,6 +555,10 @@ class Jobs:
             state, reason, code = "done", None, None
         elif job_state == "stopped" or item.stopped.is_set():
             state, reason, code = "stopped", "Stopped.", "stopped"
+        elif failure.skipped:
+            state, reason, code = "skipped", failure.reason, failure.code
+        elif failure.after is not None:
+            state, reason, code = "retry_wait", failure.reason, failure.code
         elif failure.review:
             state, reason, code = "needs_review", failure.reason, failure.code
         elif failure.worker_stopped and row["attempts"] < MAX_WORKER_STOPS:
@@ -534,7 +567,8 @@ class Jobs:
             state, reason, code = "retry_wait", failure.reason, failure.code
         else:
             state, reason, code = "failed", failure.reason, failure.code
-        retry_at = later(timedelta(seconds=0 if failure and failure.worker_stopped else 60 * row["attempts"])) \
+        retry_at = later(timedelta(seconds=failure.after if failure.after is not None else
+                                   0 if failure.worker_stopped else 60 * row["attempts"])) \
             if state == "retry_wait" else None
         db.execute(
             "UPDATE job_items SET state = ?, reason = ?, error_code = ?, retry_at = ?, lease_until = NULL, updated = ? "
@@ -542,7 +576,7 @@ class Jobs:
         )
         db.execute(
             "UPDATE job_attempts SET ended = ?, outcome = ?, message = ? WHERE job_no = ? AND ordinal = ? AND generation = ?",
-            (now(), "done" if state == "done" else "stopped" if state == "stopped" else "failed", reason,
+            (now(), "done" if state == "done" else "stopped" if state in ("stopped", "skipped") else "failed", reason,
              item.job_no, item.ordinal, item.generation),
         )
         self.end_if_finished(db, item.job_no)
@@ -672,14 +706,20 @@ class Jobs:
                            "WHERE job_no = ? AND ordinal = ?", (state, stamp, row["job_no"], row["ordinal"]))
             for number in completed:
                 self.end_if_finished(db, number)
+            for kind in self.kinds.values():
+                if kind.recover:
+                    kind.recover(db)
             for (job_no,) in db.execute("SELECT job_no FROM jobs WHERE state = 'scanning'").fetchall():
-                # The scan starts from the beginning: what it found before is forgotten.
-                for table in self.kind_tables(db, job_no):
-                    db.execute(f"DELETE FROM {table} WHERE job_no = ?", (job_no,))
-                db.execute("DELETE FROM job_items WHERE job_no = ?", (job_no,))
+                self.forget_scan(db, job_no)
             pages.raise_revision(db, "jobs")
 
         self.catalogue.write(change)
+
+    def forget_scan(self, db: sqlite3.Connection, job_no: int) -> None:
+        """The scan starts from the beginning: what it found before is forgotten."""
+        for table in self.kind_tables(db, job_no):
+            db.execute(f"DELETE FROM {table} WHERE job_no = ?", (job_no,))
+        db.execute("DELETE FROM job_items WHERE job_no = ?", (job_no,))
 
     def kind_tables(self, db: sqlite3.Connection, job_no: int) -> list[str]:
         """The tables of a kind that hold one row for each item: <kind>_items, if it exists."""
@@ -748,13 +788,41 @@ class Jobs:
 
         return self.catalogue.write(run)
 
+    def kind_of(self, job_no: Any) -> Kind | None:
+        with self.catalogue.reading() as db:
+            return self.kinds.get(self.job_row(db, job_no)["kind"])
+
+    def look_again(self, job_no: int, revision: Any) -> None:
+        """A new overview of a job that waits for Start, of what is there now. It needs another look, and Start."""
+        kind = self.kind_of(job_no)
+        if not kind or not kind.look_again:
+            raise AppError(f"Job #{job_no} can't be looked at again. Cancel it, and ask for it again.")
+
+        def change(db: sqlite3.Connection) -> None:
+            job = self.job_row(db, job_no)
+            if job["state"] != "waiting_for_start" or revision != job["revision"]:
+                raise AppError(f"Job #{job_no} changed since it was shown. Look at it again.")
+            self.forget_scan(db, job_no)
+            kind.look_again(db, job_no)
+            change_job(db, job_no, state="scanning", revision=job["revision"] + 1, expires=None, message=None)
+
+        self.catalogue.write(change)
+        self.wake()
+
     def start(self, job_no: int, revision: Any) -> None:
+        kind = self.kind_of(job_no)
+        check = kind.starting(job_no) if kind and kind.starting else None
+
         def change(db: sqlite3.Connection) -> None:
             job = self.job_row(db, job_no)
             if job["state"] != "waiting_for_start":
                 raise AppError(f"Job #{job_no} can't start: it is {job['state'].replace('_', ' ')}.")
             if revision != job["revision"]:
                 raise AppError("The overview changed since it was shown. Look at it again, then start.")
+            if job["expires"] and job["expires"] < now():
+                raise AppError(f"Job #{job_no} waited for Start for too long. Ask for it again.")
+            if check:
+                check(db)
             db.execute("UPDATE job_items SET state = 'waiting', updated = ? WHERE job_no = ? AND state = 'planned'",
                        (now(), job_no))
             change_job(db, job_no, state="running", started=now(), approved_revision=revision, expires=None)
@@ -792,6 +860,20 @@ class Jobs:
                 pass
         self.wake()
 
+    def halt(self, job_no: int, message: str) -> None:
+        """Stops a job that can't go on, such as when its server is gone, with the reason. Requests that are on their
+        way may still end; Resume goes on with the rest."""
+        def change(db: sqlite3.Connection) -> None:
+            if self.job_row(db, job_no)["state"] != "running":
+                return
+            db.execute("UPDATE job_items SET state = 'stopped', reason = 'Stopped.', error_code = 'stopped', "
+                       "retry_at = NULL, updated = ? WHERE job_no = ? AND state IN ('waiting', 'retry_wait')",
+                       (now(), job_no))
+            change_job(db, job_no, state="stopped", ended=now(), message=message[:500])
+
+        self.catalogue.write(change)
+        self.wake()
+
     @contextmanager
     def side_effect(self, item: Item) -> Iterator[None]:
         """Around each step of an item that changes something outside it: an upload, a binding, a version, a
@@ -809,8 +891,11 @@ class Jobs:
         """How many items of a job were told to stop, and have not ended yet."""
         return sum(number == job_no and running.item.stopped.is_set() for (number, _), running in list(self.running.items()))
 
-    def resume(self, job_no: int, states: tuple[str, ...] = ("stopped",)) -> int:
-        """Runs again the items in these states: stopped (resume) or failed (retry). Returns how many."""
+    def resume(self, job_no: int, states: tuple[str, ...] = ("stopped",), approval: Any = None) -> int:
+        """Runs again the items in these states: stopped (resume) or failed (retry). Returns how many. approval: what
+        the button said that Retry may do (Kind.retry_offer)."""
+        kind = self.kind_of(job_no)
+        check = kind.resuming(job_no, states, approval) if kind and kind.resuming else None
         # An item that is still ending would end as stopped in a job that runs again, and be left out.
         deadline = time.monotonic() + SETTLE
         while self.stopping(job_no):
@@ -822,10 +907,10 @@ class Jobs:
             job = self.job_row(db, job_no)
             if job["state"] in ("scanning", "waiting_for_start", "dry_run", "cancelled"):
                 raise AppError(f"Job #{job_no} has not started.")
-            if "needs_review" in states:
-                kind = self.kinds[job["kind"]]
-                if kind.before_retry:
-                    kind.before_retry(db, job_no)
+            if check:
+                check(db)
+            if "needs_review" in states and kind and kind.before_retry:
+                kind.before_retry(db, job_no)
             marks = ", ".join("?" for _ in states)
             count = db.execute(
                 f"UPDATE job_items SET state = 'waiting', reason = NULL, error_code = NULL, updated = ? "
@@ -833,15 +918,17 @@ class Jobs:
             if not count and job["state"] != "running":
                 raise AppError(f"Job #{job_no} has no {' or '.join(states)} items.")
             if count:
-                change_job(db, job_no, state="running", ended=None)
+                change_job(db, job_no, state="running", ended=None, message=None)
             return count
 
         count = self.catalogue.write(change)
         self.wake()
         return count
 
-    def retry(self, job_no: int) -> int:
-        return self.resume(job_no, ("failed", "needs_review"))
+    def retry(self, job_no: int, approval: Any = None) -> int:
+        kind = self.kind_of(job_no)
+        # What was approved is requests for what failed. An item to review needs a decision, not another try.
+        return self.resume(job_no, ("failed",) if kind and kind.retry_offer else ("failed", "needs_review"), approval)
 
     def hide_finished(self, kind: str | None = None) -> int:
         def change(db: sqlite3.Connection) -> int:
@@ -865,6 +952,11 @@ class Jobs:
         open_count = sum(counts.get(state, 0) for state in OPEN_ITEMS)
         at_once = self.speed.agents if kind and kind.run_async else CONVERSIONS["worker"]
         lanes = max(1, min(at_once, open_count)) if open_count else 1
+        progress = kind.progress(db, job["job_no"]) if kind and kind.progress else None
+        left = round(seconds[0] * open_count / lanes) if seconds[0] and open_count else None
+        # A job that counts its steps knows its time, or says that it doesn't.
+        if progress and progress["unit"] == "steps":
+            left = progress["seconds_left"]
         return {
             "number": job["job_no"], "id": job["job_id"], "name": job["name"], "kind": job["kind"], "kind_title": kind.title if kind else job["kind"],
             "items_name": list(kind.items) if kind else ["item", "items"], "state": job["state"], "title": job["title"],
@@ -872,8 +964,8 @@ class Jobs:
             "revision": job["revision"], "expires": job["expires"], "message": job["message"],
             "hidden": job["hidden"] is not None, "counts": counts, "stopping": self.stopping(job["job_no"]),
             "total": sum(count for state, count in counts.items() if state != "skipped"),
-            "seconds_left": round(seconds[0] * open_count / lanes) if seconds[0] and open_count else None,
-            "progress": kind.progress(db, job["job_no"]) if kind and kind.progress else None,
+            "seconds_left": left, "progress": progress, "look_first": bool(kind and kind.look_first),
+            "retry": kind.retry_offer(db, job["job_no"]) if kind and kind.retry_offer else None,
         }
 
     def read(self, job_no: Any) -> dict[str, Any]:

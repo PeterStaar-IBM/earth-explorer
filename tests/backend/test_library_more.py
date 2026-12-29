@@ -202,7 +202,7 @@ class LibraryMoreTest(unittest.TestCase):
         notes = self.library_file("md")
         job_no = self.reconverting.create(self.jobs, {"ids": [notes["id"][:8]]})
         self.jobs.wait(job_no)
-        with self.assertRaisesRegex(AppError, f"Job #{job_no} writes to"):
+        with self.assertRaisesRegex(AppError, f"Job #{job_no} uses"):
             self.assets.delete_documents([notes["id"][:8]])
         self.jobs.cancel(job_no)
         self.assertEqual(self.assets.delete_documents([notes["id"][:8]]), 1)
@@ -231,7 +231,7 @@ class LibraryMoreTest(unittest.TestCase):
         other = self.library_file("docx")
         job_no = self.reconverting.create(self.jobs, {"ids": [other["id"][:8]]})
         self.jobs.wait(job_no)
-        with self.assertRaisesRegex(AppError, f"Job #{job_no} writes to"):
+        with self.assertRaisesRegex(AppError, f"Job #{job_no} uses"):
             delete_document(request, {"id": other["id"], "version": 1})
         self.jobs.cancel(job_no)
         with mock.patch("earth_explorer.main.asset_page", return_value={"result": "page"}):

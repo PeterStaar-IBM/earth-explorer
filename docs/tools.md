@@ -25,6 +25,7 @@ Type `/tools` to see what a model can do:
 | `list_jobs` | Shows the background jobs, the documents they made, and why items failed. It only reads |
 | `edit_document_metadata` | Sets or removes the title and metadata of documents, never their content |
 | `propose_job_action` | Proposes to start, cancel, stop, resume or retry a job. Only you can do it |
+| `prepare_analysis_job` | Prepares a background job that asks a model about many documents. Only you can start it. Offered once this version has an analysis to choose |
 | `identify` | Tells what an ID is: a job, a collection, a document, a table or a session. It only reads |
 | `list_collections` | Shows the collections, with their descriptions and topics. It only reads |
 | `propose_collection_description` | Drafts the description and topics of a collection. Only you can save it |
@@ -47,7 +48,7 @@ Good to know:
 | `query_wikidata` | Wikidata | – |
 | `search_web` | Web search | – |
 | `read_webpage` | Web pages | – |
-| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `edit_document_metadata`, `propose_job_action`, `identify`, `list_collections`, `propose_collection_description`, `propose_collection_change`, `clear_map` | – | – |
+| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `edit_document_metadata`, `propose_job_action`, `prepare_analysis_job`, `identify`, `list_collections`, `propose_collection_description`, `propose_collection_change`, `clear_map` | – | – |
 
 ## Wikidata queries
 
@@ -72,5 +73,7 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 You can name anything by its ID in the chat: the full UUID of a job, a collection, a document, a table or a session, its first 8 characters (as the lists show), a reference such as `3f0c1a2b_v1`, or a job number such as `#3`. `identify` tells the model what it is and which tool to use next; it reads only the catalogue, and gives titles and names, never paths.
 
 `list_jobs` shows the model the latest 20 jobs with their number, UUID, name and counts. For one job, by its number, UUID or the first 8 characters of its UUID, it shows the failed items with their reasons, or with `items` all, every item with its state and the document it made, 100 at a time. It can't start, stop or change a job by itself: `propose_job_action` proposes to start, cancel, stop, resume or retry one, by its number or UUID, and the chat shows it with a button, such as **Retry job #2 “…” (7 items)**, and **Cancel**. Only the button does it, as **Start** or `/jobs` would; a start uses the overview that the model read, so a job whose overview changed since is not started. Ask, for example, "retry the failed files of job f7970126". It gives names, never paths or keys. A title or an item is only its last name: "~/clients/papers and 2 more" becomes "papers and 2 more", and `https://example.org/files/notes.md?token=…` becomes "notes.md". A reason is a fixed text for each kind of failure, such as "Docling could not convert this file.", and a message is one that the app writes itself, such as "Nothing to do.". The text of an error can hold a path, an address or a key, so only you see it, in `/jobs`.
+
+`prepare_analysis_job` takes an `operation`, a `scope` (one of `collection_id`, `documents` or `library`), its `options`, and nothing else. The chat shows the overview of the job, with **Start** and **Cancel**. An answer that prepares a job can't also change metadata itself: `edit_document_metadata` is refused in it. Which session and question asked comes from the app, not from the model. See [Jobs that ask a model about documents](guide.md#jobs-that-ask-a-model-about-documents).
 
 A test checks that every tool of `src/backend/earth_explorer/tools.py` is in this document (`tests/backend/test_docs.py`). To add a tool, see [development.md](development.md#add-a-tool).

@@ -102,7 +102,7 @@ class FakeToolbox:
     def describe(self, _name, _arguments):
         return "Read document", "picture 1 of Survey of the Tarim Basin"
 
-    async def run(self, _name, _arguments, _notify):
+    async def run(self, _name, _arguments, _notify, _question, _call_id):
         return json.dumps({"picture": 1, "caption": "Figure 1: Location map."}), "Picture 1", True, IMAGE
 
 

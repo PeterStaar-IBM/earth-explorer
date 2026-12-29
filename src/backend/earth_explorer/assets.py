@@ -845,7 +845,7 @@ class AssetStore:
         return found
 
     def busy_with(self, asset_id: str) -> str | None:
-        """The job that writes to a document now, such as “#12”, or None."""
+        """The job that writes to a document now, or that reads it for an analysis, such as “#12”, or None."""
         with self.catalogue.reading() as db:
             row = db.execute("""
                 SELECT i.job_no FROM library_add_items i
@@ -856,7 +856,11 @@ class AssetStore:
                 JOIN job_items j ON j.job_no = r.job_no AND j.ordinal = r.ordinal JOIN jobs b ON b.job_no = r.job_no
                 WHERE r.asset_id = ? AND b.state IN ('scanning', 'waiting_for_start', 'running')
                   AND j.state IN ('planned', 'waiting', 'running')
-                LIMIT 1""", (asset_id, asset_id)).fetchone()
+                UNION
+                -- Also a document that was read already: the rest of the job may still need it.
+                SELECT s.job_no FROM analysis_sources s JOIN jobs b USING (job_no)
+                WHERE s.asset_id = ? AND s.excluded IS NULL AND b.state = 'running'
+                LIMIT 1""", (asset_id, asset_id, asset_id)).fetchone()
             return f"#{row[0]}" if row else None
 
     def delete_documents(self, ids: Any, number: Any = None, expected: Any = None) -> int:
@@ -878,7 +882,7 @@ class AssetStore:
             for asset, _ in found:
                 job = self.busy_with(asset["id"])
                 if job:
-                    raise AppError(f"Job {job} writes to “{asset['title']}”. Wait for it, or stop it, and delete then.")
+                    raise AppError(f"Job {job} uses “{asset['title']}”. Wait for it, or stop it, and delete then.")
             moved = 0
             for asset, numbers in found:
                 for version_number in numbers:

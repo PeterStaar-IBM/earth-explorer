@@ -19,7 +19,7 @@ class Toolbox:
     def describe(self, _name, _arguments):
         return "Read document", "part 1"
 
-    async def run(self, _name, _arguments, _notify):
+    async def run(self, _name, _arguments, _notify, _question, _call_id):
         return json.dumps({"part": 1, "text": "…"}), "Part 1", True, None
 
 

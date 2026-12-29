@@ -179,8 +179,10 @@ function startBackend(root, home = dataHome(root)) {
 
   // The result has the new messages. screen: what is open left of the chat (docs/api.md), such as
   // { v: 1, view: "library", mode: "document", status: "ready", document: "3f0c1a2b_v1" }, or null.
-  function chat(model, messages, onEvent, onTrace, stopSignal = signal, screen = null) {
-    return stream("/api/chat", { model, messages, ...(screen ? { screen } : {}) }, stopSignal, onEvent, onTrace);
+  // question: { session, request_id }, from the main process, which knows the session of the window. A job that the
+  // model prepares belongs to them, so that the same question makes it once.
+  function chat(model, messages, onEvent, onTrace, stopSignal = signal, screen = null, question = {}) {
+    return stream("/api/chat", { model, messages, ...(screen ? { screen } : {}), ...question }, stopSignal, onEvent, onTrace);
   }
 
   let currentPreparation = null;
@@ -248,7 +250,10 @@ function startBackend(root, home = dataHome(root)) {
     jobItems: (number, state, cursor) => request(`/api/jobs/${jobNumber(number)}/items?${new URLSearchParams({
       ...(state ? { state } : {}), ...(cursor ? { cursor } : {}),
     })}`),
-    changeJob: (action, job, revision, kind, selection) => request("/api/jobs/change", { action, job, revision, kind, selection }),
+    changeJob: (action, job, revision, kind, selection, approval) =>
+      request("/api/jobs/change", { action, job, revision, kind, selection, approval }),
+    analysisOperations: () => request("/api/jobs/operations"),
+    prepareAnalysis: (body) => request("/api/jobs/analysis", body),
     // Files and folders for the library: a job that scans them and waits for Start.
     addFiles: (body) => request("/api/library/add", body),
     // The session logs. The entries of one session must be sent one after the other: see session-log.js.

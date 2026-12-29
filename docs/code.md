@@ -46,6 +46,10 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, the event loop of the items that ask a model, Stop and the lock around each step that changes the library, and what a restart does |
 | `src/backend/earth_explorer/document_index.py` | The exact places in a document: each heading, text, list item, table cell and picture with its path in the markup, the search for a quote, and what could not be read |
 | `src/backend/earth_explorer/evidence.py` | Evidence: places in versions of documents that were checked against the file, kept once each, and opened again only from the same file |
+| `src/backend/earth_explorer/analysis_operations.py` | What an analysis can do: each operation with its stages, limits and options, and the check of a request for one. Empty so far |
+| `src/backend/earth_explorer/analysis_jobs.py` | The jobs that ask a model about documents: the request and the versions that it means, the scan, the overview, the checks at Start, Resume and Retry, the steps of a document, and the progress |
+| `src/backend/earth_explorer/analysis_calls.py` | Their requests to a model: within what was approved, written down before they are sent, asked again when that helps, and the reasons to stop a job |
+| `src/backend/earth_explorer/analysis_progress.py` | How long the rest of such a job takes, from the times of its steps and how many run at once |
 | `src/backend/earth_explorer/document_metadata.py` | The title and metadata of documents (authors, year, countries, basins…) that a model or the user gives, never their content, with every change kept |
 | `src/backend/earth_explorer/job_names.py` | A name for people for a job: the chat model in use proposes it from the given folder's name and the file names when it runs on this computer (not one of Ollama's cloud models) and the job is not a dry run, or the app says "8 PDFs from update111" |
 | `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
@@ -81,6 +85,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0016_job_names.sql` | A name for people for each job |
 | `src/backend/earth_explorer/store/migrations/0017_document_metadata.sql` | The title and metadata of documents, and their changes |
 | `src/backend/earth_explorer/store/migrations/0018_analysis_evidence.sql` | Exact places in versions of documents, for what jobs will find |
+| `src/backend/earth_explorer/store/migrations/0019_analysis_jobs.sql` | The requests, versions, steps, approved runs and sent requests of the jobs that ask a model about documents |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`
@@ -121,6 +126,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/panels/settings-panel.js` | The Settings view: threads and agents, and what the jobs do now |
 | `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views: one row for each with its switch, as in the Library, and a page for each |
 | `src/frontend/renderer/panels/asset-panel.js` | The Assets view: one row for each table with a ⋯ menu, as in the Library, and the page of a table with its Details |
+| `src/frontend/renderer/panels/analysis-form.js` | The form in Jobs that prepares an analysis, shown when this version has one |
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
 | `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its progress in pages or files and its files as rows of the Library, and Start, Stop, Resume and Retry |
 | `src/frontend/renderer/panels/collection-panel.js` | The Collections view, and the collections and **Add to collection…** of each card |
@@ -133,6 +139,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | File | What it does |
 | --- | --- |
 | `src/scripts/setup.sh` | `npm run setup`: installs everything from the lockfiles; with `-- --pdf` also Docling's models for PDFs and images |
+| `src/scripts/check-analysis.py` | By hand: a whole analysis job with a model server of yours and made-up documents, with Stop, Resume, a failed step and Retry, compared with what its overview and its progress said |
 | `src/scripts/check-agents.py` | By hand: 50 agents on 4 threads with a model server of yours and made-up questions, fewer agents while they run, Stop and Resume |
 | `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |
 | `src/scripts/move-legacy-data.sh` | Moves data from before 25 December 2026 aside (see [data.md](data.md)) |

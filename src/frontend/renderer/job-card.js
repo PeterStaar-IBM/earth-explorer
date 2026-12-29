@@ -1,8 +1,10 @@
 // A job in the chat: its overview with Start and Cancel, then one line that follows it, and one line at its end.
 // The card asks the backend once a second while the job scans, and every 2 seconds after that, until it ends.
-const { createJobCard, endText, jobName, duration } = (() => {
+const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel } = (() => {
   const SCANNING_MS = 1000;
   const WAITING_MS = 2000;
+  // After a question to the backend that failed.
+  const AGAIN_MS = 5000;
   const ENDED = new Set(["dry_run", "done", "done_with_errors", "failed", "stopped", "cancelled"]);
 
   const plural = (count, [one, many]) => `${count.toLocaleString("en")} ${count === 1 ? one : many}`;
@@ -19,6 +21,40 @@ const { createJobCard, endText, jobName, duration } = (() => {
     node.type = "button";
     node.addEventListener("click", onClick);
     return node;
+  }
+
+  // The overviews that were on screen, by job: the revision. Some jobs start only after that (look_first).
+  const overviews = new Map();
+
+  function noteOverview(job) {
+    if (job.state === "waiting_for_start") {
+      overviews.set(job.number, job.revision);
+    }
+  }
+
+  const sawOverview = (job) => overviews.get(job.number) === job.revision;
+
+  // "Retry 3 documents · up to 24 requests"
+  function retryLabel({ documents, calls }) {
+    return `Retry ${plural(documents, ["document", "documents"])} · ${calls ? `up to ${plural(calls, ["request", "requests"])}` : "no new requests"}`;
+  }
+
+  // The end of a job that read documents with a model: "Extract references · Basins: 25 of 27 documents done, 2 failed."
+  function analysisEnd(job) {
+    const { done = 0, failed = 0, needs_review: review = 0, stopped = 0 } = job.counts ?? {};
+    const { total } = job.progress.documents;
+    if (job.state === "stopped") {
+      return `Job #${job.number} stopped: ${done.toLocaleString("en")} of ${plural(total, ["document", "documents"])} done. `
+        + `${job.message ? `${job.message} ` : ""}${stopped ? `/jobs resume ${job.number} goes on.` : ""}`.trim();
+    }
+    if (!total) {
+      return `${job.title}: there is nothing to read. /jobs show ${job.number} says why.`;
+    }
+    const left = total - done - failed - review;
+    return `${job.title}: ${done.toLocaleString("en")} of ${plural(total, ["document", "documents"])} done${[
+      ...(failed ? [`${failed.toLocaleString("en")} failed`] : []), ...(review ? [`${review.toLocaleString("en")} to review`] : []),
+      ...(left > 0 ? [`${left.toLocaleString("en")} left out`] : []),
+    ].map((part) => `, ${part}`).join("")}.${failed ? ` /jobs show ${job.number} says why.` : ""}`;
   }
 
   // The line at the end of a job, for the chat and the session log.
@@ -50,12 +86,18 @@ const { createJobCard, endText, jobName, duration } = (() => {
     const counts = job.counts ?? {};
     const done = counts.done ?? 0;
     const failed = (counts.failed ?? 0) + (counts.needs_review ?? 0);
+    if (job.progress?.unit === "steps" && job.started && ["done", "done_with_errors", "failed", "stopped"].includes(job.state)) {
+      return analysisEnd(job);
+    }
+    if (job.look_first && job.message === "Nothing to do.") {
+      return `${job.title}: there is nothing to read. /jobs show ${job.number} says why.`;
+    }
     const failures = failed ? ` ${plural(failed, ["file", "files"])} failed: /jobs show ${job.number}.` : "";
     switch (job.state) {
       case "cancelled":
         return `Job #${job.number} was cancelled.${job.message && job.message !== "Cancelled." ? ` ${job.message}` : ""}`;
       case "dry_run":
-        return `Dry run #${job.number}: nothing was converted.`;
+        return `Dry run #${job.number}: nothing was ${job.look_first ? "sent or changed" : "converted"}.`;
       case "stopped":
         return `Job #${job.number} stopped: ${done.toLocaleString("en")} done.${failures} /jobs resume ${job.number} goes on.`;
       case "failed":
@@ -96,12 +138,16 @@ const { createJobCard, endText, jobName, duration } = (() => {
 
   // onEnd(job): once, when the job has ended, such as to show its documents in a view that is open.
   // onLibrary: shows the Library, from the link at the end of a job that added documents.
-  function createJobCard({ bubble, call, number, record, onShow, onLibrary = null, onEnd = () => {} }) {
+  // restored: a card of a saved session. A job that ended before says so again, without a new entry in the session.
+  function createJobCard({ bubble, call, number, record, onShow, onLibrary = null, onEnd = () => {}, restored = false }) {
     bubble.classList.add("job-card");
     let timer = null;
     let finished = false;
     // The result line and the links, once the job has ended.
     let ending = [];
+    // An answer that comes after a later one is not drawn.
+    let latest = 0;
+    let quiet = restored;
 
     function schedule(delay) {
       clearTimeout(timer);
@@ -116,6 +162,24 @@ const { createJobCard, endText, jobName, duration } = (() => {
         bubble.append(create("p", "form-error", error.message));
       }
       await update();
+    }
+
+    async function retry(job) {
+      try {
+        await call("changeJob", "retry", number, job.revision, null, null, job.retry);
+      } catch (error) {
+        bubble.append(create("p", "form-error", error.message));
+        return;
+      }
+      await follow();
+    }
+
+    // The job runs again, such as after Resume in the Jobs view.
+    function follow() {
+      finished = false;
+      quiet = false;
+      ending = [];
+      return update();
     }
 
     // The documents that the job made or changed belong to this session, as for web pages that a model read.
@@ -139,15 +203,20 @@ const { createJobCard, endText, jobName, duration } = (() => {
       const text = endText(job);
       const failed = job.state === "failed" || (job.counts?.failed ?? 0) + (job.counts?.needs_review ?? 0) > 0;
       // Documents that the job saved or found: the Library shows them.
-      const added = (job.counts?.done ?? 0) > 0;
+      const added = !job.look_first && (job.counts?.done ?? 0) > 0;
       ending = [
         create("p", `job-end${failed ? " failed" : job.state === "done" ? " ok" : ""}`,
           create("span", "job-mark", failed ? "!" : job.state === "done" ? "✓" : "–"), " ", text),
         create("div", "job-card-links",
           ...(added && onLibrary ? [button("Show in Library", "text-button", () => onLibrary())] : []),
-          button("Details", "text-button", () => onShow(number))),
+          button("Details", "text-button", () => onShow(number)),
+          // The button says what the click approves, and the click sends exactly that.
+          ...(job.retry ? [button(retryLabel(job.retry), "text-button", () => retry(job))] : [])),
       ];
       bubble.append(...ending);
+      if (quiet) {
+        return;
+      }
       record({ type: "app", text });
       if (!document.hasFocus() && typeof Notification === "function") {
         new Notification("Earth Explorer", { body: text });
@@ -169,9 +238,10 @@ const { createJobCard, endText, jobName, duration } = (() => {
       }
       if (job.state === "waiting_for_start") {
         parts.push(create("div", "form-actions",
-          button("Show the files", "secondary", () => onShow(number)),
+          button(job.look_first ? "Show the documents" : "Show the files", "secondary", () => onShow(number)),
           button("Cancel", "secondary", () => act("cancel", job)),
           button("Start", "", () => act("start", job))));
+        noteOverview(job);
       } else if (job.state === "running") {
         // The bar and its line, as in the Jobs view; the title above already names the folder.
         parts.push(progressBlock(job),
@@ -182,11 +252,21 @@ const { createJobCard, endText, jobName, duration } = (() => {
     }
 
     async function update() {
+      latest += 1;
+      const current = latest;
       let job;
       try {
         job = await call("job", number);
       } catch (error) {
-        bubble.replaceChildren(create("p", "form-error", error.message));
+        if (current === latest) {
+          bubble.replaceChildren(create("p", "form-error", error.message));
+          if (!/^There is no job/.test(error.message)) {
+            schedule(AGAIN_MS);
+          }
+        }
+        return;
+      }
+      if (current !== latest) {
         return;
       }
       draw(job);
@@ -196,16 +276,17 @@ const { createJobCard, endText, jobName, duration } = (() => {
         }
         return;
       }
+      quiet = false;
       schedule(job.state === "scanning" ? SCANNING_MS : WAITING_MS);
     }
 
     update();
-    return { stop: () => clearTimeout(timer) };
+    return { stop: () => clearTimeout(timer), follow };
   }
 
-  return { createJobCard, endText, jobName, duration };
+  return { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { createJobCard, endText, jobName, duration };
+  module.exports = { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel };
 }
