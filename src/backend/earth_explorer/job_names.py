@@ -1,6 +1,6 @@
 """A name for a job that people can read, such as "Carbonate reservoir field reports" for the folder update111.
 
-When a scan ends, the chat model in use proposes one, if it runs on this computer and the job is not a dry run, from what
+When a scan ends, the model of the task Name jobs (/model) proposes one, by default the chat model in use, if it runs on this computer and the job is not a dry run, from what
 the job holds: the last name of each folder or file
 that was given, and the names of up to 40 files, never the folders they are in (as everything a model reads of a job,
 review L5). Without a model, or when it doesn't answer, the name says the same in plain words: "8 PDFs from update111".
@@ -16,12 +16,15 @@ from typing import Any
 
 import httpx
 
-from earth_explorer import formats, models, services
+from earth_explorer import formats, models
 from earth_explorer.jobs import last_name
+from earth_explorer.model_slots import slots
 
 MAX_FILES = 40
 MAX_LENGTH = 80
 SECONDS = 60
+# How long a name waits for its turn at the server.
+WAIT_SECONDS = 600
 MAX_TOKENS = 2000
 INSTRUCTIONS = (
     "You name background jobs that add documents to a library. Answer with one short title of at most 8 words that "
@@ -70,18 +73,17 @@ def cleaned(answer: str) -> str | None:
 
 
 async def ask_model(found: dict[str, Any]) -> str | None:
-    """The name that the chat model in use proposes, or None: no model, or no usable answer in time."""
+    """The name that the model of this task proposes, or None: no model, or no usable answer in time."""
     try:
         document = models.read_document()[1]
-        servers, default = models.parse_document(document)
-        chosen = models.resolve(servers, default) if default else None
+        chosen = models.resolve_task(document, "name_jobs")
         if not chosen:
             return None
-        server, model = chosen
+        server, model = chosen.server, chosen.model
         # The names of the files stay on this computer: a chat model elsewhere doesn't get them, even after Start,
         # as nothing in the overview asks for that (implementation review 1). Ollama passes a model whose name ends in
         # "cloud", such as gpt-oss:120b-cloud, on to its own servers, though its address is this computer's.
-        if not services.on_this_computer(server.url) or model.lower().endswith("cloud"):
+        if not models.runs_here(server, model):
             return None
         files = ", ".join(found["files"]) + (f", and {found['count'] - len(found['files'])} more"
                                              if found["count"] > len(found["files"]) else "")
@@ -94,18 +96,27 @@ async def ask_model(found: dict[str, Any]) -> str | None:
         # A server that doesn't know reasoning_effort gets the request again without it.
         body = {"model": model, "messages": messages, "stream": False, "max_tokens": MAX_TOKENS,
                 "reasoning_effort": "low"}
-        async with httpx.AsyncClient() as client:
-            for ask in (body, {key: value for key, value in body.items() if key != "reasoning_effort"}):
-                response = await client.post(f"{server.url}/chat/completions", headers=server.headers, json=ask,
-                                             follow_redirects=False, timeout=SECONDS)
-                if response.status_code != 400:
-                    break
-        if not response.is_success:
-            return None
-        message = response.json()["choices"][0]["message"]
-        return cleaned(message.get("content") or "")
-    except (models.ModelError, httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
+        # A question in the chat goes first, and so does what a job asks the same server.
+        async with asyncio.timeout(WAIT_SECONDS):
+            await slots.enter(models.endpoint_of(server, model), chat=False)
+        try:
+            return await answer_of(server, body)
+        finally:
+            slots.leave(models.endpoint_of(server, model), chat=False)
+    except (models.ModelError, httpx.HTTPError, TimeoutError, KeyError, IndexError, TypeError, ValueError):
         return None
+
+
+async def answer_of(server: models.Server, body: dict[str, Any]) -> str | None:
+    async with httpx.AsyncClient() as client:
+        for ask in (body, {key: value for key, value in body.items() if key != "reasoning_effort"}):
+            response = await client.post(f"{server.url}/chat/completions", headers=server.headers, json=ask,
+                                         follow_redirects=False, timeout=SECONDS)
+            if response.status_code != 400:
+                break
+    if not response.is_success:
+        return None
+    return cleaned(response.json()["choices"][0]["message"].get("content") or "")
 
 
 def name_for(found: dict[str, Any]) -> str:

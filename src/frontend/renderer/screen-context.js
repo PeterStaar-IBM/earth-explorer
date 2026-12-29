@@ -5,7 +5,7 @@
 const screenContext = (() => {
   const VERSION = 1;
   // Every view in index.html. tests/frontend/screen-context.test.js fails when a view there is not here.
-  const SCREEN_VIEWS = ["globe", "models", "services", "tools", "sessions", "jobs", "collections", "library", "assets",
+  const SCREEN_VIEWS = ["globe", "models", "services", "tools", "settings", "sessions", "jobs", "collections", "library", "assets",
     "diagnostics"];
   // A snapshot is a few references and names: more than this is a mistake, and nothing is sent.
   const MAX_BYTES = 4000;

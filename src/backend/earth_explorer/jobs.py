@@ -8,16 +8,24 @@ Every job starts in scanning. Its plan adds its items (planned or skipped), and 
 (waiting_for_start), or ends as a dry run. There is no other way to start a job, so no kind can skip the overview.
 Start names the revision of the overview that was shown: a changed overview must be shown again.
 
-The runner is one thread. It gives waiting items to a pool of threads, as far as each lane allows, and records
-the end of each item. An item's generation rises each time it is given out, so the answer of an older attempt is
+The runner is one thread. It looks for items that can run, fairly between the jobs, and gives out as many as each lane
+allows. Conversions have a few threads of their own, which mostly wait for Docling. Scans and other work on this
+computer share the threads of /settings (local_pool.py). Items that ask a model are tasks of one event loop, so that
+many can wait for answers without a thread each; what they do on this computer goes to those threads too (local).
+Both limits can change while jobs run (speed.py): more start at once, and fewer as the ones that run end.
+
+The runner records the end of each item. An item's generation rises each time it is given out, so the answer of an older attempt is
 not kept. After a restart, items that were running are given out again. Saving the result of an item twice saves
 it once: the version names the item's operation id (assets.py, storage_operations.job_item).
 """
 
+import asyncio
 import re
 import sqlite3
+import sys
 import threading
-from collections.abc import Callable, Iterator
+import time
+from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -26,12 +34,27 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
+import httpx
+
+from earth_explorer.local_pool import LocalPool
+from earth_explorer.model_slots import Endpoint, Slots
 from earth_explorer.settings import AppError
+from earth_explorer.speed import Speed
+from earth_explorer.speed import default as default_speed
 from earth_explorer.store import pages
 from earth_explorer.store.database import Catalogue, now
 
-# How many items of each lane run at the same time: the Docling worker does one file at a time.
-LANES = {"scan": 2, "worker": 1, "service": 4, "default": 2}
+# How many conversions run at the same time: the Docling worker does one file at a time.
+CONVERSIONS = {"worker": 1, "service": 4}
+# default: work on this computer, in the threads of /settings. model: items that ask a model, up to agents.
+LANES = (*CONVERSIONS, "default", "model")
+# How many waiting items are read at a time, and how often the runner looks when nothing told it to.
+LOOK_AT = 200
+LOOK_EVERY = 1.0
+# How long a model item may take in all, unless its kind says otherwise.
+DEADLINE = 3600.0
+# How long Resume waits for the items of a Stop to end.
+SETTLE = 5.0
 LEASE = timedelta(minutes=10)
 WAIT_FOR_START = timedelta(hours=24)
 # A file that stops the worker this many times fails.
@@ -96,9 +119,17 @@ class Kind:
     # Runs in a thread: adds the items of the job (add_item), and fails it with an AppError.
     plan: Callable[["Jobs", int], None]
     # Runs in a thread: does one item, and returns nothing or raises ItemFailed.
-    run: Callable[["Jobs", Item], None]
-    # The lane of an item, read in the transaction that gives it out.
-    lane: Callable[[sqlite3.Connection, int, int], str] = lambda db, job_no, ordinal: "default"
+    run: Callable[["Jobs", Item], None] | None
+    # The lane of an item (LANES), as an SQL expression over i, its row in job_items: the runner can then look for the
+    # items of the lanes that are free, however many wait for the others.
+    lane: str = "'default'"
+    # Instead of run, for the lane model: does one item in the event loop of the jobs. It must not block: work on this
+    # computer goes through Jobs.local, and each request to a model through Jobs.slots.
+    run_async: Callable[["Jobs", Item], Awaitable[None]] | None = None
+    # The server that a model item asks, so that no more items start than it takes. None for no server.
+    endpoint: Callable[[sqlite3.Connection, int, int], Endpoint | None] = lambda db, job_no, ordinal: None
+    # The most seconds that a model item takes in all, before it fails.
+    deadline: float = DEADLINE
     # False while an item waits for another item of its job, such as a copy of a file for its first copy.
     ready: Callable[[sqlite3.Connection, int, int], bool] = lambda db, job_no, ordinal: True
     # What the overview shows besides the counts, for the API and the model.
@@ -124,6 +155,16 @@ class Kind:
     progress: Callable[[sqlite3.Connection, int], dict[str, Any] | None] | None = None
 
 
+@dataclass
+class Running:
+    item: Item
+    kind: Kind
+    lane: str
+    endpoint: Endpoint | None = None
+    # The task of a model item, to cancel it.
+    task: asyncio.Task[None] | None = None
+
+
 def later(delta: timedelta) -> str:
     return (datetime.now(UTC) + delta).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
@@ -147,18 +188,35 @@ def change_job(db: sqlite3.Connection, job_no: int, **values: Any) -> None:
 
 
 class Jobs:
-    def __init__(self, catalogue: Catalogue, kinds: list[Kind], lanes: dict[str, int] | None = None,
-                 namer: Callable[[dict[str, Any]], str] | None = None) -> None:
+    def __init__(self, catalogue: Catalogue, kinds: list[Kind], speed: Callable[[], Speed] = default_speed,
+                 namer: Callable[[dict[str, Any]], str] | None = None, slots: Slots | None = None) -> None:
         self.catalogue = catalogue
         # Names a job for people from its facts (job_names.name_for), or None for no names.
         self.namer = namer
         self.kinds = {kind.name: kind for kind in kinds}
-        self.lanes = {**LANES, **(lanes or {})}
-        self.pool = ThreadPoolExecutor(max_workers=sum(self.lanes.values()), thread_name_prefix="job")
-        # What runs now: (job, ordinal) -> (item, lane); and the scans by job.
-        self.running: dict[tuple[int, int], tuple[Item, str]] = {}
+        # The settings, asked for again and again, and what they are now.
+        self.speed_now = speed
+        self.speed = speed()
+        self.pool = LocalPool(self.speed.threads)
+        self.conversions = ThreadPoolExecutor(max_workers=sum(CONVERSIONS.values()), thread_name_prefix="job-convert")
+        # Whose turn it is at each model server.
+        self.slots = slots or Slots()
+        self.slots.set_agents(self.speed.agents)
+        # The event loop of the model items, in a thread of its own, and their HTTP client.
+        self.loop = asyncio.new_event_loop()
+        # For looking up the names of servers and recording what ended: never the loop's own pool of many threads.
+        self.loop.set_default_executor(ThreadPoolExecutor(2, thread_name_prefix="job-records"))
+        self.loop_thread: threading.Thread | None = None
+        self.client: httpx.AsyncClient | None = None
+        # What runs now, by job and ordinal; and the scans by job.
+        self.running: dict[tuple[int, int], Running] = {}
         self.scanning: set[int] = set()
+        # Why items of a job wait, by job, as the runner last saw it.
+        self.waiting: dict[int, str] = {}
         self.changed = threading.Condition()
+        # Something changed since the runner last looked for items, and when it looked.
+        self.look = True
+        self.looked = 0.0
         self.closing = False
         self.thread: threading.Thread | None = None
 
@@ -174,109 +232,284 @@ class Jobs:
                 "ORDER BY job_no DESC LIMIT ?", (NAME_AT_START,))]
         for job_no in unnamed:
             self.name_later(job_no)
+        self.loop_thread = threading.Thread(target=self.run_loop, name="job-agents", daemon=True)
+        self.loop_thread.start()
         self.thread = threading.Thread(target=self.run_forever, name="job-runner", daemon=True)
         self.thread.start()
 
+    def run_loop(self) -> None:
+        asyncio.set_event_loop(self.loop)
+        self.loop.run_forever()
+
     def close(self) -> None:
+        """Ends what runs. Its items are given out again at the next start (recover)."""
         with self.changed:
+            if self.closing:
+                return
             self.closing = True
             self.changed.notify_all()
-        for item, _ in list(self.running.values()):
-            item.stopped.set()
-            self.kinds_of(item).stop(item)
+        # The runner first, so that nothing starts after this.
         if self.thread:
             self.thread.join(10)
-        self.pool.shutdown(wait=True, cancel_futures=True)
+        self.end_items(list(self.running.values()))
+        if self.loop_thread:
+            try:
+                asyncio.run_coroutine_threadsafe(self.end_loop(), self.loop).result(20)
+            except TimeoutError:
+                print("Some items of jobs did not end in time.", file=sys.stderr)
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self.loop_thread.join(5)
+        if not self.loop.is_running():
+            self.loop.close()
+        self.conversions.shutdown(wait=True, cancel_futures=True)
+        self.pool.close()
+
+    async def end_loop(self) -> None:
+        tasks = [running.task for running in list(self.running.values()) if running.task]
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if self.client:
+            await self.client.aclose()
+        await self.loop.shutdown_default_executor()
+
+    def end_items(self, running: list[Running]) -> None:
+        """Tells items that run to end: a conversion by ending its worker, a model item by cancelling its request."""
+        for each in running:
+            each.item.stopped.set()
+            if each.kind.run_async:
+                self.loop.call_soon_threadsafe(self.cancel_task, each)
+            each.kind.stop(each.item)
+
+    @staticmethod
+    def cancel_task(running: Running) -> None:
+        if running.task:
+            running.task.cancel()
 
     def wake(self) -> None:
         with self.changed:
+            self.look = True
             self.changed.notify_all()
 
     def run_forever(self) -> None:
         while not self.closing:
-            self.expire()
-            self.extend_leases()
-            given = self.give_out()
+            try:
+                self.adjust()
+                self.expire()
+                self.extend_leases()
+                given = self.give_out()
+            except Exception as error:  # noqa: BLE001 - a fault must not end the runner: no job would run again.
+                print(f"The job runner had an error: {type(error).__name__}: {error}", file=sys.stderr)
+                given = False
             with self.changed:
-                if not given and not self.closing:
+                if not given and not self.look and not self.closing:
                     self.changed.wait(0.5)
 
+    def adjust(self) -> None:
+        """Takes over new settings, also from a file that was changed by hand."""
+        speed = self.speed_now()
+        if speed != self.speed:
+            self.speed = speed
+            self.pool.resize(speed.threads)
+            self.slots.set_agents(speed.agents)
+            self.wake()
+
     def give_out(self) -> bool:
-        """Starts scans and items, as far as the lanes allow. True when it started something."""
+        """Starts scans and items, as far as the limits allow. True when it started something."""
+        with self.changed:
+            if not self.look and time.monotonic() - self.looked < LOOK_EVERY:
+                return False
+            self.look, self.looked = False, time.monotonic()
         started = False
         with self.catalogue.reading() as db:
             scans = [row[0] for row in db.execute("SELECT job_no FROM jobs WHERE state = 'scanning' ORDER BY job_no")]
         for job_no in scans:
-            if job_no not in self.scanning and len(self.scanning) < self.lanes["scan"]:
+            if job_no not in self.scanning and self.pool.free(scan=True):
                 self.scanning.add(job_no)
-                self.pool.submit(self.scan, job_no)
+                self.pool.submit(self.scan, job_no, scan=True)
                 started = True
-        while not self.closing:
-            claimed = self.catalogue.write(self.claim)
-            if not claimed:
-                return started
-            item, lane = claimed
-            self.running[item.job_no, item.ordinal] = (item, lane)
-            self.pool.submit(self.do, item)
-            started = True
-        return started
+        # Looked for while others can write, and taken in one short transaction.
+        found = self.runnable()
+        if not found or self.closing:
+            return started
+        try:
+            taken = self.catalogue.write(lambda db: [running for each in found if (running := self.claim(db, *each))])
+        except BaseException:
+            for job_no, ordinal, *_ in found:
+                self.running.pop((job_no, ordinal), None)
+            raise
+        for running in taken:
+            if running.lane == "model":
+                asyncio.run_coroutine_threadsafe(self.begin(running), self.loop)
+            elif running.lane == "default":
+                self.pool.submit(self.do, running)
+            else:
+                self.conversions.submit(self.do, running)
+        return started or bool(taken)
 
     def free_lanes(self) -> dict[str, int]:
-        busy: dict[str, int] = {}
-        for _, lane in self.running.values():
-            busy[lane] = busy.get(lane, 0) + 1
-        return {lane: limit - busy.get(lane, 0) for lane, limit in self.lanes.items() if lane != "scan"}
+        """How many more items each lane takes now. Fewer than none, after a limit was lowered, is none."""
+        busy = dict.fromkeys(LANES, 0)
+        for running in list(self.running.values()):
+            busy[running.lane] += 1
+        free = {lane: limit - busy[lane] for lane, limit in CONVERSIONS.items()}
+        return {**free, "default": self.pool.free(), "model": max(0, self.speed.agents - busy["model"])}
 
-    def claim(self, db: sqlite3.Connection) -> tuple[Item, str] | None:
-        """The next item that a free lane can take: fairly between jobs, the oldest job first."""
-        free = self.free_lanes()
-        if not any(count > 0 for count in free.values()):
-            return None
-        stamp = now()
-        candidates = db.execute("""
-            SELECT i.job_no, i.ordinal, j.kind, j.session_id FROM job_items i JOIN jobs j ON j.job_no = i.job_no
-            WHERE j.state = 'running' AND (i.state = 'waiting' OR (i.state = 'retry_wait' AND i.retry_at <= ?))
-            ORDER BY (SELECT count(*) FROM job_items r WHERE r.job_no = i.job_no AND r.state = 'running'), i.job_no,
-                     i.ordinal
-            LIMIT 200""", (stamp,)).fetchall()
-        for job_no, ordinal, kind_name, session_id in candidates:
-            if (job_no, ordinal) in self.running:
-                continue
-            kind = self.kinds.get(kind_name)
-            if not kind or not kind.ready(db, job_no, ordinal):
-                continue
-            lane = kind.lane(db, job_no, ordinal)
-            if free.get(lane, 0) <= 0:
-                continue
-            row = db.execute(
-                "UPDATE job_items SET state = 'running', generation = generation + 1, attempts = attempts + 1, "
-                "lease_until = ?, retry_at = NULL, updated = ? WHERE job_no = ? AND ordinal = ? "
-                "RETURNING operation_id, generation, attempts", (later(LEASE), stamp, job_no, ordinal),
-            ).fetchone()
-            db.execute(
-                "INSERT INTO job_attempts (job_no, ordinal, generation, started, worker) VALUES (?, ?, ?, ?, ?)",
-                (job_no, ordinal, row["generation"], stamp, kind.worker(db, job_no, ordinal)),
-            )
-            return Item(job_no, ordinal, row["operation_id"], row["generation"], row["attempts"], session_id), lane
-        return None
-
-    def kinds_of(self, item: Item) -> Kind:
+    def runnable(self) -> list[tuple[int, int, str, Endpoint | None]]:
+        """The items to start now: in turn from the job that runs the fewest, the oldest first."""
+        free, asked, running = self.free_lanes(), {}, {}
+        for (job_no, _), each in list(self.running.items()):
+            running[job_no] = running.get(job_no, 0) + 1
+            if each.endpoint:
+                asked[each.endpoint.key] = asked.get(each.endpoint.key, 0) + 1
+        self.waiting = {}
+        found: list[tuple[int, int, str, Endpoint | None]] = []
         with self.catalogue.reading() as db:
-            return self.kinds[db.execute("SELECT kind FROM jobs WHERE job_no = ?", (item.job_no,)).fetchone()[0]]
+            queues = {job_no: self.candidates(db, job_no, self.kinds[kind], free, asked) for job_no, kind in db.execute(
+                "SELECT job_no, kind FROM jobs WHERE state = 'running' ORDER BY job_no") if kind in self.kinds}
+            while queues:
+                job_no = min(queues, key=lambda number: (running.get(number, 0), number))
+                item = next(queues[job_no], None)
+                if item is None:
+                    del queues[job_no]
+                    continue
+                _, _, lane, endpoint = item
+                free[lane] -= 1
+                if endpoint:
+                    asked[endpoint.key] = asked.get(endpoint.key, 0) + 1
+                running[job_no] = running.get(job_no, 0) + 1
+                found.append(item)
+        return found
 
-    def do(self, item: Item) -> None:
+    def candidates(self, db: sqlite3.Connection, job_no: int, kind: Kind, free: dict[str, int],
+                   asked: dict[str, int]) -> Iterator[tuple[int, int, str, Endpoint | None]]:
+        """The items of a job that can run now, in their order. free and asked change between two items."""
+        after = 0
+        while lanes := [lane for lane, count in free.items() if count > 0]:
+            rows = db.execute(f"""
+                SELECT i.ordinal, {kind.lane} AS lane FROM job_items i
+                WHERE i.job_no = ? AND i.ordinal > ? AND lane IN ({", ".join("?" for _ in lanes)})
+                  AND (i.state = 'waiting' OR (i.state = 'retry_wait' AND i.retry_at <= ?))
+                ORDER BY i.ordinal LIMIT {LOOK_AT}""", (job_no, after, *lanes, now())).fetchall()
+            for ordinal, lane in rows:
+                after = ordinal
+                if free[lane] <= 0:
+                    break  # Look again, without this lane.
+                if (job_no, ordinal) in self.running or not kind.ready(db, job_no, ordinal):
+                    continue
+                endpoint = kind.endpoint(db, job_no, ordinal) if lane == "model" else None
+                if endpoint and asked.get(endpoint.key, 0) >= self.slots.limit(endpoint):
+                    self.waiting[job_no] = f"{endpoint.name} takes {self.slots.limit(endpoint)} at a time."
+                    continue
+                yield job_no, ordinal, lane, endpoint
+            else:
+                if len(rows) < LOOK_AT:
+                    break
+        full = [lane for lane, count in free.items() if count <= 0]
+        if full and job_no not in self.waiting:
+            row = db.execute(f"""
+                SELECT {kind.lane} AS lane FROM job_items i WHERE i.job_no = ? AND lane IN ({", ".join("?" for _ in full)})
+                  AND i.state IN ('waiting', 'retry_wait') LIMIT 1""", (job_no, *full)).fetchone()
+            if row:
+                self.waiting[job_no] = {
+                    "model": f"All {self.speed.agents} agents are busy.",
+                    "default": f"All {self.speed.threads} threads are busy.",
+                }.get(row[0], "Other files are being converted.")
+
+    def claim(self, db: sqlite3.Connection, job_no: int, ordinal: int, lane: str,
+              endpoint: Endpoint | None) -> Running | None:
+        """Takes an item, unless its job was stopped since it was found. It is in running before Stop can look for it,
+        as both write in turn."""
+        stamp = now()
+        row = db.execute(
+            "UPDATE job_items SET state = 'running', generation = generation + 1, attempts = attempts + 1, "
+            "lease_until = ?, retry_at = NULL, updated = ? WHERE job_no = ? AND ordinal = ? "
+            "AND state IN ('waiting', 'retry_wait') "
+            "AND (SELECT state FROM jobs WHERE jobs.job_no = job_items.job_no) = 'running' "
+            "RETURNING operation_id, generation, attempts", (later(LEASE), stamp, job_no, ordinal),
+        ).fetchone()
+        if not row:
+            return None
+        job = db.execute("SELECT kind, session_id FROM jobs WHERE job_no = ?", (job_no,)).fetchone()
+        kind = self.kinds[job["kind"]]
+        db.execute(
+            "INSERT INTO job_attempts (job_no, ordinal, generation, started, worker) VALUES (?, ?, ?, ?, ?)",
+            (job_no, ordinal, row["generation"], stamp, kind.worker(db, job_no, ordinal)),
+        )
+        item = Item(job_no, ordinal, row["operation_id"], row["generation"], row["attempts"], job["session_id"])
+        running = self.running[job_no, ordinal] = Running(item, kind, lane, endpoint)
+        return running
+
+    def do(self, running: Running) -> None:
+        """One item, in a thread."""
         outcome, failure = "done", None
         try:
-            self.kinds_of(item).run(self, item)
-        except ItemFailed as error:
-            outcome, failure = "failed", error
-        except Exception as error:  # A fault in the kind: the item fails, the runner goes on.
-            outcome, failure = "failed", ItemFailed(f"{type(error).__name__}: {str(error)[:300]}", "error")
+            running.kind.run(self, running.item)
+        except Exception as error:  # noqa: BLE001 - a fault in the kind: the item fails, the runner goes on.
+            outcome, failure = "failed", self.failure_of(error)
+        self.ended(running, outcome, failure)
+
+    @staticmethod
+    def failure_of(error: Exception) -> ItemFailed:
+        return error if isinstance(error, ItemFailed) else \
+            ItemFailed(f"{type(error).__name__}: {str(error)[:300]}", "error")
+
+    def ended(self, running: Running, outcome: str, failure: ItemFailed | None) -> None:
+        item = running.item
         try:
             self.catalogue.write(lambda db: self.finish_item(db, item, outcome, failure))
         finally:
             self.running.pop((item.job_no, item.ordinal), None)
             self.wake()
+
+    # Items that ask a model, in the event loop
+
+    async def begin(self, running: Running) -> None:
+        if self.client is None:
+            # Its own client: no redirects, so that a document goes only to the server that was approved. The places
+            # of the servers limit its connections.
+            self.client = httpx.AsyncClient(follow_redirects=False, timeout=60.0, limits=httpx.Limits(
+                max_connections=None, max_keepalive_connections=32))
+        running.task = asyncio.create_task(self.do_async(running))
+        # Stopped before it had a task to cancel.
+        if running.item.stopped.is_set():
+            running.task.cancel()
+
+    async def do_async(self, running: Running) -> None:
+        outcome, failure = "done", None
+        try:
+            try:
+                async with asyncio.timeout(running.kind.deadline) as limit:
+                    await running.kind.run_async(self, running.item)
+            except TimeoutError:
+                if not limit.expired():
+                    raise
+                raise ItemFailed(f"It took longer than {round(running.kind.deadline / 60) or 1} min.", "deadline") from None
+        except asyncio.CancelledError:
+            outcome, failure = "failed", ItemFailed("Stopped.", "stopped")
+        except Exception as error:  # noqa: BLE001 - as in do.
+            outcome, failure = "failed", self.failure_of(error)
+        # Not in the threads of /settings: they can all be busy.
+        await self.loop.run_in_executor(None, self.ended, running, outcome, failure)
+
+    async def local(self, work: Callable[..., Any], *values: Any) -> Any:
+        """Work of a model item on this computer, such as reading a document: in the threads of /settings."""
+        return await asyncio.wrap_future(self.pool.submit(work, *values))
+
+    def activity(self) -> dict[str, Any]:
+        """What runs now, with the limits, for /settings."""
+        running = list(self.running.values())
+        servers: dict[str, dict[str, Any]] = {}
+        for each in running:
+            if each.endpoint:
+                server = servers.setdefault(each.endpoint.key, {
+                    "name": each.endpoint.name, "active": 0, "limit": self.slots.limit(each.endpoint)})
+                server["active"] += 1
+        return {
+            "threads": {"active": self.pool.active(), "limit": self.speed.threads},
+            "agents": {"active": sum(each.lane == "model" for each in running), "limit": self.speed.agents},
+            "conversions": sum(each.lane in CONVERSIONS for each in running),
+            "servers": list(servers.values()),
+            "waiting": [{"job": job_no, "reason": reason} for job_no, reason in sorted(self.waiting.items())],
+        }
 
     def finish_item(self, db: sqlite3.Connection, item: Item, outcome: str, failure: ItemFailed | None) -> None:
         row = db.execute("SELECT state, generation, attempts FROM job_items WHERE job_no = ? AND ordinal = ?",
@@ -284,6 +517,11 @@ class Jobs:
         job_state = db.execute("SELECT state FROM jobs WHERE job_no = ?", (item.job_no,)).fetchone()[0]
         if row["generation"] != item.generation:
             return  # Given out again since: this answer is old.
+        if outcome != "done" and self.closing and job_state == "running":
+            # The app ends, not the job: recover() gives the item out again, and this try doesn't count.
+            db.execute("UPDATE job_items SET attempts = attempts - 1 WHERE job_no = ? AND ordinal = ?",
+                       (item.job_no, item.ordinal))
+            return
         if outcome == "done":
             state, reason, code = "done", None, None
         elif job_state == "stopped" or item.stopped.is_set():
@@ -338,6 +576,12 @@ class Jobs:
                     return  # Cancelled during the scan.
                 planned = db.execute("SELECT count(*) FROM job_items WHERE job_no = ? AND state = 'planned'",
                                      (job_no,)).fetchone()[0]
+                # A lane that doesn't exist would never be free: the job would wait for ever.
+                unknown = {row[0] for row in db.execute(
+                    f"SELECT DISTINCT {kind.lane} FROM job_items i WHERE i.job_no = ? AND i.state = 'planned'",
+                    (job_no,))} - set(LANES)
+                if unknown or (kind.run_async is None) != (kind.lane != "'model'"):
+                    raise AppError(f"This kind of job has a lane that can't run: {kind.name}.")
                 if kind.dry_run(db, job_no):
                     change_job(db, job_no, state="dry_run", ended=now())
                 elif not planned:
@@ -540,13 +784,11 @@ class Jobs:
             change_job(db, job_no, state="stopped", ended=now())
 
         self.catalogue.write(change)
-        stopping = [item for (running_job, _), (item, _) in list(self.running.items()) if running_job == job_no]
-        for item in stopping:
-            item.stopped.set()
-            self.kinds_of(item).stop(item)
+        stopping = [running for (running_job, _), running in list(self.running.items()) if running_job == job_no]
+        self.end_items(stopping)
         # A step that started before Stop ends first; no step starts after it (side_effect, review §20 L10).
-        for item in stopping:
-            with item.gate:
+        for running in stopping:
+            with running.item.gate:
                 pass
         self.wake()
 
@@ -563,8 +805,19 @@ class Jobs:
                 raise ItemFailed("Stopped.", "stopped")
             yield
 
+    def stopping(self, job_no: int) -> int:
+        """How many items of a job were told to stop, and have not ended yet."""
+        return sum(number == job_no and running.item.stopped.is_set() for (number, _), running in list(self.running.items()))
+
     def resume(self, job_no: int, states: tuple[str, ...] = ("stopped",)) -> int:
         """Runs again the items in these states: stopped (resume) or failed (retry). Returns how many."""
+        # An item that is still ending would end as stopped in a job that runs again, and be left out.
+        deadline = time.monotonic() + SETTLE
+        while self.stopping(job_no):
+            if time.monotonic() > deadline:
+                raise AppError(f"Job #{job_no} is still stopping. Try again in a moment.")
+            time.sleep(0.02)
+
         def change(db: sqlite3.Connection) -> int:
             job = self.job_row(db, job_no)
             if job["state"] in ("scanning", "waiting_for_start", "dry_run", "cancelled"):
@@ -610,13 +863,14 @@ class Jobs:
             "SELECT avg((julianday(ended) - julianday(started)) * 86400), count(*) FROM job_attempts "
             "WHERE job_no = ? AND outcome = 'done'", (job["job_no"],)).fetchone()
         open_count = sum(counts.get(state, 0) for state in OPEN_ITEMS)
-        lanes = max(1, min(self.lanes.get("worker", 1), open_count)) if open_count else 1
+        at_once = self.speed.agents if kind and kind.run_async else CONVERSIONS["worker"]
+        lanes = max(1, min(at_once, open_count)) if open_count else 1
         return {
             "number": job["job_no"], "id": job["job_id"], "name": job["name"], "kind": job["kind"], "kind_title": kind.title if kind else job["kind"],
             "items_name": list(kind.items) if kind else ["item", "items"], "state": job["state"], "title": job["title"],
             "session": job["session_id"], "created": job["created"], "started": job["started"], "ended": job["ended"],
             "revision": job["revision"], "expires": job["expires"], "message": job["message"],
-            "hidden": job["hidden"] is not None, "counts": counts,
+            "hidden": job["hidden"] is not None, "counts": counts, "stopping": self.stopping(job["job_no"]),
             "total": sum(count for state, count in counts.items() if state != "skipped"),
             "seconds_left": round(seconds[0] * open_count / lanes) if seconds[0] and open_count else None,
             "progress": kind.progress(db, job["job_no"]) if kind and kind.progress else None,

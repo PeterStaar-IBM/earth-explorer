@@ -22,13 +22,21 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/models` | – | The servers, their models, what each can do, the thinking levels and the model in use |
+| `GET /api/models` | – | The servers, their models, what each can do, the thinking levels, the model in use, and `tasks`: the model of each task, with `missing` when a chosen one is gone |
 | `POST /api/models/save` | `{"original": <name or null>, "server": {…}}` | Adds or changes a server |
 | `POST /api/models/remove` | `{"name": …}` | Removes a server |
 | `POST /api/models/use` | `{"name": <model or null>}` | Uses a model, or none |
 | `POST /api/models/thinking` | `{"name": …, "level": …}` | Sets how much a model thinks |
+| `POST /api/models/task` | `{"task": "default" or a task, "role": null or a part, "model": <model, "chat" or null>}` | Chooses the model of a task; null takes the choice away |
 | `POST /api/models/prepare` | `{"name": …}` | Loads the model and lets it read the system prompt. Streams JSON lines |
 | `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"v": 1, "view": "library", "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}}` (`screen` is optional: what is open left of the chat, see [below](#what-is-open-left-of-the-chat)) | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
+
+### Settings
+
+| Route | Body or parameters | Answer |
+| --- | --- | --- |
+| `GET /api/settings` | – | `settings` (`threads`, `agents`), their `default` and `ranges`, a `problem` in `app.yaml` or null, and `activity`: what the jobs do now, the limits, and why work waits |
+| `POST /api/settings/save` | `{"settings": {"threads": 8, "agents": null}}` | Changes them at once, also for jobs that run; null is the default |
 
 ### Services and tools
 
@@ -121,6 +129,7 @@ Each payload has `"v": 1`, `view`, `mode` and `status` (`loading`, `ready` or `e
 | `sessions` | `list` | – |
 | `sessions` | `detail` | **`session`**, `current` (true when it is the session that asks) |
 | `models`, `services`, `tools` | `list` / `detail` | `name` (a saved server, a service or a tool), **required** in `detail` |
+| `settings` | `list` | – |
 | `diagnostics` | `log` | – |
 
 The window reports a view only once its latest request is drawn (a picture once it decoded), and only `mode` and `status` while it loads or after an error. A list is not a selection: the Library list reports the filters applied, never its rows. A collection is found by its full ID only, never by a name. A document or table is the version named, never the latest in its place; a part counts only if that version has it, or else only the document is on screen. Texts are cut at 200 characters and quoted. Another field, a wrong type or another `v` gives no note. The note only says what "this" means; it never asks the model to change anything.
@@ -138,6 +147,9 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:removeServer` | `removeServer(name)` | `POST /api/models/remove` |
 | `backend:useModel` | `useModel(name)` | `POST /api/models/use` |
 | `backend:setThinking` | `setThinking(name, level)` | `POST /api/models/thinking` |
+| `backend:setTask` | `setTask(task, role, model)` | `POST /api/models/task` |
+| `backend:settings` | `settings()` | `GET /api/settings` |
+| `backend:saveSettings` | `saveSettings(settings)` | `POST /api/settings/save` |
 | `backend:prepare` | `prepare(session, name)` | `POST /api/models/prepare`, written to the session log |
 | `backend:services` | `services()` | `GET /api/services` |
 | `backend:saveService` | `saveService(id, changes)` | `POST /api/services/save` |

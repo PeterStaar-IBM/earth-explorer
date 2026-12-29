@@ -28,6 +28,18 @@ Good to know:
 - A new message stops the reply that is being written.
 - Your conversation is sent to the server you choose.
 
+### Threads and agents
+
+Jobs work in the background. `/settings` says how much they do at the same time, and shows what they do now:
+
+- **Threads** is work on this computer. The default is the number of processor cores minus 2.
+- **Agents** is how many items a model works on at the same time, in all jobs. The default is 16. With a model that runs elsewhere it can be much higher than the threads, because an agent mostly waits.
+- **A server on this computer gets one request of the jobs at a time,** and your questions in the chat go first. For another number, edit the server in `/model`: **Requests of jobs at the same time**.
+
+A change counts at once. With fewer agents, those that are working finish first. Today the jobs of the library convert documents, which has its own limits, so agents have no work yet.
+
+**Tasks** in `/model` chooses the model for work that the app asks for by itself. It is the chat's model, unless you choose another for all tasks or for one. If a chosen model is gone, the panel says so, and no other model takes its place. So far there is one task: **Name jobs** gives a new job a short name. It only uses a model that runs on this computer, so that the names of your files don't leave it.
+
 <details>
 <summary><b>Edit the settings file by hand</b></summary>
 

@@ -3,11 +3,12 @@ function createModelPanel({ element, call, onUse, onChange }) {
   const list = element.querySelector("#model-list");
   const message = element.querySelector("#model-message");
   const file = element.querySelector("#model-file");
+  const tasks = element.querySelector("#model-tasks");
   const form = element.querySelector("#server-form");
   const formTitle = element.querySelector("#server-form-title");
   const formError = element.querySelector("#server-form-error");
   const removeKey = element.querySelector("#remove-key");
-  const { name, url, model, api_key: apiKey, remove_key: removeKeyBox } = form.elements;
+  const { name, url, model, api_key: apiKey, parallel, remove_key: removeKeyBox } = form.elements;
 
   const LEVEL_NAMES = { xhigh: "very high", max: "maximum" };
 
@@ -116,7 +117,49 @@ function createModelPanel({ element, call, onUse, onChange }) {
     return section;
   }
 
+  // One task, with the model that it uses. A chosen model that is gone stays in the list, and the line says so.
+  function taskRow(item) {
+    const select = create("select", "");
+    select.setAttribute("aria-label", `Model for ${item.title}`);
+    const ready = choices().filter((each) => each.ready).map((each) => each.name);
+    const first = item.task === "default" ? new Option("the chat's model", "") : new Option("as all tasks", "");
+    const chat = item.task === "default" ? [] : [new Option("the chat's model", "chat")];
+    const kept = item.model && item.model !== "chat" && !ready.includes(item.model) ? [item.model] : [];
+    select.append(first, ...chat, ...[...ready, ...kept].map((value) => new Option(value, value)));
+    select.value = item.model === "chat" && item.task === "default" ? "" : item.model ?? "";
+    select.addEventListener("change", async () => {
+      select.disabled = true;
+      try {
+        await update("setTask", item.task, item.role, select.value || null);
+      } catch (error) {
+        render();
+        message.textContent = error.message;
+      }
+    });
+    const label = create("label", "thinking");
+    label.append(select);
+    const thinking = item.thinking ? `Thinking: ${levelName(item.thinking)}. ` : "";
+    return listRow({
+      picture: labelPicture(item.missing ? "!" : "✓", `job-mark ${item.missing ? "failed" : "done"}`),
+      title: item.title, line: `${thinking}${item.about}`, chips: [label],
+      note: item.missing ? create("p", "form-error", item.model
+        ? `${item.model} is not available. Choose another model.` : "Not available.") : null,
+    });
+  }
+
+  function renderTasks() {
+    const found = data.tasks ?? [];
+    tasks.hidden = !found.length;
+    const header = create("header", "row-group");
+    header.append(create("h3", "", "Tasks"),
+      create("p", "model-detail", "Work that the app asks a model for by itself. It uses the chat's model, unless you choose another."));
+    const rows = create("div", "card-list document-rows");
+    rows.append(...found.map(taskRow));
+    tasks.replaceChildren(header, rows);
+  }
+
   function render() {
+    renderTasks();
     let number = 0;
     list.replaceChildren(...data.servers.map((server) =>
       card(server, server.models.map((item) => row((number += 1), item)))));
@@ -153,6 +196,7 @@ function createModelPanel({ element, call, onUse, onChange }) {
     name.value = server?.name ?? "";
     url.value = server?.url ?? "";
     model.value = server?.model ?? "";
+    parallel.value = server?.parallel ?? "";
     const hasSavedKey = Boolean(editing) && editing.key !== "none" && !editing.key_variable;
     apiKey.value = editing?.key_variable ? `\${${editing.key_variable}}` : "";
     apiKey.placeholder = hasSavedKey ? `Saved (${editing.key}). Leave empty to keep it.` : "Optional";
@@ -176,7 +220,8 @@ function createModelPanel({ element, call, onUse, onChange }) {
 
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const server = { name: name.value, url: url.value, model: model.value };
+    const server = { name: name.value, url: url.value, model: model.value,
+      parallel: parallel.value ? Number(parallel.value) : null };
     const key = apiKey.value.trim();
     const hadVariable = Boolean(editing?.key_variable);
     // Without api_key, the backend keeps the saved key, which this page never receives.
@@ -206,6 +251,7 @@ function createModelPanel({ element, call, onUse, onChange }) {
         return await update("models");
       } catch (error) {
         data = { servers: [], active: null };
+        renderTasks();
         list.replaceChildren();
         file.textContent = "";
         message.textContent = error.message;

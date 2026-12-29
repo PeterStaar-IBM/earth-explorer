@@ -15,6 +15,7 @@ const COMMANDS = [
   },
   { name: "services", aliases: ["service"], description: "Show the online services" },
   { name: "tools", aliases: ["tool"], description: "Show what a model can do" },
+  { name: "settings", aliases: ["setting"], description: "How many threads and agents the jobs use" },
   { name: "assets", aliases: ["asset", "data"], description: "Show the saved tables" },
   {
     name: "library",
@@ -380,7 +381,7 @@ function collectionRequest(subcommand, text) {
 
 // The commands that only open a view, with the name of the view. The chat shows them as one quiet line.
 const VIEW_COMMANDS = {
-  services: "Services", tools: "Tools", assets: "Assets", globe: "Globe", diagnostics: "Diagnostics",
+  services: "Services", tools: "Tools", settings: "Settings", assets: "Assets", globe: "Globe", diagnostics: "Diagnostics",
   "library list": "Library", "library jobs": "Jobs", "collections list": "Collections", "jobs list": "Jobs",
   "sessions list": "Sessions",
 };

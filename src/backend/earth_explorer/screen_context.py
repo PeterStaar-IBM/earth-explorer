@@ -144,6 +144,7 @@ FIELDS: dict[tuple[str, str], dict[str, Callable[[Any], Any]]] = {
     ("services", "detail"): {"name": text},
     ("tools", "list"): {},
     ("tools", "detail"): {"name": text},
+    ("settings", "list"): {},
     ("diagnostics", "log"): {},
 }
 REQUIRED = {
@@ -154,7 +155,8 @@ REQUIRED = {
 }
 VIEW_NAMES = {
     "globe": "globe", "collections": "Collections", "library": "Library", "assets": "Assets", "jobs": "Jobs",
-    "sessions": "Sessions", "models": "Models", "services": "Services", "tools": "Tools", "diagnostics": "Diagnostics",
+    "sessions": "Sessions", "models": "Models", "services": "Services", "tools": "Tools", "settings": "Settings",
+    "diagnostics": "Diagnostics",
 }
 BASE = {"v", "view", "mode", "status"}
 
@@ -441,6 +443,10 @@ def settings(word: str) -> Callable[[Any, dict[str, Any]], ScreenContext]:
     return described
 
 
+def speed_settings(_box: Any, clean: dict[str, Any]) -> ScreenContext:
+    return made(clean, RESOLVED, "the user is in the settings of how much the jobs do at the same time.")
+
+
 def diagnostics_log(_box: Any, clean: dict[str, Any]) -> ScreenContext:
     return made(clean, RESOLVED, "the user is looking at the app's diagnostics log.")
 
@@ -464,6 +470,7 @@ DESCRIBERS: dict[tuple[str, str], Callable[[Any, dict[str, Any]], ScreenContext]
     ("services", "detail"): settings("Services"),
     ("tools", "list"): settings("Tools"),
     ("tools", "detail"): settings("Tools"),
+    ("settings", "list"): speed_settings,
     ("diagnostics", "log"): diagnostics_log,
 }
 assert set(DESCRIBERS) == set(FIELDS)

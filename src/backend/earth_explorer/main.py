@@ -13,13 +13,14 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import document_metadata, job_names, models, paths, services, tools
+from earth_explorer import document_metadata, job_names, models, paths, services, speed, tools
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
 from earth_explorer.documents import archive_for_viewer, page_thumbnail
 from earth_explorer.geocoding import Geocoder
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import LibraryAdd, LibraryReconvert
+from earth_explorer.model_slots import slots
 from earth_explorer.place_cache import PlaceCache
 from earth_explorer.sessions import SessionStore
 from earth_explorer.settings import AppError
@@ -73,7 +74,7 @@ async def lifespan(app: FastAPI):
         # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
         app.state.toolbox.worker = app.state.library_add.worker
         app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind],
-                              namer=job_names.name_for)
+                              speed.SpeedFile(), job_names.name_for, slots)
         app.state.toolbox.jobs = app.state.jobs
         # Downloads and originals of jobs that ended before this start go to the trash.
         app.state.library_add.tidy(app.state.jobs)
@@ -169,6 +170,33 @@ async def use_model(payload: dict[str, Any]) -> dict[str, Any]:
 async def set_thinking(payload: dict[str, Any]) -> dict[str, Any]:
     models.set_thinking(payload.get("name"), payload.get("level"))
     return {"result": None}
+
+
+@app.post("/api/models/task")
+async def set_task(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    models.set_task(payload.get("task"), payload.get("role"), payload.get("model"))
+    return await list_models(request)
+
+
+@app.get("/api/settings")
+def read_settings(request: Request) -> dict[str, Any]:
+    now, problem = request.app.state.jobs.speed, None
+    try:
+        now = speed.read()
+    except AppError as error:
+        # The jobs go on with what they had: the page says so, and shows what counts.
+        problem = str(error)
+    return {"result": {
+        "file": str(speed.settings_file()), "problem": problem, "ranges": speed.RANGES,
+        "settings": vars(now), "default": vars(speed.default()), "activity": request.app.state.jobs.activity(),
+    }}
+
+
+@app.post("/api/settings/save")
+def save_settings(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    speed.save(payload.get("settings"))
+    request.app.state.jobs.wake()
+    return read_settings(request)
 
 
 @app.get("/api/services")

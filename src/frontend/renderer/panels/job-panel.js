@@ -47,7 +47,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     } else if (job.state === "waiting_for_start") {
       parts.push(`waiting for Start · ${plural(job.total, job.items_name)}`);
     } else {
-      parts.push(jobStateText(job.state));
+      parts.push(job.stopping ? `stopping, ${plural(job.stopping, job.items_name)} still ending` : jobStateText(job.state));
       if (counts.done) {
         parts.push(`${counts.done.toLocaleString("en")} done`);
       }

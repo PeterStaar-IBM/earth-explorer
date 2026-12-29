@@ -14,6 +14,7 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/model <name or number>`, `/model off` | Use a model, or stop using one |
 | `/services` | Show the online services, and turn them on or off |
 | `/tools` | Show what a model can do, and turn tools on or off |
+| `/settings` | How many threads and [agents](guide.md#threads-and-agents) the jobs use, and what they do now |
 | `/sessions`, `/sessions list` | Show all saved [sessions](guide.md#sessions) and their logs |
 | `/sessions new` | Start a new session |
 | `/sessions switch [part of its name]` | Switch to another session, or show the menu |

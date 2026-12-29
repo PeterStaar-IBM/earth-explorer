@@ -18,6 +18,7 @@ from earth_explorer import jobs as jobs_module
 from earth_explorer import tools
 from earth_explorer.jobs import ItemFailed, Jobs, Kind, add_item
 from earth_explorer.settings import AppError
+from earth_explorer.speed import Speed
 from earth_explorer.store import database, pages
 from earth_explorer.store.database import Catalogue
 
@@ -35,7 +36,7 @@ class FakeWork:
         self.lock = threading.Lock()
         self.released = threading.Event()
         self.kind = Kind(
-            name, f"Fake work {name}", ("thing", "things"), self.plan, self.run, lane=lambda db, job, ordinal: lane,
+            name, f"Fake work {name}", ("thing", "things"), self.plan, self.run, lane=f"'{lane}'",
             overview=lambda db, job: {"asked": len(self.requests.get(job, ()))}, stop=self.stop,
             dry_run=lambda db, job: self.requests.get(job, {}).get("dry_run", False) if isinstance(
                 self.requests.get(job), dict) else False,
@@ -104,8 +105,8 @@ class JobsTest(unittest.TestCase):
         self.other = FakeWork("other")
         self.jobs = self.open()
 
-    def open(self, lanes=None):
-        jobs = Jobs(self.catalogue, [self.work.kind, self.other.kind], lanes)
+    def open(self, threads=4):
+        jobs = Jobs(self.catalogue, [self.work.kind, self.other.kind], lambda: Speed(threads, 16))
         jobs.start_runner()
         self.addCleanup(jobs.close)
         return jobs
@@ -278,7 +279,7 @@ class JobsTest(unittest.TestCase):
         self.jobs.wait(job_no)
         self.work.behaviour[job_no, 1] = "block"
         self.jobs.close()
-        self.jobs = self.open({"default": 1})
+        self.jobs = self.open(2)
         self.jobs.start(job_no, 1)
         for _ in range(100):
             if self.work.active:
@@ -298,7 +299,7 @@ class JobsTest(unittest.TestCase):
     def test_lanes_limit_what_runs_at_the_same_time(self):
         worker = FakeWork("converted", lane="worker")
         self.jobs.close()
-        self.jobs = Jobs(self.catalogue, [worker.kind, self.work.kind], {"default": 3})
+        self.jobs = Jobs(self.catalogue, [worker.kind, self.work.kind], lambda: Speed(4, 16))
         self.jobs.start_runner()
         self.addCleanup(self.jobs.close)
         one = self.jobs.create("converted", "One")

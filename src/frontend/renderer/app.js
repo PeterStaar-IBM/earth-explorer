@@ -72,6 +72,7 @@ async function boot() {
   const sessionLabel = document.getElementById("session-id");
   const servicesView = document.getElementById("services-view");
   const toolsView = document.getElementById("tools-view");
+  const settingsView = document.getElementById("settings-view");
   const sessionsView = document.getElementById("sessions-view");
   const assetsView = document.getElementById("assets-view");
   const libraryView = document.getElementById("library-view");
@@ -80,7 +81,7 @@ async function boot() {
   const resultList = document.getElementById("results");
 
   if (![globeContainer, chatForm, chatInput, chats, sessionBar, status, suggestions, modelsView, modelLabel,
-    servicesView, toolsView, sessionsView, assetsView, libraryView, jobsView, collectionsView, resultList].every(Boolean)) {
+    servicesView, toolsView, settingsView, sessionsView, assetsView, libraryView, jobsView, collectionsView, resultList].every(Boolean)) {
     throw new Error("Required DOM elements are missing.");
   }
 
@@ -590,6 +591,7 @@ async function boot() {
   }
   loadVlmPresets();
   const toolPanel = createToolPanel({ element: toolsView, call });
+  const settingsPanel = createSettingsPanel({ element: settingsView, call });
   const sessionPanel = createSessionPanel({
     element: sessionsView,
     call,
@@ -663,6 +665,7 @@ async function boot() {
       models: () => panel.screen(),
       services: () => servicePanel.screen(),
       tools: () => toolPanel.screen(),
+      settings: () => settingsPanel.screen(),
       diagnostics: () => ({ mode: "log", status: "ready" }),
     },
   });
@@ -980,6 +983,10 @@ async function boot() {
     async tools() {
       layout.showView("tools");
       await toolPanel.load();
+    },
+    async settings() {
+      layout.showView("settings");
+      await settingsPanel.load();
     },
     async assets() {
       layout.showView("assets");

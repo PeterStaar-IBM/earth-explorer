@@ -31,7 +31,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/paths.py` | The folders of the data home, and its lock |
 | `src/backend/earth_explorer/geocoding.py` | Finds places by name, with Nominatim, Open-Meteo and Wikidata |
 | `src/backend/earth_explorer/place_cache.py` | Remembers places and their borders for 30 days, in `cache.sqlite` |
-| `src/backend/earth_explorer/models.py` | The chat models, `models.yaml`, and an answer with its tool steps |
+| `src/backend/earth_explorer/models.py` | The chat models, `models.yaml`, the model of each task, and an answer with its tool steps |
 | `src/backend/earth_explorer/screen_context.py` | What is open left of the chat: checks the payload of each view, looks its references up exactly, and writes the note for the model and the `screen` entry of the session log |
 | `src/backend/earth_explorer/services.py` | The online services and `services.yaml` |
 | `src/backend/earth_explorer/tools.py` | The tools for chat models |
@@ -43,13 +43,16 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/documents.py` | Reads web pages safely, converts them with Docling, and reads documents |
 | `src/backend/earth_explorer/formats.py` | The formats of documents that the library reads, and how the format of a file is found |
 | `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
-| `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, Stop and the lock around each step that changes the library, and what a restart does |
+| `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, the event loop of the items that ask a model, Stop and the lock around each step that changes the library, and what a restart does |
 | `src/backend/earth_explorer/document_index.py` | The exact places in a document: each heading, text, list item, table cell and picture with its path in the markup, the search for a quote, and what could not be read |
 | `src/backend/earth_explorer/evidence.py` | Evidence: places in versions of documents that were checked against the file, kept once each, and opened again only from the same file |
 | `src/backend/earth_explorer/document_metadata.py` | The title and metadata of documents (authors, year, countries, basins…) that a model or the user gives, never their content, with every change kept |
 | `src/backend/earth_explorer/job_names.py` | A name for people for a job: the chat model in use proposes it from the given folder's name and the file names when it runs on this computer (not one of Ollama's cloud models) and the job is not a dry run, or the app says "8 PDFs from update111" |
 | `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
 | `src/backend/earth_explorer/library_add.py` | `/library add` and `/library reconvert`: the kinds of job that scan files, folders and addresses, make the overview, and convert each file |
+| `src/backend/earth_explorer/local_pool.py` | The threads for the work of jobs on this computer, whose number can change while they work |
+| `src/backend/earth_explorer/model_slots.py` | Whose turn it is at a model server: the chat first, then the jobs, as many as the server takes |
+| `src/backend/earth_explorer/speed.py` | `app.yaml`: how many threads and agents the jobs use |
 | `src/backend/earth_explorer/pdf_models.py` | Whether Docling's models for PDFs and images are installed, page counts, and the download that `npm run setup -- --pdf` runs |
 | `src/backend/earth_explorer/vlm_models.py` | Docling's vision-language models: the presets, the engine that the app chooses (MLX on a Mac with Apple Silicon, else transformers), the exact weights that a job uses, and their download by setup |
 | `src/backend/earth_explorer/serve_client.py` | A small client of Docling Serve's asynchronous API: send a file, wait for its task, and get Docling's JSON |
@@ -115,6 +118,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/list-pager.js` | "Show more" below a list, and "New items · Refresh" when it changed |
 | `src/frontend/renderer/detail-view.js` | What the views share, as the Library first did it: the ID in a row, the folded Details of a detail, the bar of a detail with ←, rows with a picture, a title, one line and a ⋯ menu, the menu, the pictures of first pages, and the way back (← , Escape, ⌘[ or Alt+←, the back button of a mouse) |
 | `src/frontend/renderer/panels/model-panel.js` | The Models view: a heading for each server, and one row for each model, as in the Library |
+| `src/frontend/renderer/panels/settings-panel.js` | The Settings view: threads and agents, and what the jobs do now |
 | `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views: one row for each with its switch, as in the Library, and a page for each |
 | `src/frontend/renderer/panels/asset-panel.js` | The Assets view: one row for each table with a ⋯ menu, as in the Library, and the page of a table with its Details |
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
@@ -129,6 +133,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | File | What it does |
 | --- | --- |
 | `src/scripts/setup.sh` | `npm run setup`: installs everything from the lockfiles; with `-- --pdf` also Docling's models for PDFs and images |
+| `src/scripts/check-agents.py` | By hand: 50 agents on 4 threads with a model server of yours and made-up questions, fewer agents while they run, Stop and Resume |
 | `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |
 | `src/scripts/move-legacy-data.sh` | Moves data from before 25 December 2026 aside (see [data.md](data.md)) |
 

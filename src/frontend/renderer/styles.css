@@ -379,6 +379,10 @@ body {
   font-size: 0.8rem;
 }
 
+#model-tasks .thinking select {
+  width: 14rem;
+}
+
 .thinking select,
 .job-kind {
   width: 9.5rem;
