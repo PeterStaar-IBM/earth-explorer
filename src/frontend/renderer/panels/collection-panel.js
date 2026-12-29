@@ -1,6 +1,6 @@
 // The Collections view: named groups of documents and tables, each with a description and topics. Also the
 // collection chips and "Add to collection…" of the cards in the Library and Assets views.
-const { createCollectionPanel, collectionChips, collectionLine, topicList } = (() => {
+const { createCollectionPanel, collectionChips, collectionLine, topicList, createCollectionState, collectionScreen } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -30,6 +30,9 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
   }
 
   // The collections of a card, and a button to add it to one more. onOpen(collection) shows a collection.
+  // A name as the backend compares names: case and repeated spaces not counted.
+  const nameKey = (name) => String(name).split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+
   function collectionChips(asset, { call, onOpen, onChanged, onError }) {
     const line = create("p", "model-detail collection-chips");
     const chips = asset.collections.map((collection) =>
@@ -43,10 +46,14 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
       const names = create("datalist", "");
       names.id = `collections-for-${asset.id}`;
       input.setAttribute("list", names.id);
+      // The suggested collections by name, so that the one chosen is sent by its whole ID: a typed name could also
+      // be read as an ID (plan of the chat's screen context, §11 R2).
+      const known = new Map();
       const save = button("Add", "", async () => {
         save.disabled = true;
         try {
-          await call("changeCollection", { action: "add", collection: input.value, ids: [asset.id] });
+          const target = known.get(nameKey(input.value)) ?? input.value;
+          await call("changeCollection", { action: "add", collection: target, ids: [asset.id] });
           onChanged();
         } catch (error) {
           onError(error);
@@ -68,6 +75,9 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
       input.focus();
       try {
         const { collections } = await call("collections");
+        for (const { id, name } of collections) {
+          known.set(nameKey(name), id);
+        }
         names.replaceChildren(...collections.map(({ name }) => Object.assign(document.createElement("option"), { value: name })));
       } catch {
         // The names are only a help: a name can still be typed.
@@ -89,8 +99,8 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
     const message = element.querySelector(".page-message");
     const newButton = element.querySelector("#new-collection");
     const newForm = element.querySelector("#new-collection-form");
-    let latest = 0;
-    let shown = null;
+    // What is drawn, for the chat, and which request may draw it: only the latest one.
+    const state = createCollectionState();
     const filter = create("p", "model-detail collection-filter");
     filter.hidden = true;
     list.before(filter);
@@ -98,6 +108,7 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
     // The menu of a row, and the first page of each member (detail-view.js).
     const rowMenu = createRowMenu(element);
     const drawPicture = createThumbnails(element, call);
+    // Shown and copied, for people. The app itself always sends the whole ID (plan of the chat's screen context, §9.1).
     const shortId = (collection) => collection.id.slice(0, 8);
 
     // Shows something below a row, with Close; as in the Library.
@@ -114,14 +125,14 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
     function confirmTrash(collection, row) {
       const keep = showExtra(row, create("p", "", "Move the collection to the trash? Its documents and tables stay."));
       keep.textContent = "Keep";
-      const move = button("Move to the trash", "danger", () => change({ action: "delete", collection: shortId(collection) }, true));
+      const move = button("Move to the trash", "danger", () => change({ action: "delete", collection: collection.id }, true));
       keep.after(move);
       move.focus();
     }
 
     function collectionMenu(collection, row, anchor) {
       rowMenu.open(anchor, [
-        { text: "Open", action: () => open(shortId(collection)) },
+        { text: "Open", action: () => open(collection.id) },
         { text: "Show in the library", action: () => onShowLibrary(collection) },
         { text: "Show in the assets", action: () => onShowAssets(collection) },
         { text: `Copy the ID (${shortId(collection)})`, action: () => navigator.clipboard.writeText(shortId(collection)) },
@@ -137,7 +148,7 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
         title: collection.name,
         line: [rowId(collection.id), " · ", [collection.description, collectionLine(collection)].filter(Boolean).join(" · ")],
         chips: collection.topics.map((topic) => button(topic, "collection-chip", () => load(topic))),
-        onOpen: () => open(shortId(collection)),
+        onOpen: () => open(collection.id),
         menu: (row, anchor) => collectionMenu(collection, row, anchor),
       });
     }
@@ -145,16 +156,15 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
     // All collections, or those with a topic.
     let topic = null;
     async function load(wanted = topic) {
-      const current = ++latest;
       topic = wanted;
-      shown = null;
+      const current = state.begin("list", topic);
       details.hidden = true;
       list.hidden = false;
       closeDetail(element);
       message.textContent = "Loading the collections…";
       try {
         const page = await call("collections", null, topic ?? undefined);
-        if (current !== latest) {
+        if (!state.isLatest(current)) {
           return;
         }
         cards.replaceChildren(...page.collections.map(drawCollection));
@@ -163,23 +173,28 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
         filter.replaceChildren(`Only the topic “${topic}” · `, button("Show all", "text-button", () => load(null)));
         message.textContent = page.collections.length ? "" : topic ? `No collection has the topic “${topic}”.`
           : "No collections yet. Make one with New collection, /collections new <name>, or /library add <folder> --collection <name>.";
+        state.drawn(current);
       } catch (error) {
-        if (current === latest) {
+        if (state.isLatest(current)) {
           message.textContent = error.message;
+          state.failed(current);
         }
       }
     }
 
     async function more(cursor) {
-      const current = ++latest;
+      const current = state.more();
+      if (current === null) {
+        return;
+      }
       try {
         const page = await call("collections", cursor, topic ?? undefined);
-        if (current === latest) {
+        if (state.isLatest(current)) {
           cards.append(...page.collections.map(drawCollection));
           pager.update(page, false);
         }
       } catch (error) {
-        if (current === latest) {
+        if (state.isLatest(current)) {
           message.textContent = error.message;
         }
       }
@@ -194,7 +209,7 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
         if (toList) {
           await load();
         } else {
-          await open(changed.id.slice(0, 8));
+          await open(changed.id);
         }
         return changed;
       } catch (error) {
@@ -212,7 +227,7 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
         : () => (table ? onOpenTable : onOpenDocument)(latestVersion.reference);
       const label = table ? "TABLE" : (latestVersion?.format ?? "").slice(0, 4).toUpperCase() || "DOC";
       const remove = { text: "Remove from the collection", danger: true,
-        action: () => change({ action: "remove", collection: shortId(collection), ids: [asset.id] }) };
+        action: () => change({ action: "remove", collection: collection.id, ids: [asset.id] }) };
       return listRow({
         picture: table || trash ? labelPicture(label) : drawPicture(latestVersion, label),
         title: asset.title,
@@ -237,13 +252,16 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
         create("label", "", "Description ", description),
         create("label", "", "Topics, with commas ", topics),
         create("p", "model-detail", "Each change is a new version of the description document, so the old ones stay."),
-        create("div", "form-actions", button("Cancel", "secondary", () => form.remove()), save),
+        create("div", "form-actions", button("Cancel", "secondary", () => {
+          form.remove();
+          state.editing(false);
+        }), save),
       );
       form.addEventListener("submit", (event) => {
         event.preventDefault();
         save.disabled = true;
         change({
-          action: "describe", collection: collection.id.slice(0, 8), name: name.value,
+          action: "describe", collection: collection.id, name: name.value,
           description: description.value, topics: topicList(topics.value),
         }).finally(() => {
           save.disabled = false;
@@ -254,26 +272,30 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
 
     // Shows one collection and its members, latest added first.
     async function open(wanted, cursor = null) {
-      const current = ++latest;
+      // More members keep the collection that is shown; another collection replaces it.
+      const current = cursor ? state.more() : state.begin("detail");
+      if (current === null) {
+        return;
+      }
       message.textContent = cursor ? "" : "Opening the collection…";
       try {
         const page = await call("collectionMembers", wanted, cursor);
-        if (current !== latest) {
+        if (!state.isLatest(current)) {
           return;
         }
         message.textContent = "";
         const { collection } = page;
         const rows = page.members.map((member) => drawMember(collection, member));
-        if (cursor && shown === collection.id) {
+        if (cursor && state.shown === collection.id) {
           details.querySelector(".member-list").append(...rows);
         } else {
-          shown = collection.id;
           const members = create("div", "card-list document-rows member-list", ...rows);
           filter.hidden = true;
           const edit = button("Edit", "text-button", () => {
             details.querySelector("form")?.remove();
             details.querySelector(".detail-bar").after(editForm(collection));
             details.querySelector("form input").focus();
+            state.editing(true);
           });
           const more = button("⋯", "row-menu-button", () => rowMenu.open(more, [
             { text: "Show in the library", action: () => onShowLibrary(collection) },
@@ -315,11 +337,13 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
         }
         details.querySelector(".members-more")?.remove();
         if (page.has_more) {
-          details.append(button("Show more", "text-button members-more", () => open(wanted, page.next_cursor)));
+          details.append(button("Show more", "text-button members-more", () => open(collection.id, page.next_cursor)));
         }
+        state.drawn(current, collection.id);
       } catch (error) {
-        if (current === latest) {
+        if (state.isLatest(current)) {
           message.textContent = error.message;
+          state.failed(current);
         }
       }
     }
@@ -347,12 +371,57 @@ const { createCollectionPanel, collectionChips, collectionLine, topicList } = ((
       }
     });
 
-    return { load: (wanted = null) => load(wanted), open };
+    return { load: (wanted = null) => load(wanted), open, screen: () => state.screen };
   }
 
-  return { createCollectionPanel, collectionChips, collectionLine, topicList };
+  // What the Collections view shows, and which request may change it. Only the latest request draws: an older
+  // answer that arrives later changes nothing. A new list or collection clears what was shown until it is drawn;
+  // more rows of the same list or collection keep it.
+  // The shared request rules of every view (screen-context.js), and whether the open collection is being edited.
+  function createCollectionState() {
+    const views = typeof screenContext !== "undefined" ? screenContext : require("../screen-context.js");
+    const view = views.createViewState({ mode: "list", shown: null, topic: null });
+    let editing = false;
+    return {
+      begin(mode, topic = null) {
+        editing = false;
+        return view.begin({ mode, shown: null, topic: mode === "list" ? topic : null });
+      },
+      more: () => view.more(),
+      isLatest: (ticket) => view.isLatest(ticket),
+      drawn(ticket, shown = null) {
+        if (view.isLatest(ticket)) {
+          // Another page of the same collection keeps the edit form; anything else is not being edited.
+          editing = editing && view.now.status === "ready" && view.now.shown === shown;
+          view.drawn(ticket, { shown });
+        }
+      },
+      failed: (ticket) => view.failed(ticket),
+      editing(on) {
+        if (view.now.mode === "detail" && view.now.status === "ready") {
+          editing = on;
+        }
+      },
+      get shown() { return view.now.shown; },
+      get screen() { return collectionScreen({ ...view.now, editing }); },
+    };
+  }
+
+  // For the chat (screen-context.js): the list, maybe of one topic, or one collection by its whole ID, being edited
+  // or not. While loading or after an error, only the mode and status: nothing in it is confirmed.
+  function collectionScreen({ mode, status, shown, topic, editing }) {
+    if (status !== "ready") {
+      return { mode, status };
+    }
+    if (mode === "detail") {
+      return shown ? { mode: editing ? "edit" : "detail", status, collection_id: shown } : null;
+    }
+    return { mode: "list", status, ...(topic ? { topic } : {}) };
+  }
+
+  return { createCollectionPanel, collectionChips, collectionLine, topicList, createCollectionState, collectionScreen };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { collectionLine, topicList };
+  module.exports = { collectionLine, topicList, createCollectionState, collectionScreen };
 }

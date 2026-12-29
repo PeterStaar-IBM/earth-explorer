@@ -81,6 +81,8 @@ test("Wikidata queries, web search and web pages become tables and documents", {
       const chat = JSON.parse(body);
       chats.push(chat);
       const step = script.shift() ?? { content: "Finished" };
+      // A model that takes its time, so that the test can act while it works.
+      if (step.delay) await new Promise((resolve) => setTimeout(resolve, step.delay));
       const calls = step.calls?.map(([name, args], index) => ({
         index, id: `call${chats.length}${index}`, function: { name, arguments: JSON.stringify(args) },
       }));
@@ -234,14 +236,84 @@ test("Wikidata queries, web search and web pages become tables and documents", {
     await backend.chat("Test", [{ role: "user", content: "who wrote this?" }], () => {}, null, undefined, screen);
     return chats.at(-1).messages[0].content;
   };
+  const ready = (view, mode, fields) => ({ v: 1, view, mode, status: "ready", ...fields });
   const shown = `${left.assets[0].id.slice(0, 8)}_v1`;
-  assert.match(await told({ document: shown }),
+  assert.match(await told(ready("library", "document", { document: shown })),
     new RegExp(`reading the document "${left.assets[0].title}" \\(document_id ${shown}\\)\\. .*read_document`));
-  assert.match(await told({ table: ages.asset_id }), new RegExp(`the table ".*" \\(asset_id ${ages.asset_id}, \\d+ rows\\)`));
-  // A reference that is not there, or of the other kind, says nothing.
-  for (const screen of [{ document: document }, { document: ages.asset_id }, { table: shown }, { document: 7 }, "x"]) {
+  assert.match(await told(ready("assets", "table", { asset: ages.asset_id })),
+    new RegExp(`the table ".*" \\(asset_id ${ages.asset_id}, \\d+ rows\\)`));
+  // A document that was deleted, or a reference of the other kind, is not there: the model is told so, and to ask.
+  for (const screen of [ready("library", "document", { document }), ready("library", "document", { document: ages.asset_id }),
+    ready("assets", "table", { asset: shown })]) {
+    assert.match(await told(screen), /On screen now, the user had a .* that is no longer .* ask which one/);
+  }
+  // A payload that breaks the contract, or the shape from before version 1, says nothing.
+  for (const screen of [ready("library", "document", { document: 7 }), { document: shown }, { table: ages.asset_id }, "x"]) {
     assert.doesNotMatch(await told(screen), /On screen now/);
   }
+
+  // Three collections. The open collection is "this collection", by its whole ID, in the very first request; after
+  // Back, no collection is named (plan of the chat's screen context, step 3). A name like an ID is refused (§11 R2);
+  // test_collections.py covers older collections that have one.
+  const ocr = await backend.changeCollection({ action: "new", name: "ocr-models" });
+  const oil = await backend.changeCollection({ action: "new", name: "Oil & Gas papers and reports" });
+  await assert.rejects(backend.changeCollection({ action: "new", name: ocr.id }), /named like an ID/);
+  const decoy = await backend.changeCollection({ action: "new", name: "Decoy" });
+  await backend.changeCollection({ action: "add", collection: ocr.id, ids: [shown] });
+  await backend.changeCollection({ action: "add", collection: decoy.id, ids: [ages.asset_id] });
+  await backend.changeCollection({ action: "add", collection: oil.id, ids: [ages.asset_id] });
+  const before = chats.length;
+  script = [{ calls: [["list_assets", { collection_id: ocr.id }]] }];
+  const opened = await told(ready("collections", "detail", { collection_id: ocr.id }));
+  const first = chats[before].messages[0].content;
+  assert.match(first, new RegExp(`viewing the collection "ocr-models" \\(collection_id ${ocr.id}, 1 document, 0 tables\\)`));
+  assert.match(first, /"This collection" means this one/);
+  for (const other of [oil.id, decoy.id, "Oil & Gas"]) {
+    assert.equal(first.includes(other), false, other);
+  }
+  // The model's step after the tool keeps the same note, and the tool gave only ocr-models' member.
+  assert.equal(opened, first);
+  const members = JSON.parse(chats.at(-1).messages.find(({ role }) => role === "tool").content);
+  assert.deepEqual(members.documents.map(({ document_id }) => document_id), [shown]);
+  assert.deepEqual(members.tables, []);
+  assert.equal(members.collection.collection_id, ocr.id);
+  // Back to the list: no collection is selected, and none is named.
+  const listed = await told(ready("collections", "list", {}));
+  assert.match(listed, /browsing the list of collections\. No collection is selected/);
+  for (const id of [ocr.id, oil.id, decoy.id]) {
+    assert.equal(listed.includes(id), false);
+  }
+  // Moved to the trash by its whole ID: ocr-models goes, the others stay.
+  await backend.changeCollection({ action: "delete", collection: ocr.id });
+  assert.deepEqual((await backend.collections()).collections.map(({ id }) => id).sort(), [oil.id, decoy.id].sort());
+  assert.match(await told(ready("collections", "detail", { collection_id: ocr.id })), /no longer in the library/);
+
+  // One answer keeps the screen of its question in every step, even when the catalogue changes meanwhile; the tool
+  // results tell the model what changed (step 6).
+  const noteOf = (chat) => chat.messages[0].content;
+  let start = chats.length;
+  script = [{ calls: [["list_collections", {}]], delay: 300 }];
+  const renaming = backend.chat("Test", [{ role: "user", content: "what is in this collection?" }], () => {}, null, undefined,
+    ready("collections", "detail", { collection_id: oil.id }));
+  while (chats.length === start) await new Promise((resolve) => setTimeout(resolve, 10));
+  await backend.changeCollection({ action: "rename", collection: oil.id, name: "Oil and gas" });
+  await renaming;
+  const steps = chats.slice(start);
+  assert.equal(steps.length, 2);
+  assert.equal(noteOf(steps[1]), noteOf(steps[0]));
+  assert.match(noteOf(steps[1]), /collection "Oil & Gas papers and reports"/);
+  assert.match(steps[1].messages.find(({ role }) => role === "tool").content, /"name": ?"Oil and gas"/);
+
+  // Two sessions answer at once, each with its own screen, in each of its steps.
+  start = chats.length;
+  script = [{ calls: [["list_collections", {}]], delay: 200 }, { calls: [["list_collections", {}]], delay: 200 }];
+  await Promise.all([oil, decoy].map((collection) => backend.chat("Test", [{ role: "user", content: "this one?" }],
+    () => {}, null, undefined, ready("collections", "detail", { collection_id: collection.id }))));
+  const notes = chats.slice(start).map(noteOf);
+  assert.equal(notes.length, 4);
+  assert.equal(notes.filter((note) => note.includes(oil.id)).length, 2);
+  assert.equal(notes.filter((note) => note.includes(`collection_id ${decoy.id}`)).length, 2);
+  assert.ok(notes.every((note) => !(note.includes(oil.id) && note.includes(`collection_id ${decoy.id}`))));
   // /services checks a search with "earth".
   assert.deepEqual(searches.filter((query) => query !== "earth"), ["geologic time scale", "ages"]);
 });

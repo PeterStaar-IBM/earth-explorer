@@ -28,7 +28,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/models/use` | `{"name": <model or null>}` | Uses a model, or none |
 | `POST /api/models/thinking` | `{"name": …, "level": …}` | Sets how much a model thinks |
 | `POST /api/models/prepare` | `{"name": …}` | Loads the model and lets it read the system prompt. Streams JSON lines |
-| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"document": "3f0c1a2b_v1"}}` (`screen` is optional: the document or table open left of the chat) | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
+| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"v": 1, "view": "library", "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}}` (`screen` is optional: what is open left of the chat, see [below](#what-is-open-left-of-the-chat)) | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
 
 ### Services and tools
 
@@ -43,7 +43,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/assets` | `cursor`, `limit`, `collection` (all optional) | A page of tables: `directory`, `assets`, `has_more`, `next_cursor`, `changed`; the first page also `total` and `bytes`. See [Pages](database.md#pages). With `collection` (a name or a short id), only its members, and the `collection`. Each asset has its `collections`: `[{"id", "name", "path"}]` |
+| `GET /api/assets` | `cursor`, `limit`, `collection` (all optional) | A page of tables: `directory`, `assets`, `has_more`, `next_cursor`, `changed`; the first page also `total` and `bytes`. See [Pages](database.md#pages). With `collection` (a whole id, a name or a short id), only its members, and the `collection`. Each asset has its `collections`: `[{"id", "name", "path"}]` |
 | `GET /api/assets/by-reference/{reference}` | `kind`: `structured` (default) or `unstructured` | `{"asset": …, "version": …}` for a reference such as `3f0c1a2b_v1` |
 | `POST /api/assets/rows` | `{"asset": <reference>, "offset", "limit", "sort", "descending"}` | A page of rows of a table |
 | `POST /api/assets/markers` | `{"assets": [<reference>], "selection": …}` | The rows of tables as markers for the globe |
@@ -81,7 +81,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 ### Collections
 
-A collection is named by its name (case not counted) or the first 8 characters of its id.
+A collection is named by its whole id, its name (case not counted) or the first 8 characters of its id. A whole id is always found exactly, never as a name, and the window always sends it, also for a collection chosen by its name in **Add to collection…**; a name comes before the first 8 characters. `new` and `rename` refuse a name that looks like an id. Each change answers with the collection that it changed, read by its whole id.
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
@@ -100,6 +100,30 @@ A collection is named by its name (case not counted) or the first 8 characters o
 | `POST /api/sessions/read` | `{"file": …}` | All entries of a log |
 | `POST /api/sessions/data` | `{"file": …, "name": …}` | The large data of an entry, as text |
 | `POST /api/sessions/show` | `{"file": …, "name": …}` | The large data of an entry, for the globe |
+
+### What is open left of the chat
+
+`screen` in `POST /api/chat` says what the view left of the chat shows when the question is asked. The window takes it once for each question (`src/frontend/renderer/screen-context.js`); every step of that answer uses it, and a view opened later is for the next question. The backend checks it and looks it up (`src/backend/earth_explorer/screen_context.py`), and the model gets one note, such as *the user is viewing the collection "ocr-models" (collection_id 594f977b-…, 27 documents, 0 tables)*.
+
+Each payload has `"v": 1`, `view`, `mode` and `status` (`loading`, `ready` or `error`). Only a `ready` view has more fields, and only these:
+
+| `view` | `mode` | Fields (**required**) |
+| --- | --- | --- |
+| `globe` | `map` | `place` (the highlighted place), `assets` (the tables whose results are shown, at most 20), `marker` (the selected result: `{"name", "lat", "lon"}`) |
+| `collections` | `list` | `topic` |
+| `collections` | `detail`, `edit` | **`collection_id`**: the full UUID |
+| `library` | `list` | `collection_id`, `search`, `model`, `pipeline` |
+| `library` | `document` | **`document`** (`3f0c1a2b_v1`), `reading` (`pages`, `text` or `both`: told to the model; `text` for a document without page images), `part` (`{"kind": "picture" or "table", "number": 3, "display": "standalone"}`) |
+| `assets` | `list` | `collection_id`, `search` |
+| `assets` | `table` | **`asset`** (`3f0c1a2b_v1`) |
+| `jobs` | `list` | `kind` |
+| `jobs` | `detail` | **`job`** (its number), `revision`, `items` (`all` or `failed`) |
+| `sessions` | `list` | – |
+| `sessions` | `detail` | **`session`**, `current` (true when it is the session that asks) |
+| `models`, `services`, `tools` | `list` / `detail` | `name` (a saved server, a service or a tool), **required** in `detail` |
+| `diagnostics` | `log` | – |
+
+The window reports a view only once its latest request is drawn (a picture once it decoded), and only `mode` and `status` while it loads or after an error. A list is not a selection: the Library list reports the filters applied, never its rows. A collection is found by its full ID only, never by a name. A document or table is the version named, never the latest in its place; a part counts only if that version has it, or else only the document is on screen. Texts are cut at 200 characters and quoted. Another field, a wrong type or another `v` gives no note. The note only says what "this" means; it never asks the model to change anything.
 
 ## IPC
 

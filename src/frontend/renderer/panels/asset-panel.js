@@ -1,5 +1,5 @@
 // The Assets view: every saved dataset, with its versions and the sessions that use it.
-const { createAssetPanel } = (() => {
+const { createAssetPanel, assetScreen } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -35,7 +35,10 @@ const { createAssetPanel } = (() => {
     });
     const message = element.querySelector(".page-message");
     const file = element.querySelector(".page-file");
-    let latest = 0;
+    // What is drawn, for the chat, and which request may draw it: the list or one table (screen-context.js).
+    const state = screenContext.createViewState({ mode: "list" });
+    // The list as last drawn, with its filter, to show again after ← without loading it.
+    let listShown = { mode: "list", filters: {} };
     // The list behind an open table may be older than it: it is loaded again when you go back to it.
     let stale = true;
     // Only the members of a collection, when one is chosen: { id, name }.
@@ -45,7 +48,7 @@ const { createAssetPanel } = (() => {
     cards.before(filter);
     // The rows and their menu, as in the Library (detail-view.js).
     const rowMenu = createRowMenu(element);
-    const listAssets = () => update("assets", null, filtered?.id.slice(0, 8));
+    const listAssets = () => update("assets", null, filtered?.id);
     const pager = createListPager(cards, { onMore: (cursor) => more(cursor), onRefresh: () => listAssets() });
 
     // Loads the first page of the list, or does something that answers with it.
@@ -54,12 +57,12 @@ const { createAssetPanel } = (() => {
         message.textContent = "Save or cancel the changes to the table first.";
         return;
       }
-      const current = ++latest;
+      const current = state.begin({ mode: "list" });
       closeTable();
       message.textContent = "Loading the assets…";
       try {
         const page = await call(method, ...args);
-        if (current !== latest) {
+        if (!state.isLatest(current)) {
           return;
         }
         stale = false;
@@ -76,36 +79,38 @@ const { createAssetPanel } = (() => {
         pager.update(page, true);
         message.textContent = page.assets.length ? "" : "No datasets yet. Searches add them, and you can ask a chat model to make a table.";
         file.textContent = `${count(page.total, "asset")}, ${formatSize(page.bytes)}. Saved in ${page.directory}`;
+        listShown = { mode: "list", filters: { collection_id: filtered?.id } };
+        state.drawn(current, listShown);
       } catch (error) {
-        if (current === latest) {
+        if (state.isLatest(current)) {
           message.textContent = error.message;
+          state.failed(current);
         }
       }
     }
 
     async function more(cursor) {
-      const current = ++latest;
+      const current = state.more();
+      if (current === null) {
+        return;
+      }
       try {
-        const page = await call("assets", cursor, filtered?.id.slice(0, 8));
-        if (current === latest) {
+        const page = await call("assets", cursor, filtered?.id);
+        if (state.isLatest(current)) {
           cards.append(...page.assets.map(drawAsset));
           pager.update(page, false);
         }
       } catch (error) {
-        if (current === latest) {
+        if (state.isLatest(current)) {
           message.textContent = error.message;
         }
       }
     }
 
-    // The reference of the open table, for the chat.
-    let shown = null;
-
     function closeTable() {
       details.hidden = true;
       closeDetail(element);
       list.hidden = false;
-      shown = null;
     }
 
     function openTable(asset, version, chart = null, options = {}) {
@@ -140,7 +145,8 @@ const { createAssetPanel } = (() => {
       }
       const newest = version.number === asset.versions.at(-1).number;
       const searched = asset.origin?.type === "search";
-      shown = version.reference;
+      // The saved table and its version are open: for the chat, at once, whatever request drew it.
+      state.show({ mode: "table", asset: version.reference });
       return table.open(version.reference, { editable: newest && !searched, copyable: searched || !newest }, options);
     }
 
@@ -162,6 +168,7 @@ const { createAssetPanel } = (() => {
       if (stale) {
         listAssets();
       } else {
+        state.show(listShown);
         cards.querySelector("button")?.focus();
       }
     });
@@ -304,19 +311,20 @@ const { createAssetPanel } = (() => {
         message.textContent = "Save or cancel the changes to the table first.";
         return;
       }
-      const current = ++latest;
+      const current = state.begin({ mode: "table" });
       message.textContent = "Opening the table…";
       try {
         const { asset, version } = await call("assetByReference", reference);
-        if (current === latest) {
+        if (state.isLatest(current)) {
           // A table that was just saved isn't in the list yet.
           stale = true;
           await openTable(asset, version, chart, options);
         }
       } catch (error) {
-        if (current === latest) {
+        if (state.isLatest(current)) {
           closeTable();
           message.textContent = error.message;
+          state.failed(current);
         }
       }
     }
@@ -353,8 +361,24 @@ const { createAssetPanel } = (() => {
       return listAssets();
     }
 
-    return { load, open, get unsaved() { return table.unsaved; }, get shown() { return shown; } };
+    return { load, open, get unsaved() { return table.unsaved; }, screen: () => assetScreen(state.now) };
   }
 
-  return { createAssetPanel };
+  // What the Assets view shows, for the chat (screen-context.js): the list with its collection filter, or the saved
+  // table that is open, by its version. While loading or after an error, only the mode and status.
+  function assetScreen({ mode, status, filters = {}, asset }) {
+    if (status !== "ready") {
+      return { mode, status };
+    }
+    if (mode === "list") {
+      return { mode, status, ...(filters.collection_id ? { collection_id: filters.collection_id } : {}) };
+    }
+    return asset ? { mode: "table", status, asset } : null;
+  }
+
+  return { createAssetPanel, assetScreen };
 })();
+
+if (typeof module !== "undefined") {
+  module.exports = { assetScreen };
+}

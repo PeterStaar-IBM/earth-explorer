@@ -44,7 +44,7 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 
 **Options of `/library add`:** `--only pdf,docx` and `--skip pptx,image` choose formats by name (`docx`, `markdown`, `image`…) or extension (`.md`); `--flat` reads only the folder, not its subfolders; `--again` converts also what is unchanged; `--dry-run` shows the overview without Start; `--via app` uses only Docling in the app, and `--via service` only [Docling Serve](services.md#docling-serve); `--collection "Tarim Basin"` puts the documents in a collection, with their paths, and makes it if needed. Paths with spaces go in quotes, such as `/library add "~/Field reports"`, and `--` before a name that starts with `-`.
 
-**Names of collections:** a name of more than one word goes in quotes when more follows, such as `/collections add "Tarim Basin" 08ea0d35`. Case is not counted, and the first 8 characters of a collection's id also work.
+**Names of collections:** a name of more than one word goes in quotes when more follows, such as `/collections add "Tarim Basin" 08ea0d35`. Case is not counted, and a collection's whole id or its first 8 characters also work. A whole id always means that collection, even when another one is named like it; a name comes before the first 8 characters. A new name can't look like an id (such as `594f977b`); an older collection with such a name keeps it until you rename it.
 
 **Zooming in:** when the visible area is less than about 5 km high, the globe becomes a flat map with north at the top. It then zooms in the same steps as openstreetmap.org, so the map is just as sharp. Zoom out to get the globe back.
 

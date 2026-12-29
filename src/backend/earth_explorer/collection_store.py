@@ -35,6 +35,10 @@ def checked_name(name: Any) -> str:
     name = " ".join(name.split())
     if len(name) > MAX_NAME:
         raise AppError(f"The name of a collection has at most {MAX_NAME} characters.")
+    # A name that looks like an ID would hide a collection, or be hidden by one (plan of the chat's screen context,
+    # §11 R2). Older collections with such a name stay: they can be opened by their ID and renamed.
+    if SHORT_ID.fullmatch(name.lower()) or FULL_ID.fullmatch(name.lower()):
+        raise AppError("A collection can't be named like an ID, such as 594f977b. Choose a name with words.")
     return name
 
 
@@ -95,10 +99,20 @@ class CollectionStore:
     # Finding
 
     def row(self, db: sqlite3.Connection, wanted: Any) -> sqlite3.Row:
-        """A live collection by its name (case not counted), its id, or the first 8 characters of its id."""
+        """A live collection by its name (case not counted), its id, or the first 8 characters of its id.
+
+        A whole UUID is always an id, looked up exactly: never a name that looks like one, and never the collection
+        named like a deleted one (plan of the chat's screen context, §9.1). The app sends whole ids.
+        """
         if not isinstance(wanted, str) or not wanted.strip():
             raise AppError("Give the name of a collection.")
         text = " ".join(wanted.split())
+        if FULL_ID.fullmatch(text.lower()):
+            found = db.execute("SELECT * FROM collections WHERE state = 'live' AND collection_id = ?",
+                               (text.lower(),)).fetchone()
+            if not found:
+                raise AppError("There is no collection with this ID. /collections lists them.")
+            return found
         found = db.execute("SELECT * FROM collections WHERE state = 'live' AND name_key = ?", (text.casefold(),)).fetchone()
         if not found and "&" in text:
             # Some models write & as &amp;.
@@ -107,9 +121,6 @@ class CollectionStore:
                                (text.casefold(),)).fetchone()
         if not found and SHORT_ID.fullmatch(text.lower()):
             found = db.execute("SELECT * FROM collections WHERE state = 'live' AND substr(collection_id, 1, 8) = ?",
-                               (text.lower(),)).fetchone()
-        if not found and FULL_ID.fullmatch(text.lower()):
-            found = db.execute("SELECT * FROM collections WHERE state = 'live' AND collection_id = ?",
                                (text.lower(),)).fetchone()
         if not found:
             raise AppError(f"There is no collection called “{text}”. /collections lists them.")
@@ -137,6 +148,16 @@ class CollectionStore:
     def read(self, wanted: Any) -> dict[str, Any]:
         with self.catalogue.reading() as db:
             return self.described(db, self.row(db, wanted))
+
+    def live(self, collection_id: Any) -> dict[str, Any] | None:
+        """A live collection by its full ID only, never by a name that looks like one (plan of the chat's screen
+        context, §9.1). None when there is no such live collection."""
+        if not isinstance(collection_id, str) or not FULL_ID.fullmatch(collection_id):
+            return None
+        with self.catalogue.reading() as db:
+            found = db.execute("SELECT * FROM collections WHERE state = 'live' AND collection_id = ?",
+                               (collection_id,)).fetchone()
+            return self.described(db, found) if found else None
 
     def list_page(self, cursor: Any = None, limit: Any = None, topic: Any = None) -> dict[str, Any]:
         """Collections by name, a page at a time; with topic, only those with that topic."""
@@ -261,7 +282,7 @@ class CollectionStore:
         name, description, topics = checked_name(name), checked_description(description), checked_topics(topics)
         with self.lock:
             collection_id = self.new(name, description, topics)
-        return self.read(collection_id[:8])
+        return self.read(collection_id)
 
     def write_topics(self, db: sqlite3.Connection, collection_id: str, topics: list[str]) -> None:
         db.execute("DELETE FROM collection_topics WHERE collection_id = ?", (collection_id,))
@@ -274,7 +295,9 @@ class CollectionStore:
         with self.catalogue.reading() as db:
             row = self.row(db, wanted)
             collection = self.described(db, row)
-        new_name = checked_name(name) if name is not None else row["name"]
+        # The name as it is (the edit form sends it back) is kept as it is, also an older one that looks like an ID.
+        unchanged = name is None or (isinstance(name, str) and " ".join(name.split()) == row["name"])
+        new_name = row["name"] if unchanged else checked_name(name)
         new_description = checked_description(description) if description is not None else row["description"]
         new_topics = checked_topics(topics) if topics is not None else collection["topics"]
         if (new_name, new_description, new_topics) == (row["name"], row["description"], collection["topics"]):
@@ -293,7 +316,7 @@ class CollectionStore:
         with self.lock:
             self.save_description(row["collection_id"], row["description_asset"], new_name, new_description, new_topics,
                                   change)
-        return self.read(row["collection_id"][:8])
+        return self.read(row["collection_id"])
 
     def rename(self, wanted: Any, name: Any) -> dict[str, Any]:
         return self.describe(wanted, name=name)
@@ -336,7 +359,7 @@ class CollectionStore:
                 return collection["collection_id"], added
 
             collection_id, _ = self.catalogue.write(change)
-        return self.read(collection_id[:8])
+        return self.read(collection_id)
 
     def remove(self, wanted: Any, ids: Any) -> dict[str, Any]:
         """Takes documents or tables out of a collection. Nothing is deleted."""
@@ -350,4 +373,4 @@ class CollectionStore:
             pages.raise_revision(db, "assets")
             return collection["collection_id"]
 
-        return self.read(self.catalogue.write(change)[:8])
+        return self.read(self.catalogue.write(change))

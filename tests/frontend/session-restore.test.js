@@ -43,7 +43,7 @@ test("a saved session shows its last map again", async () => {
   };
   const markers = (data, keep) => ({ type: "markers", keep, data });
   const entries = [markers(9, false), { type: "place", data: 8 }, markers(1, false), markers(2, true), { type: "place", data: 3 }];
-  assert.deepEqual(await restoreMap(entries, load), { map: { sets: ["a", "b"], place: { display_name: "Lyon" }, circles: [] }, complete: true });
+  assert.deepEqual(await restoreMap(entries, load), { map: { sets: ["a", "b"], place: { display_name: "Lyon" }, circles: [], assets: [] }, complete: true });
   assert.deepEqual(loaded, [1, 2, 3], "only what is still on the map is loaded");
   assert.equal((await restoreMap(entries.slice(0, 3), load)).map.place, "Nigeria");
   assert.deepEqual(await restoreMap([...entries, { type: "clear" }], load), { map: EMPTY_MAP, complete: true });
@@ -53,7 +53,12 @@ test("a saved session shows its last map again", async () => {
     return load(entry);
   });
   assert.deepEqual([deleted.complete, deleted.map.sets], [false, ["a"]]);
-  assert.deepEqual(changedMap({ sets: ["a"], place: "x", circles: [] }, { markers: files[2] }), { sets: ["a", "b"], place: null, circles: [] });
+  assert.deepEqual(changedMap({ sets: ["a"], place: "x", circles: [] }, { markers: files[2] }), { sets: ["a", "b"], place: null, circles: [], assets: [] });
+  // The tables of the results are kept, for the chat: added with keep, replaced without.
+  const shown = changedMap(EMPTY_MAP, { markers: { sets: ["w"], assets: ["0a1b2c3d_v1"] } });
+  assert.deepEqual(changedMap(shown, { markers: { keep: true, sets: ["x"], assets: ["1b2c3d4e_v2"] } }).assets, ["0a1b2c3d_v1", "1b2c3d4e_v2"]);
+  assert.deepEqual(changedMap(shown, { markers: { sets: ["x"], assets: ["1b2c3d4e_v2"] } }).assets, ["1b2c3d4e_v2"]);
+  assert.deepEqual(changedMap(shown, { place: { display_name: "Lyon" } }).assets, ["0a1b2c3d_v1"]);
 
   // Circles stay when results are added, and don't hide the place. Results with their own circle replace them.
   const circle = (label, keep) => ({ type: "circle", label, keep });

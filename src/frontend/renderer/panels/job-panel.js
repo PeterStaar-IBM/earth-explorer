@@ -1,6 +1,6 @@
 // The Jobs view: background work of all kinds. A job shows its overview and waits for Start; then its progress.
 // The view asks the backend again once a second while it is open and a job is active, and never when it is hidden.
-const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (() => {
+const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScreen } = (() => {
   const POLL_MS = 1000;
   const ACTIVE = new Set(["scanning", "waiting_for_start", "running"]);
 
@@ -116,7 +116,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
     let itemCursor = null;
     let onlyFailed = false;
     let timer = null;
-    let drawing = 0;
+    // What is drawn, for the chat, and which request may draw it (screen-context.js). A refresh while a job runs, and
+    // more rows, keep what is shown; another job or the list replaces it.
+    const state = screenContext.createViewState({ mode: "list" });
     let overviewOpen = false;
     let shownJob = null;
     // The first page of each converted file (detail-view.js).
@@ -172,7 +174,11 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
     }
 
     async function loadList(cursor = null, quiet = false) {
-      const current = ++drawing;
+      const current = cursor || quiet ? state.more() : state.begin({ mode: "list" });
+      // Something else is opening: it draws, and polls again if needed.
+      if (current === null) {
+        return;
+      }
       opened = null;
       details.hidden = true;
       listBox.hidden = false;
@@ -182,7 +188,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
       }
       try {
         const page = await call("jobs", filter.value || null, cursor, false);
-        if (current !== drawing) {
+        if (!state.isLatest(current)) {
           return;
         }
         const cards = page.jobs.map(drawCard);
@@ -194,8 +200,10 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
         pager.update(page, !cursor);
         message.textContent = page.jobs.length || cursor ? "" : "No jobs. /library add starts one.";
         schedule(!cursor && page.jobs.some((job) => ACTIVE.has(job.state)));
+        state.drawn(current, { mode: "list", kind: filter.value || null });
       } catch (error) {
         message.textContent = error.message;
+        state.failed(current);
       }
     }
 
@@ -266,13 +274,16 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
     }
 
     async function openJob(number, quiet = false) {
-      const current = ++drawing;
+      const current = quiet ? state.more() : state.begin({ mode: "detail" });
+      if (current === null) {
+        return;
+      }
       opened = number;
       try {
         const [job, items] = await Promise.all([
           call("job", number), call("jobItems", number, onlyFailed ? "failed" : null, null),
         ]);
-        if (current !== drawing) {
+        if (!state.isLatest(current)) {
           return;
         }
         const firstShown = details.hidden;
@@ -353,8 +364,11 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
           message.textContent = "";
         }
         schedule(ACTIVE.has(job.state));
+        // The job and the revision of its overview that the user sees. Its items are rows, never a selection.
+        state.drawn(current, { mode: "detail", job: job.number, revision: job.revision, items: onlyFailed ? "failed" : "all" });
       } catch (error) {
         message.textContent = error.message;
+        state.failed(current);
       }
     }
 
@@ -376,12 +390,29 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock } = (()
       },
       open: (number) => openJob(number),
       stop: () => clearTimeout(timer),
+      screen: () => jobScreen(state.now),
     };
   }
 
-  return { createJobPanel, jobLine, jobStateText, progressOf, progressBlock };
+  // What the Jobs view shows, for the chat (screen-context.js): the list with its kind, or one job by its number with
+  // the revision of the overview on screen and which items are listed. While loading or after an error, only the mode
+  // and status.
+  function jobScreen({ mode, status, kind, job, revision, items }) {
+    if (status !== "ready") {
+      return { mode, status };
+    }
+    if (mode === "list") {
+      return { mode, status, ...(kind ? { kind } : {}) };
+    }
+    if (!Number.isInteger(job)) {
+      return null;
+    }
+    return { mode, status, job, ...(Number.isInteger(revision) ? { revision } : {}), ...(items ? { items } : {}) };
+  }
+
+  return { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScreen };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { jobLine, jobStateText, progressOf };
+  module.exports = { jobLine, jobStateText, progressOf, jobScreen };
 }

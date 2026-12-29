@@ -433,7 +433,8 @@ async def reconvert_documents(request: Request, payload: dict[str, Any]) -> dict
     return {"result": {"job": number}}
 
 
-# Collections of documents and tables (collection_store.py). A collection is named by its name or short id.
+# Collections of documents and tables (collection_store.py). A collection is named by its whole id (found exactly), its
+# name or its short id.
 
 @app.get("/api/collections")
 def list_collections(request: Request, cursor: str | None = None, limit: int | None = None,

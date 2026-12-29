@@ -465,5 +465,10 @@ function createResults({ element, viewer, Cesium, fly }) {
     get any() {
       return sets.length > 0;
     },
+    // The result that is selected, for the chat (screen-context.js): its name and where it is, or null. Showing other
+    // results or clearing the map deselects it.
+    get selected() {
+      return selected ? { name: selected.title, lat: selected.lat, lon: selected.lon } : null;
+    },
   };
 }

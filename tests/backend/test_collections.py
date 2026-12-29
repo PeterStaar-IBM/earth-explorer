@@ -40,6 +40,11 @@ class CollectionTest(unittest.TestCase):
         columns = checked_columns([{"name": "basin", "kind": "text"}])
         return self.assets.add_table(title, columns, [["Tarim"]], {"type": "app"}, "CC0")
 
+    def older_name(self, collection, name):
+        """A name that the app refuses now (§11 R2), as older data can have it."""
+        self.assets.catalogue.write(lambda db: db.execute(
+            "UPDATE collections SET name = ?, name_key = ? WHERE collection_id = ?", (name, name.casefold(), collection["id"])))
+
     def description_text(self, collection):
         found = self.assets.by_reference(collection["description_document"], "unstructured")
         path = self.assets.document_path(found["asset"], found["version"])
@@ -228,10 +233,117 @@ class CollectionTest(unittest.TestCase):
         self.assertEqual(self.collections.read("Tarim Basin")["documents"], 0)
         new, _ = ask(tools.propose_collection_change, {"collection": "Field papers", "ids": [page["id"]], "create": True})
         self.assertEqual((new["proposal"]["create"], new["proposal"]["collection"]), (True, None))
+        self.assertEqual(content["proposal"]["collection"], tarim["id"])
         for wrong in ({"collection": "Field papers", "ids": [page["id"]]}, {"collection": "Tarim Basin", "ids": []},
                       {"collection": "Tarim Basin", "ids": ["ffffffff"]}, {"collection": "Tarim Basin", "action": "move"}):
             with self.assertRaises(tools.ToolError):
                 ask(tools.propose_collection_change, wrong)
+
+
+    def test_a_whole_id_is_always_an_id(self):
+        # Review §9.1 and §10.2: B is named after A's UUID, C after A's short ID. The app and the tools reach A by its
+        # whole ID, the members are A's, and deleting by that ID moves A, never B, to the trash.
+        box = SimpleNamespace(assets=self.assets, collections=self.collections, jobs=None)
+        ask = lambda tool, arguments: asyncio.run(tool(box, arguments, lambda _: None))  # noqa: E731
+        a = self.collections.create("Alpha")
+        b = self.collections.create("Bravo")
+        c = self.collections.create("Charlie")
+        self.older_name(b, a["id"])
+        self.older_name(c, a["id"][:8])
+        mine, _ = self.document("mine")
+        theirs, _ = self.document("theirs")
+        self.collections.add(a["id"], [mine["id"]])
+        self.collections.add(b["id"], [theirs["id"]])
+        self.assertEqual(self.collections.read(a["id"])["name"], "Alpha")
+        self.assertEqual(self.collections.read(a["id"].upper())["name"], "Alpha")
+        self.assertEqual(self.collections.members_page(a["id"])["collection"]["id"], a["id"])
+        # A short ID is what a person types: names still come first, as before.
+        self.assertEqual(self.collections.read(a["id"][:8])["id"], c["id"])
+        # The tools: collection_id is found exactly; collection with the whole UUID too.
+        for arguments in ({"collection_id": a["id"]}, {"collection": a["id"]}):
+            content, summary = ask(tools.list_assets, arguments)
+            self.assertEqual([item["title"] for item in content["documents"]], ["Mine"], arguments)
+            self.assertEqual(content["collection"]["collection_id"], a["id"])
+        content, _ = ask(tools.propose_collection_description, {"collection_id": a["id"], "description": "Mine."})
+        self.assertEqual((content["proposal"]["collection"], content["proposal"]["name"]), (a["id"], "Alpha"))
+        content, _ = ask(tools.propose_collection_change, {"collection_id": a["id"], "ids": [theirs["id"]]})
+        self.assertEqual((content["proposal"]["collection"], content["proposal"]["name"]), (a["id"], "Alpha"))
+        content, _ = ask(tools.identify, {"id": a["id"]})
+        self.assertEqual([item.get("name") for item in content["found"]], ["Alpha"])
+        for tool, wrong in ((tools.list_assets, {"collection_id": a["id"], "collection": "Alpha"}),
+                            (tools.list_assets, {"collection_id": a["id"][:8]}),
+                            (tools.list_assets, {"collection_id": 7}),
+                            (tools.propose_collection_description, {"description": "x"}),
+                            (tools.propose_collection_change, {"ids": [mine["id"]]}),
+                            (tools.propose_collection_change, {"collection_id": a["id"], "ids": [mine["id"]], "create": True})):
+            with self.subTest(tool=tool.__name__, arguments=wrong), self.assertRaises(tools.ToolError):
+                ask(tool, wrong)
+        # Deleted: by its whole ID, A goes, B stays; the ID then fails and never finds B by its name.
+        self.collections.delete(a["id"])
+        self.assertEqual(self.collections.read(b["id"])["state"], "live")
+        self.assertIsNone(self.collections.live(a["id"]))
+        with self.assertRaisesRegex(AppError, "no collection with this ID"):
+            self.collections.read(a["id"])
+        for arguments in ({"collection_id": a["id"]}, {"collection": a["id"]}):
+            with self.assertRaises(tools.ToolError):
+                ask(tools.list_assets, arguments)
+        with self.assertRaises(tools.ToolError):
+            ask(tools.propose_collection_change, {"collection_id": a["id"], "ids": [mine["id"]]})
+
+
+    def test_a_change_answers_with_the_collection_it_changed(self):
+        # Codex's review R1: C is named after A's short ID. Every change of A, by its whole ID, answers with A.
+        a = self.collections.create("Alpha")
+        c = self.collections.create("Charlie")
+        self.older_name(c, a["id"][:8])
+        page, _ = self.document("page")
+        changed = [
+            self.collections.add(a["id"], [page["id"]]),
+            self.collections.describe(a["id"], description="Papers."),
+            self.collections.rename(a["id"], "Alpha two"),
+            self.collections.remove(a["id"], [page["id"]]),
+        ]
+        self.assertEqual([item["id"] for item in changed], [a["id"]] * 4)
+        self.assertEqual([item["documents"] for item in changed], [1, 1, 1, 0])
+        self.assertEqual((changed[2]["name"], self.collections.live(c["id"])["documents"]), ("Alpha two", 0))
+        # A new collection whose ID starts like the name of an older one: the answer is the new one.
+        self.older_name(self.collections.create("Delta"), "c0ffee00")
+        with mock.patch("earth_explorer.collection_store.uuid4", return_value="c0ffee00-0000-4000-8000-000000000001"):
+            made = self.collections.create("Echo")
+        self.assertEqual((made["id"], made["name"]), ("c0ffee00-0000-4000-8000-000000000001", "Echo"))
+
+    def test_a_name_cannot_look_like_an_id(self):
+        # Codex's review R2: new and renamed collections; an older one keeps its name, and can be edited and renamed.
+        a = self.collections.create("Alpha")
+        for wrong in ("594f977b", a["id"], a["id"].upper(), " 594F977B "):
+            with self.subTest(name=wrong), self.assertRaisesRegex(AppError, "named like an ID"):
+                self.collections.create(wrong)
+            with self.subTest(name=wrong), self.assertRaisesRegex(AppError, "named like an ID"):
+                self.collections.rename(a["id"], wrong)
+        self.assertEqual(self.collections.create("594f977b basins")["name"], "594f977b basins")
+        older = self.collections.create("Older")
+        self.older_name(older, "abcdef01")
+        kept = self.collections.describe(older["id"], description="Still here.", name="abcdef01")
+        self.assertEqual((kept["name"], kept["description"]), ("abcdef01", "Still here."))
+        self.assertEqual(self.collections.rename(older["id"], "Older again")["name"], "Older again")
+
+    def test_more_members_of_a_collection_keep_the_collection(self):
+        # Codex's review R4: the note of a page of a collection names it, and following it gives the rest, once each.
+        box = SimpleNamespace(assets=self.assets, collections=self.collections, jobs=None)
+        ask = lambda tool, arguments: asyncio.run(tool(box, arguments, lambda _: None))  # noqa: E731
+        a = self.collections.create("Alpha")
+        members = [self.document(f"member{index}")[0] for index in range(42)]
+        self.collections.add(a["id"], [member["id"] for member in members])
+        for index in range(3):
+            self.document(f"other{index}")
+        for first_arguments in ({"collection_id": a["id"]}, {"collection": "Alpha"}):
+            first, _ = ask(tools.list_assets, first_arguments)
+            self.assertIn(f"collection_id {a['id']} and cursor", first["note"])
+            cursor = first["note"].split("cursor ")[1].rstrip(".")
+            rest, _ = ask(tools.list_assets, {"kind": "documents", "collection_id": a["id"], "cursor": cursor})
+            seen = [item["title"] for item in first["documents"] + rest["documents"]]
+            self.assertEqual(sorted(seen), sorted(member["title"] for member in members), first_arguments)
+            self.assertNotIn("note", rest)
 
 
 if __name__ == "__main__":

@@ -177,8 +177,8 @@ function startBackend(root, home = dataHome(root)) {
     throw new Error("The reply ended early.");
   }
 
-  // The result has the new messages. screen: the document or table that is open left of the chat, such as
-  // { document: "3f0c1a2b_v1" }, or null.
+  // The result has the new messages. screen: what is open left of the chat (docs/api.md), such as
+  // { v: 1, view: "library", mode: "document", status: "ready", document: "3f0c1a2b_v1" }, or null.
   function chat(model, messages, onEvent, onTrace, stopSignal = signal, screen = null) {
     return stream("/api/chat", { model, messages, ...(screen ? { screen } : {}) }, stopSignal, onEvent, onTrace);
   }

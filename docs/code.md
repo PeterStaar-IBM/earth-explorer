@@ -32,6 +32,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/geocoding.py` | Finds places by name, with Nominatim, Open-Meteo and Wikidata |
 | `src/backend/earth_explorer/place_cache.py` | Remembers places and their borders for 30 days, in `cache.sqlite` |
 | `src/backend/earth_explorer/models.py` | The chat models, `models.yaml`, and an answer with its tool steps |
+| `src/backend/earth_explorer/screen_context.py` | What is open left of the chat: checks the payload of each view, looks its references up exactly, and writes the note for the model and the `screen` entry of the session log |
 | `src/backend/earth_explorer/services.py` | The online services and `services.yaml` |
 | `src/backend/earth_explorer/tools.py` | The tools for chat models |
 | `src/backend/earth_explorer/trace.py` | Reports the requests to services, for the session log |
@@ -97,7 +98,8 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/boot.js` | Loads the app, and shows the diagnostics log and errors at start |
 | `src/frontend/renderer/app.js` | The globe, the chat input, the commands and the views |
 | `src/frontend/renderer/commands.js` | The list of commands and the input parser, and how the chat shows a command: one line for a command that only opens a view, short paths, and quotes for a dropped path |
-| `src/frontend/renderer/layout.js` | The views and the chat divider |
+| `src/frontend/renderer/layout.js` | The views, which one is shown, and the chat divider |
+| `src/frontend/renderer/screen-context.js` | What is open left of the chat, for each question: one provider for each view, which reports from its panel |
 | `src/frontend/renderer/conversation.js` | One session: its chat, answers and memory |
 | `src/frontend/renderer/session-menu.js` | The menu to switch between sessions |
 | `src/frontend/renderer/session-restore.js` | Rebuilds a session from its log |
