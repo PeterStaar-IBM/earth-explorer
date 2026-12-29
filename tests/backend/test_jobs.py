@@ -166,6 +166,8 @@ class JobsTest(unittest.TestCase):
             return "Things to do"
 
         self.work.kind.name_facts = lambda db, job_no: {"job": job_no}
+        # Only one runner: the one of setUp has no namer, and could scan the job first.
+        self.jobs.close()
         jobs = Jobs(self.catalogue, [self.work.kind, self.other.kind], namer=namer)
         jobs.start_runner()
         self.addCleanup(jobs.close)
