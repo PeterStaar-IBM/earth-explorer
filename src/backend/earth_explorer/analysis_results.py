@@ -220,8 +220,9 @@ def described(db: sqlite3.Connection, change: sqlite3.Row, whole: bool) -> dict[
     }
 
 
-def page(db: sqlite3.Connection, job_no: int, state: str | None, cursor: str | None) -> dict[str, Any]:
-    """The results of some documents, in their order. The cursor belongs to one revision."""
+def page(db: sqlite3.Connection, job_no: int, state: str | None, cursor: str | None, ordinal: int | None = None) -> dict[str, Any]:
+    """The results of some documents, in their order, or of the one with this ordinal. The cursor belongs to one
+    revision."""
     if state is not None and state not in STATES:
         raise AppError(f"state is one of {', '.join(STATES)}.")
     known, after = counts(db, job_no), 0
@@ -237,9 +238,9 @@ def page(db: sqlite3.Connection, job_no: int, state: str | None, cursor: str | N
     rows = db.execute(
         "SELECT r.ordinal, r.notes, s.asset_id, s.number, s.title, a.state = 'live' AS here FROM analysis_receipts r "
         "JOIN document_analysis_items i USING (job_no, ordinal) JOIN analysis_sources s ON s.job_no = i.job_no AND s.position = i.position "
-        "LEFT JOIN assets a ON a.asset_id = s.asset_id WHERE r.job_no = ? AND r.ordinal > ? AND (? IS NULL OR EXISTS "
+        "LEFT JOIN assets a ON a.asset_id = s.asset_id WHERE r.job_no = ? AND r.ordinal > ? AND (? IS NULL OR r.ordinal = ?) AND (? IS NULL OR EXISTS "
         "(SELECT 1 FROM analysis_changes c WHERE c.job_no = r.job_no AND c.ordinal = r.ordinal AND c.state = ?)) "
-        "ORDER BY r.ordinal LIMIT ?", (job_no, after, state, state, PAGE_DOCUMENTS + 1)).fetchall()
+        "ORDER BY r.ordinal LIMIT ?", (job_no, after, ordinal, ordinal, state, state, PAGE_DOCUMENTS + 1)).fetchall()
     order = {name: place for place, name in enumerate(document_metadata.FIELDS)}
     documents = []
     for row in rows[:PAGE_DOCUMENTS]:

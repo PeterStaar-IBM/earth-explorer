@@ -1,6 +1,6 @@
 // The Jobs view: background work of all kinds. A job shows its overview and waits for Start; then its progress.
 // The view asks the backend again once a second while it is open and a job is active, and never when it is hidden.
-const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScreen } = (() => {
+const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScreen, countsByState } = (() => {
   const POLL_MS = 1000;
   const ACTIVE = new Set(["scanning", "waiting_for_start", "running"]);
 
@@ -68,7 +68,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     const parts = [
       ...(progress.run_revision > 1 ? [`Run ${progress.run_revision}`] : []),
       ...(job.state === "running" && stage && stage.stage !== "finish"
-        ? [stage.title, `${stage.done.toLocaleString("en")} of ${plural(stage.total, stage.unit)}`] : []),
+        // Not "2 of 6 documents · 2 of 6 documents", for a stage with one step in each document.
+        ? [stage.title, ...(stage.done === documents.done && stage.total === documents.total && stage.unit[1] === "documents"
+          ? [] : [`${stage.done.toLocaleString("en")} of ${plural(stage.total, stage.unit)}`])] : []),
       `${documents.done.toLocaleString("en")} of ${plural(documents.total, ["document", "documents"])}`,
       ...(failed ? [`${failed.toLocaleString("en")} failed`] : []),
     ];
@@ -153,20 +155,43 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
 
   // A mark for each state of an item.
   const MARKS = { done: "✓", running: "●", waiting: "○", planned: "○", failed: "!", needs_review: "!", stopped: "–",
-    skipped: "–" };
+    skipped: "–", retry_wait: "○" };
+
+  // How many items are in each state, in the colours of their marks: "● 4 done ● 2 in progress ● 21 queued".
+  const STATE_GROUPS = [["done", "done", ["done"]], ["running", "in progress", ["running"]],
+    ["waiting", "queued", ["planned", "waiting", "retry_wait"]], ["failed", "failed", ["failed"]],
+    ["needs_review", "to review", ["needs_review"]], ["stopped", "stopped", ["stopped"]], ["skipped", "skipped", ["skipped"]]];
+
+  function countsByState(counts) {
+    return STATE_GROUPS.map(([mark, name, states]) => [mark, name, states.reduce((sum, state) => sum + (counts[state] ?? 0), 0)])
+      .filter(([, , count]) => count);
+  }
+
+  function stateCounts(counts) {
+    return create("p", "job-states", ...countsByState(counts).map(([mark, name, count]) =>
+      create("span", `job-state ${mark}`, `${count.toLocaleString("en")} ${name}`)));
+  }
 
   function createJobPanel({ element, call, onOpenItem, onOpenDocument, onDecided, onChange }) {
     const list = element.querySelector(".card-list");
     const message = element.querySelector(".page-message");
     const filter = element.querySelector(".job-kind");
     const analysis = createAnalysisForm({ element, call, onPrepared: (number) => openJob(number) });
-    // The results of an analysis, which stay as they are drawn while the job is drawn again.
-    const results = createAnalysisResults({ call, onOpenDocument, onDecided });
+    // Every result that waits, of a job that was asked to wait for a review: folded above its documents.
+    const review = createAnalysisResults({ call, onOpenDocument, onDecided: () => decided() });
+    const reviewTitle = create("summary", "", "");
+    const reviewFold = create("details", "job-review", reviewTitle, review.element);
+    let reviewJob = null;
+    reviewFold.addEventListener("toggle", () => {
+      if (reviewFold.open && reviewJob) {
+        review.show(reviewJob);
+      }
+    });
     const details = element.querySelector(".job-details");
     const listBox = element.querySelector(".job-list");
     const pager = createListPager(list, { onMore: (cursor) => loadList(cursor), onRefresh: () => loadList() });
-    // The sessions that are open under their rows, by their UUID. They stay as they are while the job is drawn again.
-    const openSessions = new Map();
+    // What is folded under the documents of the open job (foldOf).
+    const folds = new Map();
     let opened = null;
     let itemCursor = null;
     let onlyFailed = false;
@@ -334,11 +359,11 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     // differs from file to file, and the state when it is not done; and why it failed, below.
     function drawItem(item, inJob) {
       const name = item.label ?? `Item ${item.ordinal}`;
-      const state = { running: inJob.look_first ? "working" : "converting", waiting: "", planned: "", done: "" }[item.state] ?? jobStateText(item.state);
+      const state = { running: inJob.look_first ? "working" : "converting", waiting: inJob.look_first ? "queued" : "", planned: "", done: "" }[item.state] ?? jobStateText(item.state);
       const failed = item.reason && !["done", "waiting", "planned", "running"].includes(item.state);
       const row = listRow({
-        chips: item.session ? [sessionButton(item, () => row.extra)] : [],
-        picture: item.asset && item.state === "done"
+        // A job that reads documents shows the state of each: their pages say nothing about it.
+        picture: item.asset && item.state === "done" && !inJob.look_first
           ? drawPicture({ reference: item.asset, pages: item.pages }, (item.format ?? "").slice(0, 4).toUpperCase() || "✓")
           : labelPicture(MARKS[item.state] ?? "·", `job-mark ${item.state}`),
         title: name,
@@ -347,35 +372,58 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
         note: failed ? create("p", "job-item-reason", item.reason) : null,
         className: `job-item ${item.state}`,
       });
-      const shown = openSessions.get(item.session);
-      if (shown) {
+      const under = foldsOf(item, inJob);
+      if (under.length) {
         row.extra.hidden = false;
-        row.extra.append(shown.element);
-        shown.load();
+        row.extra.append(create("div", "job-folds", ...under));
       }
       return row;
     }
 
-    // What the model was asked for this document, and what it answered, folded out under its row.
-    function sessionButton(item, under) {
-      const open = button("Session", "text-button", () => {
-        const shown = openSessions.get(item.session);
-        if (shown) {
-          shown.element.remove();
-          openSessions.delete(item.session);
-          under().hidden = !under().childNodes.length;
-        } else {
-          const view = createJobSession({ call, id: item.session });
-          openSessions.set(item.session, view);
-          under().append(view.element);
-          under().hidden = false;
-          view.load();
-        }
-        open.setAttribute("aria-expanded", String(!shown));
-      });
-      open.setAttribute("aria-expanded", String(openSessions.has(item.session)));
-      open.title = `Every request to the model and every answer: ${item.session}`;
-      return open;
+    // One fold under a document. make: its content, an element with load(), which is called when it opens and when the
+    // job is drawn again. The fold stays the same node, so that what is open stays open.
+    function foldOf(key, title, about, make, refresh) {
+      let fold = folds.get(key);
+      if (!fold) {
+        const node = create("details", "job-fold");
+        const line = create("span", "model-detail", "");
+        node.append(create("summary", "", title, " ", line));
+        fold = { node, line, view: null, refresh };
+        node.addEventListener("toggle", () => {
+          if (node.open) {
+            if (!fold.view) {
+              fold.view = make();
+              node.append(fold.view.element);
+            }
+            fold.refresh(fold.view);
+          }
+        });
+        folds.set(key, fold);
+      }
+      fold.refresh = refresh;
+      fold.line.textContent = about;
+      if (fold.node.open && fold.view) {
+        refresh(fold.view);
+      }
+      return fold.node;
+    }
+
+    // Under a document of an analysis: what came out of it, and what the model was asked and answered.
+    function foldsOf(item, job) {
+      const running = job.state === "running";
+      return [
+        ...(item.results ? [foldOf(`result:${item.ordinal}`, "Result", resultsLine({ states: item.results }),
+          () => createAnalysisResults({ call, onOpenDocument, onDecided: decided, ordinal: item.ordinal }),
+          // While the job runs, the results of the other documents change nothing here.
+          (view) => view.show(job, running ? JSON.stringify(item.results) : `ended ${job.progress?.results?.revision}`))] : []),
+        ...(item.session ? [foldOf(`session:${item.ordinal}`, "Session", "",
+          () => createJobSession({ call, id: item.session }), (view) => view.load())] : []),
+      ];
+    }
+
+    function decided() {
+      onDecided();
+      openJob(opened, true);
     }
 
     async function openJob(number, quiet = false) {
@@ -384,7 +432,8 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
         return;
       }
       if (opened !== number) {
-        openSessions.clear();
+        folds.clear();
+        reviewFold.open = false;
       }
       opened = number;
       try {
@@ -450,7 +499,13 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           tools: [actions(job)],
         });
         const focused = details.contains(document.activeElement);
-        results.show(job);
+        const waits = ACTIVE.has(job.state) ? 0 : job.progress?.results?.states.pending ?? 0;
+        reviewJob = job;
+        reviewFold.hidden = !waits;
+        reviewTitle.textContent = `${plural(waits, ["result waits", "results wait"])} for your review`;
+        if (waits && reviewFold.open) {
+          review.show(job);
+        }
         details.replaceChildren(
           bar,
           ...(job.started ? [progressBlock(job)] : []),
@@ -458,9 +513,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           overviewBox,
           ...(job.state === "waiting_for_start" && overview.formats?.length ? [formatChoices(job)] : []),
           ...(job.state === "waiting_for_start" && job.kind === "library_add" ? [collectionChoice(job)] : []),
-          results.element,
+          reviewFold,
           create("div", "job-items-head", create("h4", "", plural(job.total ?? 0, job.items_name ?? ["item", "items"])),
-            failedToggle),
+            stateCounts(counts), failedToggle),
           itemList, more,
         );
         openDetail(element, () => loadList());
@@ -528,9 +583,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     return { mode, status, job, ...(Number.isInteger(revision) ? { revision } : {}), ...(items ? { items } : {}) };
   }
 
-  return { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScreen };
+  return { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScreen, countsByState };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { jobLine, jobStateText, progressOf, jobScreen };
+  module.exports = { jobLine, jobStateText, progressOf, jobScreen, countsByState };
 }

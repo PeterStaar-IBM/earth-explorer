@@ -1963,6 +1963,16 @@ code.row-id {
   text-decoration: line-through;
 }
 
+/* The document kept its value, so what was found is the paler one. */
+.result-before.kept {
+  color: inherit;
+  text-decoration: none;
+}
+
+.result-before.kept + .result-value {
+  color: var(--muted);
+}
+
 .result-side {
   display: flex;
   flex-direction: column;
@@ -2040,19 +2050,112 @@ code.row-id {
   font-size: 0.75rem;
 }
 
-.document-thumb.job-mark.done {
-  color: #7ee2a8;
+/* Grey: queued. Blue: in progress. Green: done. Red: failed. Yellow: needs a look. */
+.job-mark,
+.job-state {
+  --state: #7d8fb0;
 }
 
-.document-thumb.job-mark.running {
-  color: var(--accent);
+.job-mark.running,
+.job-state.running {
+  --state: #4fc3ff;
 }
 
-.document-thumb.job-mark.failed,
-.document-thumb.job-mark.needs_review,
-.document-thumb.job-mark.done_with_errors,
+.job-mark.done,
+.job-state.done {
+  --state: #4fd18b;
+}
+
+.job-mark.failed,
+.job-mark.done_with_errors,
+.job-state.failed {
+  --state: #ff7b6b;
+}
+
+.job-mark.needs_review,
+.job-state.needs_review {
+  --state: #f2c14e;
+}
+
+.document-thumb.job-mark:is(.done, .running, .failed, .done_with_errors, .needs_review, .waiting, .planned, .retry_wait, .waiting_for_start) {
+  border-color: var(--state);
+  background: color-mix(in srgb, var(--state) 20%, transparent);
+  color: var(--state);
+}
+
+.document-thumb.job-mark:is(.waiting, .planned, .retry_wait, .waiting_for_start) {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--state) 8%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .job-item .document-thumb.job-mark.running {
+    animation: job-working 1.6s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes job-working {
+  to {
+    background: color-mix(in srgb, var(--state) 45%, transparent);
+  }
+}
+
 .job-item-reason {
   color: #ffb3a7;
+}
+
+.job-states {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0.2rem 1rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.job-state::before {
+  content: "";
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-right: 0.4rem;
+  border-radius: 2px;
+  background: var(--state);
+}
+
+.job-item .document-extra {
+  grid-column: 2 / -1;
+  border: 0;
+  padding: 0;
+}
+
+/* Result and Session next to each other. One that is open takes the whole line. */
+.job-folds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.6rem;
+}
+
+.job-fold[open] {
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.job-fold > summary,
+.job-review > summary {
+  width: fit-content;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.job-review {
+  margin-top: 1rem;
+}
+
+.job-fold .analysis-results,
+.job-fold .job-session {
+  margin: 0.4rem 0 0.8rem;
 }
 
 .job-item.waiting .document-title,

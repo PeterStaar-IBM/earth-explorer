@@ -252,8 +252,8 @@ function startBackend(root, home = dataHome(root)) {
     })}`),
     changeJob: (action, job, revision, kind, selection, approval, review) =>
       request("/api/jobs/change", { action, job, revision, kind, selection, approval, review }),
-    jobResults: (reference, state, cursor) => request(`/api/jobs/${jobNumber(reference)}/results?${new URLSearchParams({
-      ...(state ? { state } : {}), ...(cursor ? { cursor } : {}),
+    jobResults: (reference, state, cursor, ordinal) => request(`/api/jobs/${jobNumber(reference)}/results?${new URLSearchParams({
+      ...(state ? { state } : {}), ...(cursor ? { cursor } : {}), ...(ordinal ? { ordinal } : {}),
     })}`),
     jobResult: (reference, change) => request(`/api/jobs/${jobNumber(reference)}/results/${encodeURIComponent(change)}`),
     jobEvidence: (reference, evidence) =>

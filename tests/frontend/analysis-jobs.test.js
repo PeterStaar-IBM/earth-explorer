@@ -155,3 +155,10 @@ test("the overview in the chat is what Start sends, and a poll that fails is not
   delete globalThis.document;
   delete globalThis.progressBlock;
 });
+
+test("the documents of a job are counted by state, in the order of their marks", () => {
+  const { countsByState } = require("../../src/frontend/renderer/panels/job-panel.js");
+  assert.deepEqual(countsByState({ waiting: 20, retry_wait: 1, running: 2, done: 3, failed: 1 }),
+    [["done", "done", 3], ["running", "in progress", 2], ["waiting", "queued", 21], ["failed", "failed", 1]]);
+  assert.deepEqual(countsByState({}), []);
+});

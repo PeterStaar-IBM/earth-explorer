@@ -553,11 +553,12 @@ def job_items(request: Request, reference: str, state: str | None = None, cursor
 
 
 @app.get("/api/jobs/{reference}/results")
-def job_results(request: Request, reference: str, state: str | None = None, cursor: str | None = None) -> dict[str, Any]:
-    """What an analysis found, by document, with what became of it."""
+def job_results(request: Request, reference: str, state: str | None = None, cursor: str | None = None,
+                ordinal: int | None = None) -> dict[str, Any]:
+    """What an analysis found, by document, with what became of it. ordinal: only one document of the job."""
     number = job_number(request, reference)
     with request.app.state.jobs.catalogue.reading() as db:
-        return {"result": analysis_results.page(db, number, state, cursor)}
+        return {"result": analysis_results.page(db, number, state, cursor, ordinal)}
 
 
 @app.get("/api/jobs/{reference}/results/{change}")

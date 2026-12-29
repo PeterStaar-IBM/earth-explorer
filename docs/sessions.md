@@ -68,7 +68,7 @@ API keys are not saved. Map tiles and the status checks in `/services` are not l
 
 ## Sessions of jobs
 
-A job that asks a model about documents works on each document as an agent with a session of its own. Each has a UUID and one file: `.local/sessions/jobs/<UUID of the job>/<UUID of the session>.jsonl`. In Jobs, open the job and click **Session** in the row of a document. **Resume** and **Retry** go on in the same file. `/sessions` doesn't list these files, as a job can have thousands.
+A job that asks a model about documents works on each document as an agent with a session of its own. Each has a UUID and one file: `.local/sessions/jobs/<UUID of the job>/<UUID of the session>.jsonl`. In Jobs, open the job and open **Session** under a document. **Resume** and **Retry** go on in the same file. `/sessions` doesn't list these files, as a job can have thousands.
 
 The backend writes them (`src/backend/earth_explorer/job_sessions.py`): a request before it is sent, and an answer as soon as it is there. They have the text of your documents that was sent, and never the key of a server. The app never deletes them. Jobs from before 29 December 2026 have none.
 

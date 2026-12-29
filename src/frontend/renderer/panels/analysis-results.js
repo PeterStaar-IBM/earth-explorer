@@ -51,13 +51,15 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
     return { action_id: crypto.randomUUID(), revision: page.revision, changes };
   }
 
-  function createAnalysisResults({ call, onOpenDocument, onDecided }) {
+  // ordinal: only one document of the job, under its row, so without its title and without a filter.
+  function createAnalysisResults({ call, onOpenDocument, onDecided, ordinal = null }) {
     const box = create("section", "analysis-results");
     let job = null;
     let state = null;
     let page = null;
     let chosen = new Set();
     let latest = 0;
+    let shownKey = null;
 
     const say = (text) => {
       box.querySelector(".result-message").textContent = text;
@@ -133,7 +135,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
       draw(change);
       const long = change.after_count || change.before_count;
       const before = ["pending", "accepted", "rejected", "kept"].includes(change.state) && change.before !== null
-        ? create("div", "result-before", resultValue(change.field, change.before, change.before_count)) : null;
+        ? create("div", `result-before${change.state === "kept" ? " kept" : ""}`, resultValue(change.field, change.before, change.before_count)) : null;
       const all = long ? button("Show all", "text-button", async () => {
         try {
           const whole = await call("jobResult", job.number, change.id);
@@ -155,7 +157,8 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
         drawActions();
       });
       // What was kept is replaced one at a time, so that Select all never takes away what somebody wrote.
-      const reviewable = change.state === "pending";
+      const ended = job.state !== "running";
+      const reviewable = change.state === "pending" && ended;
       if (reviewable) {
         mark.dataset.change = change.id;
       }
@@ -163,8 +166,8 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
         create("div", "result-field", ...(reviewable ? [mark, " "] : []), name),
         create("div", "", ...(before ? [before] : []), after, ...(change.reason ? [create("p", "model-detail", change.reason)] : []), under),
         create("div", "result-side", create("span", "model-detail", STATES[change.state]), places, ...(all ? [all] : []),
-          ...(change.state === "kept" ? [button("Use this instead", "text-button", () => decide("accept", [change.id]))] : []),
-          ...change.actions.filter((action) => ACTIONS[action]).map((action) =>
+          ...(change.state === "kept" && ended ? [button("Use this instead", "text-button", () => decide("accept", [change.id]))] : []),
+          ...change.actions.filter((action) => ACTIONS[action] && ended).map((action) =>
             button(ACTIONS[action], "text-button", () => decide(action, [change.id])))));
     }
 
@@ -172,8 +175,8 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
       const missing = [...(each.notes.not_verified ?? []).map((field) => `${fieldName(field)} (not in these words)`),
         ...(each.notes.not_found ?? []).map(fieldName)];
       return create("article", "result-document",
-        create("h5", "", button(each.title, "text-button", () => onOpenDocument(each.asset)),
-          create("span", "model-detail", ` version ${each.version}${each.available ? "" : " · in the trash"}`)),
+        ...(ordinal ? [] : [create("h5", "", button(each.title, "text-button", () => onOpenDocument(each.asset)),
+          create("span", "model-detail", ` version ${each.version}${each.available ? "" : " · in the trash"}`))]),
         ...each.changes.map((change) => drawChange(change, each)),
         ...(missing.length && !state ? [create("p", "model-detail", `Not found: ${missing.join(", ")}.`)] : []));
     }
@@ -204,7 +207,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
       const current = latest;
       let next;
       try {
-        next = await call("jobResults", job.number, state, cursor);
+        next = await call("jobResults", job.number, state, cursor, ordinal);
       } catch (error) {
         if (current === latest) {
           say(error.message);
@@ -237,25 +240,27 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
       list.append(...page.documents.map(drawDocument));
       const more = button("Show more", "text-button", () => load(page.next_cursor));
       more.hidden = !page.has_more;
-      box.replaceChildren(create("div", "job-items-head", create("h4", "", "Results"), filter),
+      box.replaceChildren(...(ordinal ? [] : [create("div", "job-items-head", create("h4", "", "Results"), filter)]),
         create("p", "form-error result-message"), list, more, create("div", "form-actions result-actions"));
       drawActions();
     }
 
     return {
       element: box,
-      // The results of a job once it has ended, or nothing. The same results are not drawn again.
-      show(next) {
+      // The results of a job once it has ended, or of one document as soon as it is done. key: what is shown changes
+      // with it, and is else not drawn again.
+      show(next, key = next.progress?.results?.revision) {
         const results = next.progress?.results;
-        const ready = results && !["running", "scanning"].includes(next.state);
+        const ready = results && (ordinal !== null || !["running", "scanning"].includes(next.state));
         box.hidden = !ready;
         if (!ready) {
           job = null;
           return;
         }
-        const same = job?.number === next.number && page?.revision === results.revision;
+        const same = job?.number === next.number && shownKey === key;
+        shownKey = key;
         if (job?.number !== next.number) {
-          state = results.states.pending ? "pending" : null;
+          state = results.states.pending && !ordinal ? "pending" : null;
           box.replaceChildren(create("p", "form-error result-message"));
         }
         job = next;

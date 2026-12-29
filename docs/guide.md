@@ -164,6 +164,7 @@ So far there is one: [extract metadata and references](#extract-metadata-and-ref
 - **The overview says what Start allows:** the documents, and those that are left out with the reason; the model, why it is that one, and whether it runs on this computer or where the text is sent; how many requests it needs, and the most that it may send; and what it writes. Until Start, no model reads anything. If something changed since then, such as a new version or another model, Start says so, and **Look again** makes a new overview.
 - **Only the overview starts it.** `/jobs start` and a proposal in the chat open the overview first, if it was not on screen.
 - **The bar counts steps,** such as the parts of a long document, and says what is read now and the time left. The time comes from the steps that are done, so at first it says "estimating the time".
+- **Each document has a box with its state:** grey is queued, blue is in progress, green is done and red is failed. The numbers of each are above the list. Under a document, **Result** shows what came out of it, also while the job still runs, and **Session** what the model was asked and answered.
 - **Stop, Resume and a restart** keep every answer. They never send more than Start allowed.
 - **Retry** asks again for what failed, and its button says what that allows: "Retry 3 documents · up to 24 requests". A document of which a step fails is left as it was.
 - **A job stops by itself** when its server doesn't take the key, doesn't have the model, or fails five times in a row for the same reason. It says why, and **Resume** goes on.
@@ -172,14 +173,14 @@ So far there is one: [extract metadata and references](#extract-metadata-and-ref
 
 Open a collection and ask "extract the metadata and references of this collection, as a job", or click **Analyse documents** in Jobs. The job reads the first pages of each document and its lists of references, also lists without a heading and in other languages.
 
-- **Every value has its place in the document.** A value counts only when the model gives the words that say it, and the app finds these words in the document. In the results, click **p. 3** to see them with what is around them.
+- **Every value has its place in the document.** A value counts only when the model gives the words that say it, and the app finds these words in the document. Under **Result**, click **p. 3** to see them with what is around them.
 - **The text of a reference comes from the document, not from the model.** The model only says where each entry starts and ends.
 - **Empty fields are filled in at once, without a review.** Where something is uncertain, the result says so: the model concluded it itself, such as the type or the language, a number is missing in a list of references, or not all of the document could be read.
 - **What is there stays.** When the document already has another value, the result is **Kept what was there**, and shows both. Click **Use this instead** to take the one that was found.
 - **Undo** gives back the value from before. If somebody changed the field meanwhile, it stays as it is. What you undo or reject, a later job doesn't fill in again; **Review again** takes that back.
-- **To choose:** only some fields, or only the references. If you want to check everything first, say so in the chat, or choose **only after your review** in Jobs: then nothing is saved until you select results and click **Accept** or **Reject**.
+- **To choose:** only some fields, or only the references. If you want to check everything first, say so in the chat, or choose **only after your review** in Jobs: then nothing is saved until you open the line "5 results wait for your review" above the documents, select results, and click **Accept** or **Reject**.
 - What is longer than a field can hold, such as an abstract of more than 2,000 characters, is shown and never cut.
-- **Session**, in the row of a document in the job, shows everything that the model was asked about it and answered, also answers that could not be used. Each has its own UUID and a file on your computer; see [Session logs](sessions.md#sessions-of-jobs).
+- **Session**, under each document of the job, shows everything that the model was asked about it and answered, also answers that could not be used. Each has its own UUID and a file on your computer; see [Session logs](sessions.md#sessions-of-jobs).
 - The documents themselves don't change, and get no new version.
 
 ## Sessions

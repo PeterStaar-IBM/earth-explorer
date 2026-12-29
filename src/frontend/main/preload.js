@@ -61,7 +61,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   changeJob: (action, job, revision, kind, selection, approval, review) =>
     ipcRenderer.invoke("backend:changeJob", action, job, revision, kind, selection, approval, review),
   // What an analysis found, by document; one result with all its values; and a place in a document that says it.
-  jobResults: (reference, state, cursor) => ipcRenderer.invoke("backend:jobResults", reference, state, cursor),
+  jobResults: (reference, state, cursor, ordinal) => ipcRenderer.invoke("backend:jobResults", reference, state, cursor, ordinal),
   jobResult: (reference, change) => ipcRenderer.invoke("backend:jobResult", reference, change),
   jobEvidence: (reference, evidence) => ipcRenderer.invoke("backend:jobEvidence", reference, evidence),
   jobSession: (session) => ipcRenderer.invoke("backend:jobSession", session),

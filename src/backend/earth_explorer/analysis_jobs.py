@@ -849,14 +849,17 @@ class AnalysisJobs:
         }
 
     def describe_items(self, db: sqlite3.Connection, job_no: int, ordinals: list[int]) -> dict[int, dict[str, Any]]:
-        found = {}
+        found: dict[int, dict[str, Any]] = {}
+        results: dict[int, dict[str, int]] = {}
+        for ordinal, state, count in db.execute(
+                "SELECT ordinal, state, count(*) FROM analysis_changes WHERE job_no = ? AND ordinal IN "
+                "(SELECT value FROM json_each(?)) GROUP BY ordinal, state", (job_no, json.dumps(ordinals))):
+            results.setdefault(ordinal, {})[state] = count
         for row in db.execute("""
                 SELECT i.ordinal, j.job_id, o.operation_id, s.asset_id, s.number, s.title, s.excluded IS NOT NULL AS excluded,
                        (SELECT count(*) FROM analysis_units u WHERE u.job_no = i.job_no AND u.ordinal = i.ordinal) AS steps,
                        (SELECT count(*) FROM analysis_units u WHERE u.job_no = i.job_no AND u.ordinal = i.ordinal
-                        AND u.state IN ('done', 'failed', 'excluded')) AS settled,
-                       (SELECT count(*) FROM analysis_changes c WHERE c.job_no = i.job_no AND c.ordinal = i.ordinal
-                        AND c.state = 'pending') AS pending
+                        AND u.state IN ('done', 'failed', 'excluded')) AS settled
                 FROM document_analysis_items i JOIN analysis_sources s USING (job_no, position)
                 JOIN jobs j USING (job_no) JOIN job_items o ON o.job_no = i.job_no AND o.ordinal = i.ordinal
                 WHERE i.job_no = ? AND i.ordinal IN (SELECT value FROM json_each(?))""", (job_no, json.dumps(ordinals))):
@@ -864,8 +867,10 @@ class AnalysisJobs:
             found[row["ordinal"]] = {
                 "label": row["title"], "name": row["title"], "asset_id": row["asset_id"], "version": row["number"],
                 **({} if row["excluded"] else {"asset": f"{row['asset_id'][:8]}_v{row['number']}"}),
-                "detail": f"version {row['number']}" + (f" · {steps}" if row["steps"] else "")
-                + (f" · {row['pending']} to review" if row["pending"] else ""),
+                "detail": f"version {row['number']}" + (f" · {steps}" if row["steps"] else ""),
+                # How many results it has in each state, for a line that says what became of it.
+                **({"results": {state: results[row["ordinal"]][state] for state in analysis_results.STATES if state in results[row["ordinal"]]}}
+                   if row["ordinal"] in results else {}),
                 **({"session": row["operation_id"]} if file_of(row["job_id"], row["operation_id"]).exists() else {}),
             }
         return found

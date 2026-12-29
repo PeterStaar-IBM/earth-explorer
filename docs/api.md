@@ -87,7 +87,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `GET /api/jobs/{reference}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
 | `GET /api/jobs/operations` | – | `{"operations": [{"name", "title", "about", "writes", "scopes", "parts", "options"}]}`: what an analysis can do in this version |
 | `POST /api/jobs/analysis` | `{"request_id": <UUID>, "request": {"operation": …, "scope": {"collection_id": …} or {"documents": […]} or {"library": true}, "options": …, "parts": …, "model": …, "write_model": …, "dry_run": …}, "session": …}` | Prepares an analysis job, which waits for Start: `{"job": <number>}`. The same `request_id` with the same request answers with the job that it made first. Unknown fields are refused |
-| `GET /api/jobs/{reference}/results` | `state`, `cursor` | What an analysis found: its `revision`, `counts` by state, and 20 `documents` with their `changes`: `field`, `state`, `before`, `after`, `reason`, `actions` and `found`, the values with their evidence. Of a long list only the first 3, with `after_count`. A cursor of an older revision is refused |
+| `GET /api/jobs/{reference}/results` | `state`, `cursor`, `ordinal` | What an analysis found, or only for the document with this `ordinal`: its `revision`, `counts` by state, and 20 `documents` with their `changes`: `field`, `state`, `before`, `after`, `reason`, `actions` and `found`, the values with their evidence. Of a long list only the first 3, with `after_count`. A cursor of an older revision is refused |
 | `GET /api/jobs/{reference}/results/{change}` | – | One result with all its values |
 | `GET /api/jobs/{reference}/evidence/{evidence}` | – | A place in a document that a result of this job points to, read again from the file: `excerpt`, `before`, `after`, `page` and `section` |
 | `GET /api/jobs/sessions/{session}` | – | The session of one document of an analysis job, by its UUID: `job`, `ordinal`, `title`, `asset`, `file` and all `entries` ([sessions.md](sessions.md#sessions-of-jobs)). An item of a job has the UUID in `session` when there is one |
@@ -197,7 +197,7 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:job` | `job(reference)` | `GET /api/jobs/{reference}` |
 | `backend:jobItems` | `jobItems(reference, state, cursor)` | `GET /api/jobs/{reference}/items` |
 | `backend:changeJob` | `changeJob(action, job, revision, kind, selection, approval, review)` | `POST /api/jobs/change` |
-| `backend:jobResults` | `jobResults(reference, state, cursor)` | `GET /api/jobs/{reference}/results` |
+| `backend:jobResults` | `jobResults(reference, state, cursor, ordinal)` | `GET /api/jobs/{reference}/results` |
 | `backend:jobResult` | `jobResult(reference, change)` | `GET /api/jobs/{reference}/results/{change}` |
 | `backend:jobEvidence` | `jobEvidence(reference, evidence)` | `GET /api/jobs/{reference}/evidence/{evidence}` |
 | `backend:jobSession` | `jobSession(session)` | `GET /api/jobs/sessions/{session}` |

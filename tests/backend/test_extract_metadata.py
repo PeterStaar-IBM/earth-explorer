@@ -159,6 +159,17 @@ class FillTest(ExtractTest):
         self.assertEqual((len(kept), first["counts"]["documents_to_review"]), (4, 0))
         self.assertEqual((kept[0]["before"], kept[0]["after_count"], len(kept[0]["after"])), (old, 6, 3))
 
+    def test_the_list_of_documents_says_what_became_of_each(self):
+        papers = [self.paper("Aruma"), self.paper("Khuff")]
+        document_metadata.change(self.catalogue, papers[1], {"year": 1999}, set_by="user")
+        number = self.extract(*papers)
+        with self.catalogue.reading() as db:
+            shown = self.analysis.describe_items(db, number, [1, 2])
+            one = analysis_results.page(db, number, None, None, 2)
+        self.assertEqual([list(shown[ordinal]["results"]) for ordinal in (1, 2)], [["saved"], ["saved", "kept"]])
+        self.assertEqual(shown[2]["results"]["kept"], 1)
+        self.assertEqual([document["asset_id"] for document in one["documents"]], [papers[1]])
+
     def test_review_saves_nothing(self):
         paper = self.paper("Natih")
         number = self.extract(paper, write="review")
