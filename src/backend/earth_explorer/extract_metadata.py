@@ -736,7 +736,7 @@ def finish(context: Any, results: list[dict[str, Any]]) -> None:
         each, about = references_of(context.index, windows_read, context.complete)
         proposals.append(each)
         notes |= about
-    publish(context, proposals, notes, context.request["options"]["write"] == "fill_missing")
+    publish(context, proposals, notes, context.request["options"]["write"])
 
 
 def check(options: dict[str, Any]) -> None:
@@ -747,10 +747,20 @@ def check(options: dict[str, Any]) -> None:
 def writes(request: dict[str, Any]) -> str:
     if request["options"]["write"] == "review":
         return "Nothing is saved before you accept it. The files stay as they are."
+    if request["options"]["write"] == "overwrite":
+        return ("Empty fields are filled in, and what is there is overwritten with what the job finds. What you typed stays, and each value "
+                "can be undone. The files stay as they are.")
     return "Empty fields are filled in. What is there stays, and each value can be undone. The files stay as they are."
 
 
 def remarks(request: dict[str, Any], baselines: list[dict[str, Any]]) -> list[str]:
+    if request["options"]["write"] == "overwrite":
+        wanted = [*wanted_fields(request), *(["references"] if request["options"]["references"] else [])]
+        there = [[each[name] for name in wanted if each.get(name, {}).get("value") is not None] for each in baselines]
+        having = sum(1 for values in there if any(not value.get("typed") for value in values))
+        stay = sum(1 for values in there for value in values if value.get("typed"))
+        return [f"{having:,} of {len(baselines):,} documents already {'has' if having == 1 else 'have'} values that can be overwritten.",
+                *([f"{stay:,} {'value' if stay == 1 else 'values'} that you typed {'stays' if stay == 1 else 'stay'}."] if stay else [])]
     if not request["options"]["references"]:
         return []
     having = sum(1 for each in baselines if each.get("references", {}).get("value"))
@@ -768,8 +778,10 @@ OPERATION = Operation(
     options={
         "fields": Option("names", "Metadata", "all", FIELDS),
         "references": Option("flag", "References", True),
-        "write": Option("choice", "Save", "fill_missing", ("fill_missing", "review"), ("what is missing", "only after your review"),
-                        hint="review only when the user asks to check the results before they are saved"),
+        "write": Option("choice", "Save", "fill_missing", ("fill_missing", "overwrite", "review"),
+                        ("what is missing", "overwrite what is there", "only after your review"),
+                        hint="overwrite only when the user asks to overwrite or replace the values that are there; what they typed stays. "
+                             "review only when the user asks to check the results before they are saved"),
     },
     fields=(*FIELDS, "references"), writes_for=writes, remarks=remarks, check=check,
 )

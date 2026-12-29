@@ -170,6 +170,59 @@ class FillTest(ExtractTest):
         self.assertEqual(shown[2]["results"]["kept"], 1)
         self.assertEqual([document["asset_id"] for document in one["documents"]], [papers[1]])
 
+    def test_overwrite_replaces_all_but_what_the_user_typed(self):
+        paper = self.paper("Mishrif")
+        document_metadata.change(self.catalogue, paper, {"year": 1999, "journal": "Old Journal", "publisher": "Old Press"})
+        document_metadata.change(self.catalogue, paper, {"volume": "99"}, set_by="user")
+        number = self.prepare({"documents": [paper]}, operation="extract_metadata", options={"write": "overwrite"})
+        self.jobs.wait(number)
+        lines = " ".join(self.jobs.read(number)["overview"]["lines"])
+        self.assertIn("1 of 1 documents already has values that can be overwritten. 1 value that you typed stays.", lines)
+        self.jobs.start(number, self.jobs.read(number)["revision"])
+        self.assertEqual(self.jobs.wait(number, seconds=30), "done")
+        found, metadata = self.changes(number), self.metadata(paper)
+        self.assertEqual((metadata["year"], metadata["journal"], metadata["volume"]), (2006, "Example Journal", "99"))
+        self.assertEqual(metadata["publisher"], "Old Press")  # Nothing was found for it.
+        self.assertEqual((found[paper, "year"]["state"], found[paper, "year"]["before"]), ("saved", 1999))
+        self.assertEqual((found[paper, "volume"]["state"], found[paper, "volume"]["reason"]), ("kept", "You typed the value that is there."))
+        self.decide(number, "undo", found[paper, "year"])
+        self.assertEqual(self.metadata(paper)["year"], 1999)
+
+    def test_what_counts_as_typed(self):
+        paper = self.paper("Yamama")
+
+        def typed(name):
+            with self.catalogue.reading() as db:
+                return analysis_results.typed(db, paper, name)
+
+        self.assertFalse(typed("year"))
+        document_metadata.change(self.catalogue, paper, {"year": 1999}, set_by="user")
+        document_metadata.change(self.catalogue, paper, {"journal": "Old Journal"})
+        self.assertEqual((typed("year"), typed("journal")), (True, False))
+        number = self.extract(paper)
+        for name in ("year", "journal"):
+            self.decide(number, "accept", self.changes(number)[paper, name])
+        self.assertEqual((typed("year"), typed("journal")), (False, False))  # A job found it, the user only clicked.
+        for name in ("year", "journal"):
+            self.decide(number, "undo", self.changes(number)[paper, name])
+        self.assertEqual((typed("year"), typed("journal")), (True, False))  # As before.
+        # What was undone is not put back by the next job, also when it overwrites.
+        again = self.changes(self.extract(paper, write="overwrite"))
+        self.assertEqual((again[paper, "journal"]["state"], self.metadata(paper)["journal"]), ("rejected", "Old Journal"))
+
+    def test_overwrite_keeps_what_changed_after_start(self):
+        paper = self.paper("Ratawi")
+        document_metadata.change(self.catalogue, paper, {"year": 1999})
+        self.server.open.clear()
+        number = self.prepare({"documents": [paper]}, operation="extract_metadata", options={"write": "overwrite"})
+        self.jobs.wait(number)
+        self.jobs.start(number, self.jobs.read(number)["revision"])
+        until(lambda: self.server.active)
+        document_metadata.change(self.catalogue, paper, {"year": 2001})
+        self.server.open.set()
+        self.assertEqual(self.jobs.wait(number, seconds=30), "done")
+        self.assertEqual((self.changes(number)[paper, "year"]["state"], self.metadata(paper)["year"]), ("kept", 2001))
+
     def test_review_saves_nothing(self):
         paper = self.paper("Natih")
         number = self.extract(paper, write="review")

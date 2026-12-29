@@ -134,7 +134,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
       };
       draw(change);
       const long = change.after_count || change.before_count;
-      const before = ["pending", "accepted", "rejected", "kept"].includes(change.state) && change.before !== null
+      const before = ["pending", "saved", "accepted", "rejected", "kept"].includes(change.state) && change.before !== null
         ? create("div", `result-before${change.state === "kept" ? " kept" : ""}`, resultValue(change.field, change.before, change.before_count)) : null;
       const all = long ? button("Show all", "text-button", async () => {
         try {
@@ -165,7 +165,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
       return create("div", `result-change ${change.state}`,
         create("div", "result-field", ...(reviewable ? [mark, " "] : []), name),
         create("div", "", ...(before ? [before] : []), after, ...(change.reason ? [create("p", "model-detail", change.reason)] : []), under),
-        create("div", "result-side", create("span", "model-detail", STATES[change.state]), places, ...(all ? [all] : []),
+        create("div", "result-side", create("span", "model-detail", change.state === "saved" && change.before !== null ? "Replaced" : STATES[change.state]), places, ...(all ? [all] : []),
           ...(change.state === "kept" && ended ? [button("Use this instead", "text-button", () => decide("accept", [change.id]))] : []),
           ...change.actions.filter((action) => ACTIONS[action] && ended).map((action) =>
             button(ACTIONS[action], "text-button", () => decide(action, [change.id])))));

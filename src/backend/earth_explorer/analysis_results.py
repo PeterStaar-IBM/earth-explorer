@@ -3,8 +3,8 @@ analysis jobs, §4.2, §6.1 and §8).
 
 A finding is a value with the places in the version that say it. What follows from the findings of a field is one
 change: saved when the field was empty, also when something about it is uncertain, which its reason says. A value that
-is there stays (kept). Only a job that was asked to wait for a review saves nothing by itself (pending). All that a
-document gets is written in one transaction with its receipt, so it is there once or not at all.
+is there stays (kept), unless the job was asked to overwrite: then only what the user typed stays. Only a job that was
+asked to wait for a review saves nothing by itself (pending). All that a document gets is written in one transaction with its receipt, so it is there once or not at all.
 
 A decision names the revision of the results that was on screen, and has an ID for the click: a click that is sent
 twice counts once. Accept and Undo look at the document as it is then. When somebody changed the field meanwhile,
@@ -81,6 +81,20 @@ def value_now(db: sqlite3.Connection, asset_id: str, name: str) -> tuple[Any, in
     return value, change
 
 
+def typed(db: sqlite3.Connection, asset_id: str, name: str) -> bool:
+    """Whether the user typed the value that a field has now. A result that they accepted was found by a job, and Undo
+    gives back a value of before, which was typed or not."""
+    rows = db.execute("SELECT change_no, set_by FROM metadata_changes WHERE asset_id = ? AND field = ? ORDER BY change_no DESC",
+                      (asset_id, name)).fetchall()
+    decided = {row["change_no"]: row["state_after"] for row in db.execute(
+        "SELECT d.change_no, d.state_after FROM analysis_changes c JOIN analysis_decisions d USING (change_id) "
+        "WHERE c.asset_id = ? AND c.field = ? AND d.change_no IS NOT NULL", (asset_id, name))}
+    place = 0
+    while place < len(rows) and decided.get(rows[place]["change_no"]) == "undone":
+        place += 2  # The undo, and the change that it took back, which was the latest one then.
+    return place < len(rows) and rows[place]["set_by"] == "user" and rows[place]["change_no"] not in decided
+
+
 def next_revision(db: sqlite3.Connection, job_no: int, action: str, action_id: str | None = None, asked: str | None = None) -> int:
     revision = revision_now(db, job_no) + 1
     db.execute("INSERT INTO analysis_result_revisions (job_no, revision, action, action_id, asked, created) VALUES (?, ?, ?, ?, ?, ?)",
@@ -92,9 +106,9 @@ def revision_now(db: sqlite3.Connection, job_no: int) -> int:
     return db.execute("SELECT coalesce(max(revision), 0) FROM analysis_result_revisions WHERE job_no = ?", (job_no,)).fetchone()[0]
 
 
-def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], fill: bool) -> None:
-    """Writes all results of a document at once, and fills in its empty fields when fill is true. Called in the
-    guarded step of its item (Jobs.side_effect)."""
+def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], mode: str) -> None:
+    """Writes all results of a document at once. mode: fill_missing fills in its empty fields, overwrite also replaces
+    what the user didn't type, and review only shows them. Called in the guarded step of its item (Jobs.side_effect)."""
     item, source, index = context.item, context.source, context.index
     models = {role: route.name for role, route in context.routes.items()}
 
@@ -132,13 +146,13 @@ def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], fill
                 state, doubts = "unchanged", []
             elif refused := refused_before(db, asset_id, number, each.field, sign):
                 state, doubts = "rejected", [refused]
-            elif fill and before is None and not touched:
+            elif mode != "review" and not touched and (before is None or (mode == "overwrite" and not typed(db, asset_id, each.field))):
                 state = "saved"
                 fills[each.field] = each.value
             else:
-                state = "kept" if fill else "pending"
-                doubts = [*(["The field was changed after Start."] if touched else ["The document already had another value."] if before is not None
-                            else []), *doubts]
+                state = "pending" if mode == "review" else "kept"
+                doubts = [*(["The field was changed after Start."] if touched else [] if before is None else
+                            ["You typed the value that is there."] if mode == "overwrite" else ["The document already had another value."]), *doubts]
             decided.append((each, state, " ".join([*doubts, *each.remarks]) or None, before, change, sign))
         saved = {}
         if fills:

@@ -537,6 +537,8 @@ The phases are built one after another in one pull request, with their tests and
 
 **The page of a job, 29 December.** Asked for by the user: the list of documents is the page, no longer the results. Each document has a box in the colour of its state (grey queued, blue in progress, green done, red failed), with the numbers of each above the list, and two folds: **Result**, also while the job runs, and **Session**. Only a job that was asked to wait for a review has a line above the list with everything that waits.
 
+**Overwrite, 29 December.** Asked for by the user: `write: overwrite` also replaces values that are there, never by default. What the user typed stays. A value is typed when its latest change is by the user and no decision about a result made it; behind an Undo, the change before the one that was undone counts (`analysis_results.typed`). A field that changed after Start stays too.
+
 Add the optional agent executor only if fixed windows fail the long-document fixtures. Require a measured coverage improvement under the same input, evidence and cost constraints. Keep the deterministic fallback for operations that need no inference.
 
 ### 9.1 Progress and ETA tests

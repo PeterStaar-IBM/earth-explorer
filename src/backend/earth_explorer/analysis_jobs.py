@@ -824,9 +824,16 @@ class AnalysisJobs:
                          f"{max(stage.input_characters for stage in asking):,} characters, and gets at most "
                          f"{max(stage.output_tokens for stage in asking):,} tokens.")
         if planned:
-            baselines = [json.loads(each[0]) for each in db.execute(
-                "SELECT s.baseline FROM analysis_sources s JOIN document_analysis_items i USING (job_no, position) "
-                "WHERE s.job_no = ? AND i.coverage IS NOT NULL", (job_no,))]
+            baselines = []
+            for asset_id, text in db.execute(
+                    "SELECT s.asset_id, s.baseline FROM analysis_sources s JOIN document_analysis_items i USING (job_no, position) "
+                    "WHERE s.job_no = ? AND i.coverage IS NOT NULL", (job_no,)).fetchall():
+                baseline = json.loads(text)
+                if request["options"].get("write") == "overwrite":
+                    # Start is refused when a value changed since, so what is there now is what was there then.
+                    for name, each in baseline.items():
+                        each["typed"] = each["value"] is not None and analysis_results.typed(db, asset_id, name)
+                baselines.append(baseline)
             lines += operation.remarks(request, baselines)
             lines.append(f"{operation.writes_for(request) if operation.writes_for else operation.writes} "
                          "A document of which a step fails is left as it is.")
