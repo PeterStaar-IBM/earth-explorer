@@ -6,7 +6,8 @@ with the words that say it, and only words that are in the document count. The l
 computer, by its heading or by how its entries look, and read in windows that overlap. There the model only says which
 elements are an entry: the text of an entry always comes from the document, never from the model.
 
-Empty fields are filled in when the words are there and nothing speaks against it. Everything else waits for the user.
+Empty fields are filled in, with a note where something is uncertain, and what is there stays. Only a job that was asked
+to wait for a review saves nothing by itself.
 """
 
 import re
@@ -38,6 +39,8 @@ LATER = re.compile(r"\bdoi\b|10\.\d{4,9}/|\bISSN\b|\bISBN\b|©|\(c\) \d{4}|\bcop
 WINDOW, OVERLAP = 9_000, 1_200
 # Fewer entries without a heading are no list of references.
 FEWEST = 4
+# So many characters before the first entry of an element can be a number or a mark. More are part of an entry.
+UNCLAIMED = 40
 
 HEADING = re.compile(
     r"^\W*(?:(?:\d+|[ivxlc]+|[a-z])[.)]?\s+)*(?:selected |cited |general |additional |further )?"
@@ -50,6 +53,21 @@ NUMBER = re.compile(r"^\s*(?:\[(\d{1,4})\]|\(?(\d{1,4})[.)])(?=\s|$)")
 # How an entry starts: "Smith, A.", "A. Smith", "Smith A,", "Smith J.-P." or an organization with a year close by.
 NAMES = re.compile(r"^\W*(?:\[?\d{1,4}[\].)]?\s*)?(?:[^\W\d_][\w'’\-]+(?: [^\W\d_][\w'’\-]+)?,? (?:[^\W\d_]\.[\s\-]?){1,4}|"
                    r"(?:[^\W\d_]\.[\s\-]?){1,4}(?:[^\W\d_][\w'’\-]+)|[^\W\d_][\w'’\-]+ [A-Z]{1,3}[,.])")
+
+
+# Where another entry can start in a text: after the end of a sentence, a number or an author with initials.
+WORD = r"[^\W\d_][\w'’\-]+"
+NEXT = re.compile(rf"(?<=[.\d\])/])\s+(?=\[\d{{1,4}}\]\s|(?:{WORD} )?{WORD}, (?:[^\W\d_]\.[\s\-]?){{1,4}}(?:,|&|and\b|\(?\d{{4}})|"
+                  rf"(?:[^\W\d_]\.[\s\-]?){{1,3}}{WORD}(?:,| and\b))")
+
+
+def several(text: str) -> bool:
+    """Whether a text is surely more than one entry: each part has its authors and its year."""
+    begin = count = 0
+    for end in [*(match.end() for match in NEXT.finditer(text)), len(text)]:
+        if end - begin >= 50 and YEAR.search(text, begin, end):
+            begin, count = end, count + 1
+    return count > 1
 
 
 def looks_like_entry(element: Element) -> bool:
@@ -263,7 +281,8 @@ Answer with JSON only, with the entries in their order:
 - "e12": this element is one entry.
 - "e13+e14": one entry that starts in e13 and goes on in e14.
 - For an element that holds several entries, one object for each of them: at is the element, or "e15+e16" when the
-  entry goes on in the next one, and from is its first four to eight words, copied letter by letter.
+  entry goes on in the next one, and from is its first four to eight words, copied letter by letter. An entry starts
+  with its first author, also when hundreds of authors follow: never give its title in from.
 - other: the elements that are no part of an entry, such as headings, page numbers or other text.
 Every element is in references or in other. Don't write the text of the entries."""
 
@@ -522,6 +541,17 @@ def entries(index: DocumentIndex, selector: dict[str, Any], answer: Any, strict:
             wrong(f"e{order_no} is given more than once: give the first words of each of its entries in from.")
             starts[order_no] = here[:1]
             found = [entry for entry in found if entry not in here[1:]]
+    # The start of an element belongs to an entry: some models give the title of an entry with hundreds of authors as its
+    # first words, and the authors would be lost.
+    goes_on_in = {element.order for entry in found for element in entry.elements[1:]}
+    for order_no, here in starts.items():
+        element, begin, _ = parts[f"e{order_no}"]
+        first_one = min(here, key=lambda entry: entry.start)
+        own = selector["from"][0] <= order_no <= selector["to"][0]
+        if own and begin == 0 and order_no not in goes_on_in and first_one.start > UNCLAIMED:
+            wrong(f"{element.handle} starts with \"{element.text[:50]}\", which is in no entry. An entry starts with its first author, "
+                  "not with its title. If this is the end of the entry before it, join the elements with +.")
+            first_one.start = 0
     # An entry goes on to the end of its last element, or to where the next one starts.
     shown = {element.order: (start, end) for element, start, end in parts.values()}
     used: dict[int, list[tuple[int, int]]] = {}
@@ -550,15 +580,19 @@ def entries(index: DocumentIndex, selector: dict[str, Any], answer: Any, strict:
         wrong(f"These elements are neither in references nor in other: {', '.join(element.handle for element in left[:40])}.")
     dropped = [element.handle for element, _, _ in parts.values() if element.handle in others and element.order not in used
                and first[0] <= element.order <= last[0] and looks_like_entry(element)]
-    kept = []
+    kept, cut = [], []
     for place, spans in results:
         if not first <= place < last:
             continue  # It is the entry of the window before or after this one.
+        if several(index.read(spans)):
+            wrong(f"What you give as one entry in {index.by_path[spans[0].path].handle} holds several: give one object with at and from for each.")
         element, end = index.by_path[spans[-1].path], shown[index.by_path[spans[-1].path].order][1]
-        if spans[-1].end >= end < len(element.text):
-            unclear.append(f"{element.handle} is cut off.")
+        if end < len(element.text) and not element.text[spans[-1].end:end].strip():
+            cut.append(len(kept))
         kept.append([[span.path, span.start, span.end] for span in spans])
-    return {"stage": "references", "entries": kept, "unclear": unclear, "dropped": dropped}
+    # cut: the entries that go on where this window ends (references_of finds their end).
+    return {"stage": "references", "entries": kept, "unclear": unclear, "dropped": dropped, "cut": cut,
+            "other": sorted(others & set(parts))}
 
 
 async def read_references(context: Any, unit: Unit) -> dict[str, Any]:
@@ -594,20 +628,57 @@ def number_of(element: Element) -> int | None:
     return int(match[1] or match[2]) if match else re.fullmatch(r"\d{1,4}", element.marker or "") and int(element.marker)
 
 
+def without_an_entry(listed: list[Element], found: list[tuple[int, list[Span]]], others: set[str]) -> int:
+    """How many parts of a list are in no entry and were not named as something else, such as when two windows each
+    leave them to the other. The start of an element is given to its first entry."""
+    used: dict[str, list[tuple[Span, list[Span]]]] = {}
+    for _, spans in found:
+        for span in spans:
+            used.setdefault(span.path, []).append((span, spans))
+    lost = 0
+    for element in listed:
+        if element.kind in ("table", "picture") or len(element.text) <= UNCLAIMED:
+            continue
+        if element.path not in used:
+            lost += element.handle not in others
+            continue
+        here = sorted(used[element.path], key=lambda one: one[0].start)
+        end = 0
+        for span, spans in here:
+            if span.start - end > UNCLAIMED:
+                lost += 1
+                if end == 0 and spans[0] is span:
+                    spans[0] = Span(span.path, 0, span.end)
+            end = max(end, span.end)
+        lost += len(element.text) - end > UNCLAIMED
+    return lost
+
+
 def references_of(index: DocumentIndex, results: list[tuple[int, dict[str, Any]]], complete: bool) -> tuple[Proposal, dict[str, Any]]:
     """One ordered list from all windows, and what was looked at."""
     listed, how = reference_elements(index)
     found: list[tuple[int, list[Span]]] = []
     unclear = sum(len(result["unclear"]) + len(result["dropped"]) for _, result in results)
     ends: dict[str, int] = {}
+    cut: list[list[Span]] = []
     for unit, result in results:
-        for entry in result["entries"]:
+        for number, entry in enumerate(result["entries"]):
             spans = [Span(*span) for span in entry]
             if any(span.start < ends.get(span.path, 0) for span in spans):
                 unclear += 1  # Two windows see the end of an entry in another place.
                 continue
             ends |= {span.path: span.end for span in spans}
             found.append((unit, spans))
+            if number in result.get("cut", ()):
+                cut.append(spans)
+    # An entry that is longer than what its window showed goes on to the next entry, or to the end of its element.
+    for spans in cut:
+        last = spans[-1]
+        text = index.by_path[last.path].text
+        end = min((span.start for _, others in found for span in others if span.path == last.path and span.start >= last.end),
+                  default=len(text))
+        spans[-1] = Span(last.path, last.start, last.start + len(text[last.start:end].rstrip()))
+    unclear += without_an_entry(listed, found, {name for _, result in results for name in result.get("other", ())})
     texts = [" ".join(index.read(spans).split()) for _, spans in found]
     each = Proposal("references", None, [Found(text, [evidence.span_evidence(index, spans)], unit)
                                           for (unit, spans), text in zip(found, texts)])
@@ -676,30 +747,29 @@ def check(options: dict[str, Any]) -> None:
 def writes(request: dict[str, Any]) -> str:
     if request["options"]["write"] == "review":
         return "Nothing is saved before you accept it. The files stay as they are."
-    return "Empty fields are filled in when the document says so in these words. What differs or is uncertain waits " \
-           "for your review. The files stay as they are."
+    return "Empty fields are filled in. What is there stays, and each value can be undone. The files stay as they are."
 
 
 def remarks(request: dict[str, Any], baselines: list[dict[str, Any]]) -> list[str]:
     if not request["options"]["references"]:
         return []
     having = sum(1 for each in baselines if each.get("references", {}).get("value"))
-    return [f"{having:,} of {len(baselines):,} documents already {'has' if having == 1 else 'have'} references. They stay until you "
-            "accept others."] if having else []
+    return [f"{having:,} of {len(baselines):,} documents already {'has' if having == 1 else 'have'} references. They stay"
+            f"{' until you accept others' if request['options']['write'] == 'review' else ' as they are'}."] if having else []
 
 
 OPERATION = Operation(
     NAME, "Extract metadata and references",
     "Reads the title, authors, year, journal and other metadata of each document, and its list of references, with the "
-    "places that say so", 1,
+    "places that say so", 2,
     (Stage("front", "Reading front matter", ("document", "documents"), input_characters=30_000, output_tokens=16_000, timeout=240),
      Stage("references", "Reading references", ("window", "windows"), input_characters=30_000, output_tokens=16_000, timeout=240)),
     units, run, finish,
     options={
         "fields": Option("names", "Metadata", "all", FIELDS),
         "references": Option("flag", "References", True),
-        "write": Option("choice", "Save", "fill_missing", ("fill_missing", "review"),
-                        ("what is missing, and the rest after your review", "only after your review")),
+        "write": Option("choice", "Save", "fill_missing", ("fill_missing", "review"), ("what is missing", "only after your review"),
+                        hint="review only when the user asks to check the results before they are saved"),
     },
     fields=(*FIELDS, "references"), writes_for=writes, remarks=remarks, check=check,
 )

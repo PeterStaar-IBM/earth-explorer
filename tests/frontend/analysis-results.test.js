@@ -18,6 +18,7 @@ test("values are shown in words, and a list says how long it is", () => {
 test("the counts of a job, also at its end in the chat", () => {
   const results = { revision: 3, states: { pending: 2, saved: 24 }, documents_to_review: 1 };
   assert.equal(resultsLine(results), "2 to review · 24 saved");
+  assert.equal(resultsLine({ states: { saved: 24, kept: 3 } }), "24 saved · 3 kept what was there");
   assert.equal(endText({
     number: 5, state: "done", title: "Extract · Papers", started: "2026-12-29T10:00:00Z", look_first: true, counts: { done: 3 },
     progress: { unit: "steps", documents: { done: 3, total: 3 }, results },

@@ -525,6 +525,14 @@ The phases are built one after another in one pull request, with their tests and
 - Results have a revision that counts up with each saved document and each decision, instead of a manifest that is sealed at the end. Decisions are refused while the job runs, so what is reviewed doesn't move. `analysis_decisions` can rebuild an earlier revision, but no route reads one yet.
 - There is no filter for documents and no tool that gives the results to a chat model yet: `list_jobs` has only their counts.
 
+**After the first trial, 29 December.** 27 real papers, decided by the user:
+
+- **No review by default.** Nobody can check every document of a large job. Every value that was found goes into an empty field, with a note where it is uncertain. A review is an option for who asks for it. This replaces what is said above about uncertain values, types and languages that wait, and it holds for the operations of the later phases.
+- **What is there stays**, as the state `kept` (migration 21). In the trial, accepting everything also replaced a list of authors with affiliations by one without.
+- The title is stored also when it equals the one that the converter read. Before, its field stayed empty.
+- One reference can have 20,000 characters instead of 1,000: three lists were refused because one entry names hundreds of authors. An entry that is longer than its window is now followed to its end.
+- As nobody looks at each result, the app has to notice mistakes itself. Two more checks: several entries given as one (no false alarm in 1,319 real entries), and any part of a list that is in no entry and was not named as something else.
+
 Add the optional agent executor only if fixed windows fail the long-document fixtures. Require a measured coverage improvement under the same input, evidence and cost constraints. Keep the deterministic fallback for operations that need no inference.
 
 ### 9.1 Progress and ETA tests

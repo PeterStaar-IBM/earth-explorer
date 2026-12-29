@@ -35,6 +35,8 @@ class Option:
     labels: tuple[str, ...] = ()
     # The most characters of a text.
     longest: int = 500
+    # What the model in the chat has to know to choose.
+    hint: str = ""
 
     def said(self, value: Any) -> str:
         if value in self.choices[:len(self.labels)]:

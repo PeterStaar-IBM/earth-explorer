@@ -2,8 +2,9 @@
 analysis jobs, §4.2, §6.1 and §8).
 
 A finding is a value with the places in the version that say it. What follows from the findings of a field is one
-change: saved when the field was empty and nothing speaks against it, else shown to the user. All that a document gets
-is written in one transaction with its receipt, so it is there once or not at all.
+change: saved when the field was empty, also when something about it is uncertain, which its reason says. A value that
+is there stays (kept). Only a job that was asked to wait for a review saves nothing by itself (pending). All that a
+document gets is written in one transaction with its receipt, so it is there once or not at all.
 
 A decision names the revision of the results that was on screen, and has an ID for the click: a click that is sent
 twice counts once. Accept and Undo look at the document as it is then. When somebody changed the field meanwhile,
@@ -24,9 +25,9 @@ from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
 
 # From which states each action works, and what comes out.
-ACTIONS = {"accept": (("pending",), "accepted"), "reject": (("pending",), "rejected"),
+ACTIONS = {"accept": (("pending", "kept"), "accepted"), "reject": (("pending",), "rejected"),
            "undo": (("saved", "accepted"), "undone"), "reopen": (("rejected", "undone"), "pending")}
-STATES = ("pending", "saved", "accepted", "unchanged", "rejected", "undone", "unsavable", "none_found")
+STATES = ("pending", "saved", "accepted", "kept", "unchanged", "rejected", "undone", "unsavable", "none_found")
 PAGE_DOCUMENTS = 20
 MOST_DECIDED = 500
 # Of a long list, how many items and places a page shows. One change alone has all.
@@ -50,9 +51,9 @@ class Proposal:
     field: str
     value: Any
     found: list[Found] = field(default_factory=list)
-    # Why it isn't saved without the user.
+    # What is uncertain about it.
     doubts: list[str] = field(default_factory=list)
-    # What to know about it, also when it is saved.
+    # What else to know about it.
     remarks: list[str] = field(default_factory=list)
     # The value as it was found, when it can't be stored.
     unsavable: Any = None
@@ -74,10 +75,8 @@ def compared(name: str, value: Any) -> Any:
 
 
 def value_now(db: sqlite3.Connection, asset_id: str, name: str) -> tuple[Any, int | None]:
-    """What a document says for a field, and its latest change. The title that the converter read counts as one."""
+    """What the metadata of a document says for a field, and its latest change."""
     value = document_metadata.read(db, [asset_id]).get(asset_id, {}).get(name)
-    if value is None and name == "title":
-        value = document_metadata.converted_title(db, asset_id)
     change = db.execute("SELECT max(change_no) FROM metadata_changes WHERE asset_id = ? AND field = ?", (asset_id, name)).fetchone()[0]
     return value, change
 
@@ -124,8 +123,7 @@ def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], fill
             sign = digest(compared(each.field, each.value)) if each.value is not None else None
             doubts = [*each.doubts]
             baseline = source["baseline"].get(each.field)
-            if baseline and baseline["change"] != change:
-                doubts.append("The field was changed after Start.")
+            touched = bool(baseline) and baseline["change"] != change
             if older:
                 doubts.append(older)
             if each.value is None:
@@ -134,13 +132,13 @@ def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], fill
                 state, doubts = "unchanged", []
             elif refused := refused_before(db, asset_id, number, each.field, sign):
                 state, doubts = "rejected", [refused]
-            elif before is None and fill and not doubts:
+            elif fill and before is None and not touched:
                 state = "saved"
                 fills[each.field] = each.value
             else:
-                state = "pending"
-                if before is not None:
-                    doubts.insert(0, "The document says something else now." if each.field != "title" else "The document has another title now.")
+                state = "kept" if fill else "pending"
+                doubts = [*(["The field was changed after Start."] if touched else ["The document already had another value."] if before is not None
+                            else []), *doubts]
             decided.append((each, state, " ".join([*doubts, *each.remarks]) or None, before, change, sign))
         saved = {}
         if fills:

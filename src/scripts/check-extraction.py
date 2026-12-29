@@ -44,6 +44,8 @@ def paper(number: int) -> dict:
     works = [f"{dice.choice(LAST)}, {dice.choice('ABCDEFG')}., and {dice.choice(LAST)}, {dice.choice('HJKLM')}., {dice.randint(1950, 2020)}. "
              f"{dice.choice(ROCKS)} facies {work} of the {dice.choice(PLACES)}. Journal of Made-up Geology {dice.randint(1, 60)}, "
              f"{work * 10}-{work * 10 + 9}." for work in range(1, count + 1)]
+    if number % 9 == 4:  # One entry names hundreds of authors: longer than what a window shows.
+        works[count // 2] = f"{', '.join(f'{dice.choice(FIRST)} {dice.choice(LAST)}' for _ in range(700))}. A model of many, {dice.randint(2020, 2024)}."
     return {
         "title": f"{dice.choice(ROCKS)} reservoirs of the {dice.choice(PLACES)}: study {number}", "authors": names,
         "year": dice.randint(1990, 2024), "journal": "Journal of Made-up Geology", "volume": str(dice.randint(2, 60)),
@@ -178,6 +180,7 @@ def main() -> int:
             silent = [asset_id for asset_id, truth in said.items() if asset_id not in having
                       and found[asset_id, "references"]["state"] == "saved" and printed[asset_id] != truth["references"]]
             check("no list was saved with a mistake", not silent)
+            check("nothing waits for a review", "pending" not in job["progress"]["results"]["states"])
             return 0 if good else 1
         finally:
             jobs.close()

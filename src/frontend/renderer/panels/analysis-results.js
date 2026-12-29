@@ -2,7 +2,7 @@
 // places in the document that say so, and what the user decides: accept, reject, undo (analysis_results.py).
 const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
   const STATES = {
-    pending: "To review", saved: "Saved", accepted: "Accepted", unchanged: "Unchanged", rejected: "Rejected", undone: "Undone",
+    pending: "To review", saved: "Saved", accepted: "Accepted", kept: "Kept what was there", unchanged: "Unchanged", rejected: "Rejected", undone: "Undone",
     unsavable: "Can't be stored", none_found: "Not found",
   };
   const ACTIONS = { undo: "Undo", reopen: "Review again" };
@@ -132,7 +132,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
       };
       draw(change);
       const long = change.after_count || change.before_count;
-      const before = ["pending", "accepted", "rejected"].includes(change.state) && change.before !== null
+      const before = ["pending", "accepted", "rejected", "kept"].includes(change.state) && change.before !== null
         ? create("div", "result-before", resultValue(change.field, change.before, change.before_count)) : null;
       const all = long ? button("Show all", "text-button", async () => {
         try {
@@ -154,7 +154,8 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
         chosen[mark.checked ? "add" : "delete"](change.id);
         drawActions();
       });
-      const reviewable = change.actions.includes("accept");
+      // What was kept is replaced one at a time, so that Select all never takes away what somebody wrote.
+      const reviewable = change.state === "pending";
       if (reviewable) {
         mark.dataset.change = change.id;
       }
@@ -162,6 +163,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf } = (() => {
         create("div", "result-field", ...(reviewable ? [mark, " "] : []), name),
         create("div", "", ...(before ? [before] : []), after, ...(change.reason ? [create("p", "model-detail", change.reason)] : []), under),
         create("div", "result-side", create("span", "model-detail", STATES[change.state]), places, ...(all ? [all] : []),
+          ...(change.state === "kept" ? [button("Use this instead", "text-button", () => decide("accept", [change.id]))] : []),
           ...change.actions.filter((action) => ACTIONS[action]).map((action) =>
             button(ACTIONS[action], "text-button", () => decide(action, [change.id])))));
     }

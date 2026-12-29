@@ -2043,7 +2043,7 @@ def analysis_properties(_box: Toolbox) -> dict[str, Any]:
     options: dict[str, Any] = {}
     for operation in offered:
         for name, option in operation.options.items():
-            about = f"{option.title} ({operation.name}; default {json.dumps(option.default)})"
+            about = f"{option.title} ({operation.name}; default {json.dumps(option.default)}){f': {option.hint}' if option.hint else ''}"
             options[name] = {"type": "array", "items": {"type": "string", "enum": list(option.choices)},
                              "description": f"{about}: leave it out for all"} if option.kind == "names" else {
                              "type": "boolean" if option.kind == "flag" else "string", "description": about,

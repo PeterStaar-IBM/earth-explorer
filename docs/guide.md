@@ -174,9 +174,10 @@ Open a collection and ask "extract the metadata and references of this collectio
 
 - **Every value has its place in the document.** A value counts only when the model gives the words that say it, and the app finds these words in the document. In the results, click **p. 3** to see them with what is around them.
 - **The text of a reference comes from the document, not from the model.** The model only says where each entry starts and ends.
-- **Empty fields are filled in, and nothing is overwritten.** What differs from what is there waits for your review. So does what the model concluded itself, such as the type and the language, and a list of references of which the app is not certain: a number is missing, a part of it is a table, or not all of the document could be read. The reason is next to it.
-- **Review:** select results and click **Accept** or **Reject**. **Undo** gives back the value from before, also of what the job saved. If somebody changed the field meanwhile, it stays as it is, and you see the new value first. What you reject, a later job doesn't fill in again; **Review again** takes that back.
-- **To choose:** only some fields, only the references, or **only after your review**, which saves nothing by itself.
+- **Empty fields are filled in at once, without a review.** Where something is uncertain, the result says so: the model concluded it itself, such as the type or the language, a number is missing in a list of references, or not all of the document could be read.
+- **What is there stays.** When the document already has another value, the result is **Kept what was there**, and shows both. Click **Use this instead** to take the one that was found.
+- **Undo** gives back the value from before. If somebody changed the field meanwhile, it stays as it is. What you undo or reject, a later job doesn't fill in again; **Review again** takes that back.
+- **To choose:** only some fields, or only the references. If you want to check everything first, say so in the chat, or choose **only after your review** in Jobs: then nothing is saved until you select results and click **Accept** or **Reject**.
 - What is longer than a field can hold, such as an abstract of more than 2,000 characters, is shown and never cut.
 - The documents themselves don't change, and get no new version.
 

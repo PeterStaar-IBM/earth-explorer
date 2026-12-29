@@ -124,9 +124,10 @@ class FillTest(ExtractTest):
         self.assertEqual(metadata["summary"], "We measured the porosity of twelve samples.")
         self.assertEqual(metadata["references"], [reference(each) for each in range(1, 7)])
         changes = self.changes(number)
-        # The title is the one that the converter read: nothing to write. The kind of document is a conclusion.
-        self.assertEqual((changes[paper, "title"]["state"], changes[paper, "entry_type"]["state"]), ("unchanged", "pending"))
-        self.assertNotIn("entry_type", metadata)
+        # The title is stored too when it is the one that the converter read. The kind of document is a conclusion: it is
+        # saved, and says so.
+        self.assertEqual((changes[paper, "title"]["state"], changes[paper, "entry_type"]["state"]), ("saved", "saved"))
+        self.assertEqual((metadata["title"], metadata["entry_type"]), ("The Shuaiba Formation", "article"))
         self.assertIn("concluded", changes[paper, "entry_type"]["reason"])
         self.assertEqual({row["set_by"] for row in document_metadata.history(self.catalogue, paper)}, {"model"})
         place = changes[paper, "year"]["found"][0]["evidence"][0]
@@ -135,7 +136,7 @@ class FillTest(ExtractTest):
         with self.assertRaisesRegex(AppError, "no such evidence"):
             analysis_results.open_evidence(mock.Mock(assets=self.assets, library=self.analysis.library), number, str(uuid4()))
         progress = self.progress(number)
-        self.assertEqual((progress["pending_review"], progress["results"]["states"]["pending"]), (1, 1))
+        self.assertEqual((progress["pending_review"], set(progress["results"]["states"])), (0, {"saved"}))
 
     def test_27_papers_of_which_four_have_references(self):
         papers = [self.paper(f"Unit{number:02}") for number in range(27)]
@@ -144,7 +145,7 @@ class FillTest(ExtractTest):
             document_metadata.change(self.catalogue, paper, {"references": old}, set_by="user")
         number = self.prepare({"documents": papers}, operation="extract_metadata")
         self.jobs.wait(number)
-        self.assertIn("4 of 27 documents already have references. They stay until you accept others.", self.jobs.read(number)["overview"]["lines"])
+        self.assertIn("4 of 27 documents already have references. They stay as they are.", self.jobs.read(number)["overview"]["lines"])
         self.jobs.start(number, self.jobs.read(number)["revision"])
         self.assertEqual(self.jobs.wait(number, seconds=60), "done")
         self.assertEqual([self.metadata(paper)["references"] == old for paper in papers], [True] * 4 + [False] * 23)
@@ -154,15 +155,15 @@ class FillTest(ExtractTest):
         with self.catalogue.reading() as db:
             rest = analysis_results.page(db, number, None, first["next_cursor"])
         self.assertEqual((len(rest["documents"]), rest["has_more"]), (7, False))
-        waiting = [change for (_, field), change in self.changes(number, "pending").items() if field == "references"]
-        self.assertEqual(len(waiting), 4)
-        self.assertEqual((waiting[0]["before"], waiting[0]["after_count"], len(waiting[0]["after"])), (old, 6, 3))
+        kept = [change for (_, field), change in self.changes(number, "kept").items() if field == "references"]
+        self.assertEqual((len(kept), first["counts"]["documents_to_review"]), (4, 0))
+        self.assertEqual((kept[0]["before"], kept[0]["after_count"], len(kept[0]["after"])), (old, 6, 3))
 
     def test_review_saves_nothing(self):
         paper = self.paper("Natih")
         number = self.extract(paper, write="review")
         self.assertEqual(self.metadata(paper), {})
-        self.assertNotIn("saved", self.results(number)["counts"]["states"])
+        self.assertEqual(set(self.results(number)["counts"]["states"]), {"pending"})
 
     def test_only_what_was_asked_for(self):
         paper = self.paper("Habshan")
@@ -199,7 +200,7 @@ class FillTest(ExtractTest):
         self.assertEqual(self.jobs.wait(number), "done")
         self.assertEqual((self.metadata(paper)["year"], self.metadata(paper).get("volume")), (1999, None))
         changes = self.changes(number)
-        self.assertEqual((changes[paper, "year"]["state"], changes[paper, "volume"]["state"]), ("pending", "pending"))
+        self.assertEqual((changes[paper, "year"]["state"], changes[paper, "volume"]["state"]), ("kept", "kept"))
         self.assertIn("changed after Start", changes[paper, "volume"]["reason"])
 
     def test_a_document_is_saved_once_also_when_the_app_stops_right_after(self):
@@ -238,7 +239,7 @@ class CheckTest(ExtractTest):
         self.assertEqual(self.results(number)["documents"][0]["notes"]["not_verified"], ["journal"])
         self.assertIn("journal: These words are not in this version", self.model.asked[1][1][-1]["content"] + self.model.asked[2][1][-1]["content"])
 
-    def test_a_value_that_its_words_do_not_say_waits_for_the_user(self):
+    def test_a_value_that_its_words_do_not_say_is_noted(self):
         def change(stage, answer, again):
             if stage == "front":
                 answer["fields"]["year"]["value"] = 2007
@@ -248,20 +249,23 @@ class CheckTest(ExtractTest):
         self.model.change = change
         paper = self.paper("Aruma")
         changes = self.changes(self.extract(paper))
-        self.assertEqual((changes[paper, "year"]["state"], changes[paper, "year"]["found"][0]["method"]), ("pending", "inferred"))
-        self.assertEqual(changes[paper, "authors"]["state"], "pending")
+        self.assertEqual((changes[paper, "year"]["state"], changes[paper, "year"]["found"][0]["method"]), ("saved", "inferred"))
+        self.assertIn("concluded", changes[paper, "year"]["reason"])
+        self.assertIn("concluded", changes[paper, "authors"]["reason"])
+        waiting = self.changes(self.extract(self.paper("Aruma2"), write="review"))
+        self.assertEqual({change["state"] for change in waiting.values()}, {"pending"})
 
     def test_a_reference_that_the_model_leaves_out_is_noticed(self):
         self.model.change = lambda stage, answer, again: answer if stage == "front" else {**answer, "references": answer["references"][:-1]}
         paper = self.paper("Hanifa")
         change = self.changes(self.extract(paper))[paper, "references"]
-        self.assertEqual((change["state"], change["after_count"]), ("pending", 5))
+        self.assertEqual((change["state"], change["after_count"]), ("saved", 5))
         self.assertIn("could not be divided with certainty", change["reason"])
         # Also when the model says that it is something else, or when its number is missing in the document.
         self.model.change = lambda stage, answer, again: answer if stage == "front" else \
             {"references": answer["references"][:-1], "other": answer["references"][-1:]}
         other = self.paper("Tuwaiq")
-        self.assertEqual(self.changes(self.extract(other))[other, "references"]["state"], "pending")
+        self.assertIn("could not be divided", self.changes(self.extract(other))[other, "references"]["reason"])
         self.model.change = lambda stage, answer, again: answer
         gap = self.paper("Jubaila", references=[reference(number) for number in (1, 2, 3, 5, 6, 7)])
         self.assertIn("Numbers are missing: 4.", self.changes(self.extract(gap))[gap, "references"]["reason"])
@@ -276,7 +280,7 @@ class CheckTest(ExtractTest):
                                    "USING (finding_id) WHERE field = 'references'"), [(5, 5)])
 
     def test_a_list_that_is_too_long_to_store_is_shown_and_not_cut(self):
-        paper = self.paper("Hith", references=[reference(1), reference(2), reference(3), reference(4) + " Long." * 200])
+        paper = self.paper("Hith", references=[reference(1), reference(2), reference(3), reference(4) + " Long." * 4000])
         change = self.changes(self.extract(paper))[paper, "references"]
         self.assertEqual((change["state"], change["after_count"], change["actions"]), ("unsavable", 4, []))
         self.assertNotIn("references", self.metadata(paper))
@@ -353,6 +357,81 @@ class WindowTest(unittest.TestCase):
         self.assertEqual([len(entries) for entries in both], [2, 1])
         self.assertEqual([len(entry) for entry in both[0]], [1, 2])
 
+    def test_an_entry_with_a_thousand_authors_is_whole_when_no_window_shows_all_of_it(self):
+        authors = "[2] " + "Smith, A., Miller, B., " * 400 + "1952. A model with many authors. "
+        for name, items in {
+            "two elements": [("text", authors[:3000]), ("text", authors[3000:].strip()), ("text", reference(3))],
+            "the next entry in the same element": [("text", authors + reference(3))],
+        }.items():
+            with self.subTest(name):
+                index = self.index(("heading", "References"), ("text", reference(1)), *items, *(("text", reference(each)) for each in range(4, 9)))
+                listed, _ = extract_metadata.reference_elements(index)
+                results = []
+                for window in extract_metadata.windows(listed):
+                    answer = {"references": [], "other": []}
+                    names = [index.by_path[path].handle for path, _, _ in window["parts"]]
+                    for path, start, end in window["parts"]:
+                        element = index.by_path[path]
+                        starts = [each.start() for each in re.finditer(r"\[\d\] ", element.text) if start <= each.start() < end - 20]
+                        follows = index.by_path[path].text.startswith("[2]") and name == "two elements"
+                        after = f"e{element.order + 1}"
+                        if starts:
+                            answer["references"] += [{"at": f"{element.handle}+{after}" if follows and after in names else element.handle,
+                                                      **({"from": element.text[each:each + 20]} if each else {})} for each in starts]
+                        else:
+                            answer["other"].append(element.handle)
+                    results.append((1, extract_metadata.entries(index, window, answer, False)))
+                self.assertGreater(len(results), 1)
+                proposal, _ = extract_metadata.references_of(index, results, True)
+                self.assertEqual(proposal.value, [reference(1), " ".join(authors.split()), *map(reference, range(3, 9))])
+
+    def test_authors_that_no_entry_has_are_asked_for_again(self):
+        authors = "Smith, A., Miller, B., " * 20
+        index = self.index(("text", reference(1)), ("text", f"{authors}A model of many, 2023. {reference(3)}"))
+        selector = {"parts": [[element.path, 0, len(element.text)] for element in index.elements], "from": [1, 0], "to": [2, 9999]}
+        answer = {"references": ["e1", {"at": "e2", "from": "A model of many, 2023."}, {"at": "e2", "from": "[3] Smith, A., and"}]}
+        with self.assertRaisesRegex(Unusable, "starts with its first author"):
+            extract_metadata.entries(index, selector, answer, True)
+        # The second time it is noted, and nothing is lost.
+        found = extract_metadata.entries(index, selector, answer, False)
+        self.assertEqual((len(found["unclear"]), len(found["entries"])), (1, 3))
+        self.assertTrue(index.read([extract_metadata.Span(*found["entries"][1][0])]).startswith("Smith, A., Miller"))
+        # The end of the entry before it, and a number, are no such start.
+        given = {"references": ["e1+e2", {"at": "e2", "from": "A model of many, 2023."}, {"at": "e2", "from": "[3] Smith, A., and"}]}
+        self.assertEqual(extract_metadata.entries(index, selector, given, True)["unclear"], [])
+        given = {"references": [{"at": "e1", "from": "Smith, A., and Miller"}, *answer["references"][2:]], "other": ["e2"]}
+        self.assertEqual(len(extract_metadata.entries(index, {**selector, "to": [1, 9999]}, given, True)["entries"]), 1)
+
+    def test_what_two_windows_leave_to_each_other_is_noticed(self):
+        authors = "Smith, A., Miller, B., " * 20
+        index = self.index(("heading", "References"), *(("text", reference(each)) for each in range(1, 5)), ("text", f"{authors}A model of many, 2023."))
+        ends = [len(element.text) for element in index.elements]
+        paths = [element.path for element in index.elements]
+        whole = [[[path, 0, end]] for path, end in zip(paths[1:5], ends[1:5])]
+
+        def read(*entries, other=()):
+            answer = {"stage": "references", "entries": [*whole, *entries], "unclear": [], "dropped": [], "cut": [], "other": list(other)}
+            return extract_metadata.references_of(index, [(1, answer)], True)[0]
+
+        late = [[paths[5], len(authors), ends[5]]]
+        self.assertEqual(read([[paths[5], 0, ends[5]]]).doubts, [])
+        self.assertIn("1 place in the list", read(late).doubts[0])
+        self.assertTrue(read(late).value[-1].startswith("Smith, A., Miller"))
+        self.assertIn("1 place in the list", read().doubts[0])
+        self.assertEqual(read(other=["e6"]).doubts, [])
+
+    def test_several_entries_given_as_one_are_noticed(self):
+        one = "Müller, A., and Smith, B., 1998. Facies of the 1990 cores, in Jones, C., ed. Example Journal 4, 5-9."
+        many = ", ".join(["Anna Müller", "Bo J. Smith", "C. D. Jones"] * 90) + ". A model of many, 2023. https://example.org/2024."
+        for text, wanted in ((one, False), (many, False), (reference(2), False), (f"{one} {reference(2)}", True), (f"{one} {one}", True),
+                             (f"{one} A. Smith, B. Jones, Another title, Example Press, 2004.", True)):
+            self.assertEqual(extract_metadata.several(text), wanted, text)
+        index = self.index(("text", reference(1)), ("text", f"{one} {one}"))
+        selector = {"parts": [[element.path, 0, len(element.text)] for element in index.elements], "from": [1, 0], "to": [2, 9999]}
+        with self.assertRaisesRegex(Unusable, "e2 holds several"):
+            extract_metadata.entries(index, selector, {"references": ["e1", "e2"]}, True)
+        self.assertEqual(len(extract_metadata.entries(index, selector, {"references": ["e1", "e2"]}, False)["unclear"]), 1)
+
     def test_answers_that_do_not_fit_are_refused_once_and_then_noted(self):
         index = self.index(("text", reference(1)), ("text", reference(2) + " " + reference(3)))
         selector = {"parts": [[element.path, 0, len(element.text)] for element in index.elements], "from": [1, 0], "to": [2, 999]}
@@ -388,7 +467,7 @@ class ReviewTest(ExtractTest):
 
     def test_accept_and_undo(self):
         year = self.changes(self.number)[self.first, "year"]
-        self.assertEqual((year["before"], year["after"], year["actions"]), (1999, 2006, ["accept", "reject"]))
+        self.assertEqual((year["before"], year["after"], year["actions"]), (1999, 2006, ["accept"]))
         action = str(uuid4())
         revision = self.results(self.number)["revision"]
         done = self.decide(self.number, "accept", year, action_id=action)
@@ -425,23 +504,26 @@ class ReviewTest(ExtractTest):
 
     def test_what_was_rejected_stays_so_in_the_next_job_until_it_is_opened_again(self):
         changes = self.changes(self.number)
-        self.decide(self.number, "reject", changes[self.first, "year"])
         self.decide(self.number, "undo", changes[self.first, "volume"])
+        asked = self.extract(self.first, write="review")
+        year = self.changes(asked)[self.first, "year"]
+        self.assertEqual((year["state"], year["actions"]), ("pending", ["accept", "reject"]))
+        self.decide(asked, "reject", year)
         again = self.extract(self.first)
         found = self.changes(again)
         self.assertEqual((found[self.first, "year"]["state"], found[self.first, "volume"]["state"]), ("rejected", "rejected"))
-        self.assertIn(f"job #{self.number}", found[self.first, "year"]["reason"])
+        self.assertIn(f"job #{asked}", found[self.first, "year"]["reason"])
         self.assertNotIn("volume", self.metadata(self.first))
         self.assertEqual(self.changes(again)[self.first, "authors"]["state"], "unchanged")
-        self.decide(self.number, "reopen", changes[self.first, "year"])
-        self.assertEqual(self.changes(self.extract(self.first))[self.first, "year"]["state"], "pending")
+        self.decide(asked, "reopen", year)
+        self.assertEqual(self.changes(self.extract(self.first))[self.first, "year"]["state"], "kept")
 
     def test_the_results_of_an_earlier_revision_can_be_put_together(self):
         changes = self.changes(self.number)
         self.decide(self.number, "accept", changes[self.first, "year"])
         self.decide(self.number, "undo", changes[self.first, "year"])
         self.assertEqual(self.rows("SELECT revision, state_before, state_after FROM analysis_decisions ORDER BY revision"),
-                         [(2, "pending", "accepted"), (3, "accepted", "undone")])
+                         [(2, "kept", "accepted"), (3, "accepted", "undone")])
 
     def test_a_document_in_the_trash_is_not_changed(self):
         year = self.changes(self.number)[self.first, "year"]

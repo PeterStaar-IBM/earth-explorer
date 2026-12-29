@@ -89,6 +89,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0018_analysis_evidence.sql` | Exact places in versions of documents, for what jobs will find |
 | `src/backend/earth_explorer/store/migrations/0019_analysis_jobs.sql` | The requests, versions, steps, approved runs and sent requests of the jobs that ask a model about documents |
 | `src/backend/earth_explorer/store/migrations/0020_analysis_results.sql` | What these jobs found and where, what they changed, and the decisions of the user |
+| `src/backend/earth_explorer/store/migrations/0021_kept_results.sql` | A value that a document already has stays, and the one that a job found is kept next to it |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`

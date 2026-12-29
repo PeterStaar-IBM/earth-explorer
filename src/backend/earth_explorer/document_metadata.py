@@ -57,8 +57,8 @@ FIELDS: dict[str, tuple[str, str]] = {
 LONGEST = {"title": 300, "subtitle": 300, "booktitle": 300, "url": 1000, "summary": 2000, "note": 500}
 LONGEST_TEXT = 200
 MOST_ITEMS = 50
-# A list of references is longer, and so is each item.
-LIST_LIMITS = {"references": (1000, 1000)}
+# A list of references is longer, and so is each item: some name every one of a thousand authors.
+LIST_LIMITS = {"references": (1000, 20_000)}
 # An author, as PubMed has them: names, an ORCID, and the affiliations of this author.
 MOST_AUTHORS, MOST_AFFILIATIONS, LONGEST_NAME, LONGEST_AFFILIATION = 500, 20, 100, 300
 AUTHOR_KEYS = ("last_name", "first_name", "orcid", "affiliations", "equal_contribution", "corresponding")

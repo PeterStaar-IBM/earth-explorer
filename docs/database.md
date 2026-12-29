@@ -470,8 +470,8 @@ What a job made of its findings for one field of a document. One row for each fi
 | `before`, `baseline` | JSON: what the document said, and the number of the latest change of the field then |
 | `after` | JSON: what was found, or empty |
 | `digest` | Of the value as it is compared. Index `analysis_changes_by_value` finds what was rejected before |
-| `state` | `saved`, `unchanged`, `pending` (waits for the user), `accepted`, `rejected`, `undone`, `unsavable` (too long, or too many) or `none_found`. Index `analysis_changes_by_state` |
-| `reason` | Why it waits, or what to know about it |
+| `state` | `saved`, `unchanged`, `kept` (the document has another value, which stays; migration 21), `pending` (waits for the user, in a job that was asked to), `accepted`, `rejected`, `undone`, `unsavable` (too long, or too many) or `none_found`. Index `analysis_changes_by_state` |
+| `reason` | Why it isn't saved, or what to know about it |
 | `change_no` | The change in `metadata_changes` that it made |
 
 ### `analysis_result_revisions`
