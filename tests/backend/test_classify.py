@@ -2,12 +2,15 @@
 again, Undo, and the list of types (classify_pictures.py, classify_types.py, document_types.py). The model is made up."""
 
 import re
+from unittest import mock
+from uuid import uuid4
 
 import httpx
 from PIL import Image
 
-from earth_explorer import analysis_operations, analysis_results, archive_editor, classify_pictures, classify_types, document_index, document_metadata, document_types
+from earth_explorer import analysis_operations, analysis_results, archive_editor, classify_pictures, classify_types, document_edits, document_index, document_metadata, document_types
 from earth_explorer.archive_editor import Edit, NotEdited
+from earth_explorer.settings import AppError
 import test_descriptions
 from test_descriptions import picture_of
 
@@ -136,6 +139,57 @@ class ClassTest(test_descriptions.DescriptionTest):
 
     # Documents
 
+    def test_undo_leaves_what_another_job_wrote(self):
+        paper = self.paper(pictures=1)
+        first = self.do("classify_pictures", [paper], write="review")
+        second = self.do("classify_pictures", [paper])
+        self.decide(first, "accept", "class:1")
+        # It was there already, so the first job did nothing, and has nothing to undo.
+        self.assertEqual((self.changes(first)["class:1"]["state"], self.numbers(paper)), ("unchanged", [1, 2]))
+        self.decide(second, "undo", "class:1")
+        self.assertEqual(self.classes(paper), [None])
+
+    def test_undo_after_the_same_class_was_written_again(self):
+        paper = self.paper(pictures=1)
+        first = self.do("classify_pictures", [paper])
+        self.edit(paper, 2, Edit("class", 1, "line_chart", "logo"))
+        self.edit(paper, 3, Edit("class", 1, "logo", "line_chart"))
+        self.assertEqual(len(self.decide(first, "undo", "class:1")["changed"]), 1)
+        self.assertEqual((self.classes(paper), self.changes(first)["class:1"]["state"]), (["line_chart"], "saved"))
+
+    def test_every_result_of_a_document_can_be_reached(self):
+        with mock.patch.object(analysis_results, "PAGE_ROWS", 2):
+            papers = [self.paper(pictures=5, tables=0, captions=False), self.paper("other", pictures=1)]
+            number = self.do("classify_pictures", papers, write="review")
+
+            def page(cursor=None, state=None, ordinal=None):
+                with self.catalogue.reading() as db:
+                    return analysis_results.page(db, number, state, cursor, ordinal)["documents"]
+
+            for state, ordinal in ((None, None), ("pending", None), (None, 1)):
+                found, cursor = [], None
+                while True:
+                    each = page(cursor, state, ordinal)[0]
+                    self.assertEqual(each["ordinal"], 1)
+                    found += [change["field"] for change in each["changes"]]
+                    self.assertEqual(each["more"], 5 - len(found))
+                    cursor = each["next"]
+                    if not cursor:
+                        break
+                self.assertEqual(found, [f"class:{place}" for place in range(1, 6)])
+            cursor = page()[0]["next"]
+            for state, ordinal in (("pending", None), (None, 2)):
+                with self.assertRaisesRegex(AppError, "no page"):
+                    page(cursor, state, ordinal)
+            # A decision about another document leaves it, and one about this document doesn't.
+            other = page()[1]["changes"][0]["id"]
+            document_edits.decide(self.assets, self.library(), number, "accept", {
+                "action_id": str(uuid4()), "revision": self.page(number)["revision"], "changes": [other]})
+            self.assertEqual(len(page(cursor)[0]["changes"]), 2)
+            self.decide(number, "accept", "class:2")
+            with self.assertRaisesRegex(AppError, "changed since"):
+                page(cursor)
+
     def type_of(self, paper):
         with self.catalogue.reading() as db:
             return document_metadata.read(db, [paper]).get(paper, {}).get("document_type")
@@ -161,6 +215,70 @@ class ClassTest(test_descriptions.DescriptionTest):
         analysis_results.decide(self.catalogue, number, "undo", {
             "action_id": "11111111-1111-4111-8111-111111111111", "revision": page["revision"], "changes": [page["documents"][0]["changes"][0]["id"]]})
         self.assertEqual(self.type_of(paper), ARTICLE)
+
+    def test_a_document_that_leaves_the_collection_while_the_model_answers_gets_nothing(self):
+        for operation, good in (("classify_types", self.says()), ("classify_pictures", lambda messages: {"class": "logo"})):
+            with self.subTest(operation=operation):
+                paper = self.paper(operation, pictures=1)
+                collection = self.collections.create(operation)["id"]
+                self.collections.add(collection, [paper])
+
+                def answer(messages, collection=collection, paper=paper, good=good):
+                    self.collections.remove(collection, [paper])
+                    return good(messages)
+
+                self.answer = answer
+                number = self.begin({"collection_id": collection}, operation=operation, options={})
+                self.jobs.wait(number, seconds=20)
+                [item] = self.jobs.items_page(number)["items"]
+                self.assertEqual((item["state"], item["code"]), ("skipped", "left_collection"))
+                self.assertEqual((self.type_of(paper), self.classes(paper), self.numbers(paper)), (None, [None], [1]))
+
+    def while_it_answers(self, change):
+        """The model answers, and before that something happens once."""
+        good, left = self.says(), [change]
+
+        def answer(messages):
+            if left:
+                left.pop()()
+            return good(messages)
+
+        self.answer = answer
+
+    def test_a_document_that_is_converted_again_meanwhile_waits_for_the_user(self):
+        for mode, state in (("fill_missing", "pending"), ("overwrite", "kept")):
+            with self.subTest(mode=mode):
+                paper = self.paper(mode)
+                if mode == "overwrite":
+                    self.answer = self.says("reports.event")
+                    self.do("classify_types", [paper])
+                there = self.type_of(paper)
+                self.while_it_answers(lambda name=mode: self.paper(name, sha="cd" * 32))
+                number = self.do("classify_types", [paper], write=mode)
+                change = self.changes(number)["document_type"]
+                self.assertEqual((change["state"], self.type_of(paper)), (state, there))
+                self.assertIn("It was read in version 1, and the document was converted again since, as version 2.", change["reason"])
+                # The user saw that, so their Accept holds, until it is converted once more.
+                self.paper(mode, sha="ef" * 32)
+                review = lambda: {"action_id": str(uuid4()), "revision": self.page(number)["revision"], "changes": [change["id"]]}  # noqa: E731
+                [refused] = analysis_results.decide(self.catalogue, number, "accept", review())["changed"]
+                self.assertIn("converted again", refused["reason"])
+                self.assertIn("as version 3", self.changes(number)["document_type"]["reason"])
+                self.assertEqual(analysis_results.decide(self.catalogue, number, "accept", review())["changed"], [])
+                self.assertEqual(self.type_of(paper), ARTICLE)
+
+    def test_an_older_conversion_that_the_user_names_changes_nothing_by_itself(self):
+        paper = self.paper()
+        self.paper(sha="cd" * 32)
+        self.answer = self.says()
+        change = self.changes(self.do("classify_types", [f"{paper}_v1"]))["document_type"]
+        self.assertEqual((change["state"], self.type_of(paper), self.rows("SELECT count(*) FROM metadata_changes")), ("pending", None, [(0,)]))
+
+    def test_a_version_with_the_same_text_keeps_nothing_back(self):
+        paper = self.paper()
+        self.while_it_answers(lambda: self.edit(paper, 1, Edit("class", 1, None, "logo")))
+        change = self.changes(self.do("classify_types", [paper]))["document_type"]
+        self.assertEqual((self.numbers(paper), change["state"], change["reason"], self.type_of(paper)), ([1, 2], "saved", "It says so.", ARTICLE))
 
     def test_a_type_that_the_user_typed_stays(self):
         paper = self.paper()

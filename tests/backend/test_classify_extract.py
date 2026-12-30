@@ -11,6 +11,7 @@ from uuid import uuid4
 from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, document_index, document_windows, extract_rows
 from earth_explorer.assets import AssetStore
 from earth_explorer.printed_numbers import numbers
+from earth_explorer.printed_units import same_unit
 from earth_explorer.settings import AppError
 from test_analysis_jobs import AnalysisTest
 
@@ -242,7 +243,60 @@ class ExtractTest(StayTest):
         number = self.do("extract", [paper], columns=columns)
         [row] = self.table(self.save(number))[1]
         self.assertEqual(row[1:5], [None, 1100, 12, None])
-        self.assertEqual(row[5], "Temperature: printed in °F: 250. Samples: printed as 50k.")
+        self.assertEqual(row[5], "Temperature: printed as 250 °F. Samples: printed as 50k.")
+
+    def row_of(self, columns, text="x", table=None, **given):
+        """The values and the notes of one row, whose values are at these quotes, or in the second row of the table."""
+        def answer(messages):
+            handle = next((line.split(" ")[0] for line in messages[1]["content"].split("\n") if " table" in line), None)
+            return {"rows": [{name: f"{handle}:r2c{value}" if isinstance(value, int) else {"at": "e2", **value} if isinstance(value, dict) else
+                              {"at": "e2", "quote": value} for name, value in given.items()}]}
+
+        self.asked, self.said = [], [answer]
+        number = self.do("extract", [self.paper(f"Paper {uuid4()}", text, table=table)], columns=columns)
+        [row] = self.table(self.save(number))[1]
+        return row[1:1 + len(columns)], row[1 + len(columns)]
+
+    def test_the_unit_is_read_in_the_document_and_not_left_to_the_model(self):
+        def column(unit, name="Value"):
+            return {"name": name, "type": "number", **({"unit": unit} if unit else {})}
+
+        values, notes = self.row_of([column("°C", "Temperature"), column("MW", "Power"), column("m", "Depth")],
+                                    "The temperature was 250 °F, the power was 10mW, the depth was 12 ft.",
+                                    Temperature="250 °F", Power={"quote": "10mW", "unit": "mW"}, Depth="12 ft")
+        self.assertEqual((values, notes), ([None] * 3, "Temperature: printed as 250 °F. Power: printed as 10mW. Depth: printed as 12 ft."))
+        # The quote may leave the unit out.
+        for unit, words, value, note in (
+                ("°C", "It was 250 °F.", None, "250 °F"), ("°C", "It was 250 degrees Fahrenheit.", None, "250 degrees Fahrenheit"),
+                ("m", "It was 250 ft deep.", None, "250 ft"), ("mg/L", "It was 250 mg/kg.", None, "250 mg/kg"), ("MW", "It was 250 mW.", None, "250 mW"),
+                ("%", "It was 250 ppm.", None, "250 ppm"), ("m", "It was 250 km.", None, "250 km"), ("MW", "It was 250 million.", None, "250 million"),
+                ("°C", "It was 250 °C.", 250, None), ("°C", "It was 250 ℃.", 250, None), ("°C", "It was 250 C.", 250, None), ("m", "It was 250 metres.", 250, None),
+                ("ppm", "It was 250 PPM.", 250, None), ("m/s", "It was 250 m s−1.", 250, None), ("μm", "It was 250 µm.", 250, None), ("kg/m³", "It was 250 kg/m3.", 250, None),
+                ("m", "It was 250 in all.", 250, None), ("m", "It was 250.", 250, None), ("points", "It was 250 points.", 250, None), ("kW", "It was 250 KW.", 250, None),
+                (None, "It was 250 ft.", 250, "250 ft"), (None, "It was 250 pages.", 250, None),
+                (None, "It was 250K.", None, "250K"), ("K", "It was 250K.", 250, None), ("%", "It was 250 B2.", 250, None)):
+            with self.subTest(unit=unit, words=words):
+                self.assertEqual(self.row_of([column(unit)], words, Value="250"), ([value], note and f"Value: printed as {note}."))
+
+    def test_the_unit_in_the_header_of_a_cell(self):
+        for unit, header, value, note in (("°C", "T (°F)", None, "250, in °F"), ("m", "Depth, ft", None, "250, in ft"), ("m", "Depth [km]", None, "250, in km"),
+                                          ("°C", "T (°C)", 250, None), ("°C", "T (K) or T (°C)", 250, None), ("m", "Layer(s)", 250, None), ("m", "Depth (max)", 250, None),
+                                          ("m", "(d)", 250, None)):
+            with self.subTest(header=header):
+                table = [["Model", header], ["AlphaNet", "250"]]
+                self.assertEqual(self.row_of([{"name": "Value", "type": "number", "unit": unit}], table=table, Value=2),
+                                 ([value], note and f"Value: printed as {note}."))
+        # What the cell itself says counts first, and what the model says last.
+        table = [["Model", "Depth (ft)"], ["AlphaNet", "250 m"]]
+        self.assertEqual(self.row_of([{"name": "Value", "type": "number", "unit": "m"}], table=table, Value=2), ([250], None))
+        self.assertEqual(self.row_of([{"name": "Value", "type": "number", "unit": "°C"}], "It was 250 there.", Value={"quote": "250", "unit": "°F"}),
+                         ([None], "Value: printed as 250, in °F."))
+
+    def test_units_that_are_the_same(self):
+        for one, other in (("PPM", "ppm"), ("m/s", "m s⁻¹"), ("g/cm3", "g cm-3"), ("wt.%", "wt %"), ("ºC", "°C"), ("Meters", "m"), ("ml", "mL"), ("USD", "usd"), ("percent", "%")):
+            self.assertTrue(same_unit(one, other), (one, other))
+        for one, other in (("mW", "MW"), ("mD", "MD"), ("m", "M"), ("g/L", "g L"), ("m2", "m3"), ("m", "m/s"), ("s", "S"), ("Ma", "ma"), ("K", "°C"), ("%", "‰"), ("wt%", "vol%")):
+            self.assertFalse(same_unit(one, other), (one, other))
 
     def test_a_name_that_is_there_twice_is_taken_where_it_comes_first(self):
         self.said = [{"rows": [{"Model": {"at": ["e2"], "quote": "AlphaNet"}}]}]

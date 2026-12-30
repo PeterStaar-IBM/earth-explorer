@@ -71,3 +71,90 @@ test("the contents before and after: only what holds counts", () => {
     heading(4, 2, { level: 4, state: "pending" }), heading(5, 2, { level: 4, state: "rejected" })]);
   assert.deepEqual(rows.map(({ after, changed }) => [after, changed]), [[1, false], [3, true], [2, true], [4, true], [2, true]]);
 });
+
+// A small page, enough for the results of a document.
+function smallPage() {
+  const node = (tag) => {
+    const each = {
+      tag, className: "", children: [], dataset: {}, style: {}, attributes: {}, listeners: {}, hidden: false, disabled: false, checked: false,
+      append: (...items) => each.children.push(...items),
+      replaceChildren: (...items) => { each.children = items; },
+      setAttribute: (name, value) => { each.attributes[name] = value; },
+      addEventListener: (name, act) => { each.listeners[name] = act; },
+      click: () => each.listeners.click(),
+      remove() {},
+      get textContent() { return each.children.map((child) => (typeof child === "object" ? child.textContent : String(child))).join(""); },
+      set textContent(text) { each.children = [text]; },
+      all: () => each.children.flatMap((child) => (typeof child === "object" ? [child, ...child.all()] : [])),
+      querySelectorAll: (wanted) => each.all().filter((child) => (wanted === "input[data-change]" ? child.dataset.change
+        : wanted.startsWith(".") ? child.className.split(" ").includes(wanted.slice(1)) : wanted.split(", ").includes(child.tag))),
+      querySelector: (wanted) => each.querySelectorAll(wanted)[0] ?? null,
+    };
+    return each;
+  };
+  globalThis.document = { createElement: node };
+  globalThis.Option = function Option(text) { return Object.assign(node("option"), { children: [text] }); };
+}
+
+const tick = () => new Promise((resolve) => { setImmediate(resolve); });
+
+test("the rest of a long document is shown below, and what was chosen stays chosen", async () => {
+  smallPage();
+  const change = (place) => ({ id: `c${place}`, field: `keywords${place}`, state: "pending", before: null, after: `value ${place}`, found: [], actions: [] });
+  const page = (changes, more, next) => ({ revision: 4, counts: { states: { pending: 5 } }, has_more: false, next_cursor: null, documents: [
+    { ordinal: 1, asset: "3f0c1a2b_v1", title: "A", version: 1, available: true, notes: {}, changes, more, next }] });
+  const asked = [];
+  let stale = false;
+  const call = async (_name, ...args) => {
+    asked.push(args);
+    const cursor = args[2];
+    if (cursor && stale) {
+      throw new Error("The results of this document changed since.");
+    }
+    return cursor === "4:1:4:pending" ? page([change(5)], 0, null) : cursor === "4:1:2:pending" ? page([change(3), change(4)], 1, "4:1:4:pending")
+      : page([change(1), change(2)], 3, "4:1:2:pending");
+  };
+  const view = createAnalysisResults({ call, onOpenDocument() {}, onDecided() {} });
+  view.show({ number: 1, state: "done", progress: { results: { revision: 4, states: { pending: 5 } } } });
+  await tick();
+  const marks = () => view.element.querySelectorAll("input[data-change]");
+  const further = () => view.element.querySelectorAll("button").find((each) => /^Show \d+ of/.test(each.textContent));
+  assert.deepEqual([marks().length, further().textContent], [2, "Show 2 of 3 more"]);
+  marks()[0].checked = true;
+  marks()[0].listeners.change();
+  further().click();
+  await tick();
+  assert.deepEqual([marks().length, further().textContent, marks()[0].checked], [4, "Show 1 of 1 more", true]);
+  assert.ok(view.element.querySelectorAll("button").some((each) => each.textContent === "Accept 1"));
+  stale = true;
+  further().click();
+  await tick();
+  await tick();
+  assert.deepEqual([marks().length, view.element.querySelector(".result-message").textContent], [2, "The results of this document changed since."]);
+  stale = false;
+  further().click();
+  await tick();
+  further().click();
+  await tick();
+  assert.deepEqual([marks().length, view.element.querySelectorAll("button").find((each) => /^Show 0 of/.test(each.textContent)).hidden], [5, true]);
+  assert.deepEqual(asked.at(-1), [1, "pending", "4:1:4:pending", null]);
+  delete globalThis.document;
+  delete globalThis.Option;
+});
+
+test("more rows go below those in the same table", async () => {
+  smallPage();
+  const row = (place) => ({ id: `r${place}`, field: `row:${place}`, state: "found", found: [{ value: { column: "Score", value: place, printed: String(place) }, evidence: [] }], actions: [] });
+  const page = (changes, more, next) => ({ revision: 1, counts: { states: { found: 3 } }, has_more: false, next_cursor: null, documents: [
+    { ordinal: 1, asset: "3f0c1a2b_v1", title: "A", version: 1, available: true, notes: {}, changes, more, next }] });
+  const view = createAnalysisResults({ call: async (_name, _job, _state, cursor) => (cursor ? page([row(3)], 0, null) : page([row(1), row(2)], 1, "1:1:2:")),
+    onOpenDocument() {}, onDecided() {} });
+  view.show({ number: 1, state: "done", overview: {}, progress: { results: { revision: 1, states: { found: 3 } } } });
+  await tick();
+  view.element.querySelectorAll("button").find((each) => /^Show 1 of 1/.test(each.textContent)).click();
+  await tick();
+  assert.equal(view.element.querySelectorAll("table").length, 1);
+  assert.deepEqual(view.element.querySelectorAll("tr").filter((each) => each.className === "found").map((each) => each.children[0].textContent.trim()), ["1", "2", "3"]);
+  delete globalThis.document;
+  delete globalThis.Option;
+});

@@ -83,6 +83,12 @@ class SynthesisTest(StayTest):
             found.append({"Subject": {"at": name, "quote": subject}, "Metric": {"at": name, "quote": metric}, "Value": {"at": name, "quote": value}})
         return {"rows": found}
 
+    @staticmethod
+    def table_rows(messages):
+        """The first row of the table of a document."""
+        handle = next(line.split(" ")[0] for line in messages[1]["content"].split("\n") if " table" in line)
+        return {"rows": [{"Model": f"{handle}:r2c1", "Score": f"{handle}:r2c2"}]}
+
     def summary(self, count, state="done", **options):
         papers = [self.paper(f"Paper {number:02}", f"Fact {number}00 is in it.") for number in range(1, count + 1)]
         return self.do("summarize", papers, state, **options), papers
@@ -284,8 +290,82 @@ class StepsTest(SynthesisTest):
         self.assets.move_to_trash(papers[0], 1)
         self.jobs.retry(number, self.offer(number, "retry"))
         self.assertEqual(self.jobs.wait(number), "done_with_errors")
-        self.assertIn("Paper 01", self.jobs.items_page(number, "failed", None, None)["items"][0]["reason"])
+        [item] = self.jobs.items_page(number, "failed", None, None)["items"]
+        self.assertEqual((item["ordinal"], item["code"]), (1, "in_trash"))
         self.assertIsNone(self.output(number))
+
+    def collected(self, count):
+        """A summary of a collection, whose first paper leaves it while the model writes the text."""
+        papers = [self.paper(f"Paper {number:02}", f"Fact {number}00 is in it.") for number in range(1, count + 1)]
+        collection = self.collection(*papers)
+
+        def draft(messages):
+            self.collections.remove(collection, papers[:1])
+            return drafted(messages)
+
+        self.parts["You write a summary"] = draft
+        number = self.begin({"collection_id": collection}, operation="summarize", options={})
+        self.assertEqual(self.jobs.wait(number, seconds=30), "done_with_errors")
+        self.parts["You write a summary"] = drafted
+        return number, papers, collection
+
+    def test_a_document_that_leaves_the_collection_is_not_in_the_summary(self):
+        number, _, _ = self.collected(9)
+        # The text is not checked and not saved: the user decides about what is missing.
+        self.assertFalse(any(messages[0]["content"].startswith("You check") for messages in self.asked))
+        self.assertIsNone(self.output(number))
+        [item] = self.jobs.items_page(number, "failed", None, None)["items"]
+        self.assertEqual((item["ordinal"], item["code"]), (1, "left_collection"))
+        gap = self.offer(number, "gap")
+        self.assertEqual(gap["documents"], 1)
+        self.asked = []
+        self.analysis.write_without(number, gap)
+        self.jobs.wait(number)
+        output = self.output(number)
+        self.assertEqual((output["outcome"], output["notes"]["used"]), ("published_with_gaps", 8))
+        # Also what was combined of it before is made again without it.
+        self.assertNotIn("Fact 100", json.dumps(self.asked))
+        self.assertNotIn("Fact 100", " ".join(self.text_of(output)))
+
+    def test_a_document_that_comes_back_is_not_read_again(self):
+        number, papers, collection = self.collected(2)
+        self.collections.add(collection, papers[:1])
+        self.asked = []
+        self.jobs.retry(number, self.offer(number, "retry"))
+        self.assertEqual(self.jobs.wait(number), "done")
+        self.assertEqual(self.output(number)["notes"]["used"], 2)
+        self.assertFalse(any(messages[0]["content"].startswith("You take notes") for messages in self.asked))
+
+    def test_a_document_that_leaves_at_the_last_moment_is_not_in_what_is_saved(self):
+        papers = [self.paper("Alpha", "Fact 7 is good."), self.paper("Beta", "Fact 8 is good.")]
+        collection, reserve = self.collection(*papers), self.assets.reserve
+
+        def late(*args):  # After the last look, and before the transaction that saves.
+            self.collections.remove(collection, papers[:1])
+            return reserve(*args)
+
+        with mock.patch.object(self.assets, "reserve", late):
+            number = self.begin({"collection_id": collection}, operation="summarize", options={})
+            self.assertEqual(self.jobs.wait(number, seconds=30), "done_with_errors")
+        self.assertIsNone(self.output(number))
+        self.assertEqual(self.rows("SELECT count(*) FROM assets WHERE origin_type = 'analysis'"), [(0,)])
+
+    def test_a_table_is_made_without_a_document_that_left(self):
+        papers = [self.paper(name, "x", table=[["Model", "Score"], [name, "96.2"]]) for name in ("Alpha", "Beta")]
+        self.parts["You collect rows"] = self.table_rows
+        collection, reserve = self.collection(*papers), self.assets.reserve
+
+        def late(*args):
+            if papers[1:]:
+                self.collections.remove(collection, [papers.pop(0)])
+            return reserve(*args)
+
+        with mock.patch.object(self.assets, "reserve", late):
+            number = self.begin({"collection_id": collection}, operation="extract", options={"columns": COLUMNS})
+            self.assertEqual(self.jobs.wait(number, seconds=30), "done", self.jobs.items_page(number)["items"])
+        _, rows = self.table({"table": self.made(number)["table"]})
+        self.assertEqual([row[0] for row in rows], ["Beta"])
+        self.assertEqual([(item["state"], item["code"]) for item in self.jobs.items_page(number)["items"]][:2], [("skipped", "left_collection"), ("done", None)])
 
 
 class SummaryTest(SynthesisTest):
@@ -435,6 +515,50 @@ class SummaryTest(SynthesisTest):
                 self.prepare(scope, operation="summarize", options={})
         with self.assertRaisesRegex(AppError, "has no results"):
             self.prepare({"results": {"job": first}}, operation="gather_metrics", options={"subject": "AlphaNet"})
+
+    def test_a_result_that_is_left_out_while_the_summary_is_written(self):
+        papers = [self.paper(name, "x", table=[["Model", "Score"], [f"{name}Net", "96.2"]]) for name in ("Alpha", "Beta")]
+        self.parts["You collect rows"] = self.table_rows
+        first = self.do("extract", papers, columns=COLUMNS)
+        [row] = [change["id"] for change in self.changes(first) if "AlphaNet" in json.dumps(change)]
+
+        def draft(messages):
+            analysis_results.decide(self.catalogue, first, "reject", {"action_id": str(uuid4()), "revision": self.revision(first), "changes": [row]})
+            self.parts["You write a summary"] = drafted
+            return drafted(messages)
+
+        self.parts["You write a summary"] = draft
+        number = self.begin({"results": {"job": first}}, operation="summarize", options={})
+        self.assertEqual(self.jobs.wait(number, seconds=30), "done_with_errors")
+        self.assertIsNone(self.output(number))
+        [item] = self.jobs.items_page(number, "failed", None, None)["items"]
+        self.assertEqual((item["ordinal"], item["code"]), (1, "withdrawn"))
+        self.analysis.write_without(number, self.offer(number, "gap"))
+        self.jobs.wait(number)
+        text = " ".join(self.text_of(self.output(number)))
+        self.assertIn("BetaNet", text)
+        self.assertNotIn("AlphaNet", text)
+
+    def test_what_a_model_said_of_a_label_is_no_source(self):
+        paper = self.paper("Alpha", "We present a new model.")
+        self.parts["You classify"] = self.labelled
+        first = self.do("classify", [paper], labels=[{"name": "model", "means": "Introduces a model"}, {"name": "other", "means": "Another"}])
+        self.parts["You write a summary"] = lambda messages: {"title": "T", "sections": [{"heading": "One", "sentences": [
+            {"text": "The model scored 98.6 percent.", "from": ["n1"]}, {"text": "It presents a new model.", "from": ["n1"]}]}]}
+        self.asked = []
+        number = self.begin({"results": {"job": first}}, operation="summarize", options={})
+        self.assertEqual(self.jobs.wait(number), "done", self.jobs.items_page(number)["items"])
+        self.assertEqual([(each["text"], each["verdict"]) for each in self.written(number)],
+                         [("The model scored 98.6 percent.", "insufficient"), ("It presents a new model.", "supported")])
+        [check] = [messages[1]["content"] for messages in self.asked if messages[0]["content"].startswith("You check")]
+        self.assertIn("p1: We present a new model.", check)
+        self.assertNotIn("98.6", check)
+        self.assertNotIn("98.6", " ".join(self.text_of(self.output(number))))
+
+    @staticmethod
+    def labelled(messages):
+        handle = re.search(r"(e\d+)\W+We present", messages[1]["content"])[1]
+        return {"labels": [{"name": "model", "why": "The model scored 98.6 percent.", "at": [handle], "quote": "We present a new model."}]}
 
     def test_the_sessions_and_the_list_of_the_steps(self):
         number, _ = self.summary(9)

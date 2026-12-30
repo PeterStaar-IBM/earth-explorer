@@ -9,8 +9,8 @@ import secrets
 import shutil
 import tempfile
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -67,7 +67,8 @@ OVERPASS_TIMEOUT_SECONDS = 180
 # Public servers are often busy for a moment. Wait longer after each attempt.
 RETRY_DELAYS = (5, 15, 30)
 MAX_RETRY_DELAY = 60
-# Tools that change something at once. An answer that prepares a job uses none of them.
+# Tools that change something without a button: when the answer ends (Question.edits). An answer that prepares a job
+# changes nothing with them, whichever of the two came first.
 DIRECT_CHANGES = ("edit_document_metadata",)
 
 Notify = Callable[[dict[str, Any]], None]
@@ -87,6 +88,11 @@ class Question:
     request_id: str
     # The answer prepares a job, so it changes nothing by itself: the user decides with Start.
     background: bool = False
+    # What the app found on screen when the question was asked (screen_context.py): a collection_id or a document.
+    subject: Mapping[str, Any] = field(default_factory=dict)
+    # Changes of titles and metadata, {document, set, remove}, which are saved when the answer ends: only then is it
+    # known that it prepares no job.
+    edits: list[dict[str, Any]] = field(default_factory=list)
 
     def asked_for(self, names: list[str]) -> None:
         self.background = self.background or "prepare_analysis_job" in names
@@ -1735,6 +1741,7 @@ MODEL_REASONS = {
     "service_sending": "Docling Serve may have the file. Retry may duplicate a conversion.",
     "error": "The app had an error with this item.",
     "left_collection": "It left the collection after Start.",
+    "withdrawn": "A result that it was read from was left out after Start.",
     "excluded": "It is not a document to read.",
     "nothing_to_do": "There was nothing to do for it.",
     "unreadable": "The document could not be read.",
@@ -1964,37 +1971,54 @@ async def identify(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> 
     return content, ", ".join(item["kind"] for item in found)
 
 
-async def edit_document_metadata(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
-    """Sets or removes the title and metadata of documents. Never their content: no version or file changes."""
+async def edit_document_metadata(box: Toolbox, arguments: dict[str, Any], _notify: Notify, question: Question | None = None,
+                                 _call_id: str | None = None) -> Outcome:
+    """Sets or removes the title and metadata of documents. Never their content: no version or file changes. In an answer
+    of the chat they are only tried here, and save_edits saves them when it ends."""
     edits = arguments.get("documents")
     if not isinstance(edits, list) or not edits or not all(isinstance(edit, dict) for edit in edits):
         raise ToolError("documents is a list of {document, set, remove}.")
     if len(edits) > document_metadata.MOST_DOCUMENTS:
         raise ToolError(f"Change at most {document_metadata.MOST_DOCUMENTS} documents at a time.")
 
-    def apply() -> list[dict[str, Any]]:
-        done = []
-        for edit in edits:
-            try:
-                changed = document_metadata.change(box.assets.catalogue, edit.get("document"), edit.get("set"),
-                                                   edit.get("remove"))
-            except AppError as error:
-                done.append({"document": edit.get("document"), "error": str(error)})
-                continue
-            version = box.assets.read(changed["id"])
-            done.append({"document_id": reference(version, version["versions"][-1]) if version else changed["id"][:8],
-                         "title": changed["title"], "changes": changed["changes"]})
-        return done
-
-    done = await asyncio.to_thread(apply)
+    if question:
+        done = await asyncio.to_thread(lambda: [edit_result(box, edit, tried) for edit, tried in zip(
+            edits, document_metadata.rehearse(box.assets.catalogue, question.edits, edits), strict=True)])
+        question.edits += [edit for edit, tried in zip(edits, done, strict=True) if tried.get("changes")]
+    else:
+        done = await asyncio.to_thread(save_edits, box, edits)
     changed = [item for item in done if item.get("changes")]
     failed = [item for item in done if "error" in item]
     if failed and not changed and len(failed) == len(done):
         raise ToolError("; ".join(f"{item['document']}: {item['error']}" for item in failed))
     count = len(changed)
-    summary = f"Changed {count} {'document' if count == 1 else 'documents'}" if count else "Nothing changed"
-    return {"documents": done, "note": "Only the title and metadata changed, never the content. The library shows "
-                                      "them at once."}, summary + (f", {len(failed)} failed" if failed else "")
+    summary = f"{'Changes' if question else 'Changed'} {count} {'document' if count == 1 else 'documents'}" if count else "Nothing changed"
+    note = "Only the title and metadata change, never the content. "
+    note += ("They are saved when this answer ends, and until then the other tools show the old values. They are not saved when "
+             "this answer also prepares a job.") if question else "The library shows them at once."
+    return {"documents": done, "note": note}, \
+        summary + (" when the answer ends" if question and count else "") + (f", {len(failed)} failed" if failed else "")
+
+
+def edit_result(box: Toolbox, edit: dict[str, Any], outcome: dict[str, Any] | AppError) -> dict[str, Any]:
+    """What an edit changed, or why it could not, for the model."""
+    if isinstance(outcome, AppError):
+        return {"document": edit.get("document"), "error": str(outcome)}
+    asset = box.assets.read(outcome["id"])
+    return {"document_id": reference(asset, asset["versions"][-1]) if asset else outcome["id"][:8],
+            "title": outcome["title"], "changes": outcome["changes"]}
+
+
+def save_edits(box: Toolbox, edits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Saves changes of titles and metadata, each by itself: one that fails doesn't stop the others."""
+    done = []
+    for edit in edits:
+        try:
+            outcome = document_metadata.change(box.assets.catalogue, edit.get("document"), edit.get("set"), edit.get("remove"))
+        except AppError as error:
+            outcome = error
+        done.append(edit_result(box, edit, outcome))
+    return done
 
 
 def metadata_for_model(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -2068,12 +2092,26 @@ async def prepare_analysis_job(box: Toolbox, arguments: dict[str, Any], _notify:
     """Makes a job that scans and then waits for Start. The app shows its overview in the chat."""
     if box.jobs is None or question is None:
         raise ToolError("Background jobs are not available.")
-    number = await asyncio.to_thread(
-        box.analysis.prepare, box.jobs, arguments, "chat", question.request_id, question.session, call_id, question.model)
+    scope = arguments.get("scope")
+    if isinstance(scope, dict) and "on_screen" in scope:
+        if scope != {"on_screen": True}:
+            raise ToolError("on_screen is true, with nothing else in the scope.")
+        # The app knows what is on screen. A model that copies an ID can copy the wrong one.
+        if "collection_id" in question.subject:
+            scope = {"collection_id": question.subject["collection_id"]}
+        elif "document" in question.subject:
+            scope = {"documents": [question.subject["document"]]}
+        else:
+            raise ToolError("No collection or document was on screen when the user asked. Ask the user which one they mean.")
+        arguments = {**arguments, "scope": scope}
+    number = await asyncio.to_thread(partial(
+        box.analysis.prepare, box.jobs, arguments, "chat", question.request_id, question.session, call_id, question.model,
+        on_screen=question.subject))
     job = await asyncio.to_thread(box.jobs.read, number)
     return {
         "prepared_job": {"job": number, "job_id": job["id"]}, "operation": arguments.get("operation"),
         "state": job["state"].replace("_", " "),
+        **({"not_on_screen": other} if (other := box.analysis.elsewhere(number)) else {}),
         "note": "The chat shows the overview of the job, with Start and Cancel, as soon as the documents are scanned. "
                 "Nothing is read by a model and nothing changes until the user clicks Start. Say in one sentence what "
                 "the job will do, and don't do its work yourself.",
@@ -2112,7 +2150,9 @@ def analysis_properties(_box: Toolbox) -> dict[str, Any]:
         "scope": {
             "type": "object", "description": "Exactly one of these. library only when the user says the whole library.",
             "properties": {
-                "collection_id": {"type": "string", "description": "The whole ID of a collection, for all its documents"},
+                "on_screen": {"type": "boolean", "description": "true for the collection or the document that is on the user's screen: "
+                                                                "this collection, this document, it. The app fills it in"},
+                "collection_id": {"type": "string", "description": "The whole ID of another collection that the user names, for all its documents"},
                 "documents": {"type": "array", "items": {"type": "string"},
                               "description": "Documents, such as ['3f0c1a2b_v1']"},
                 "library": {"type": "boolean", "description": "true for every document of the library"},
@@ -2543,7 +2583,7 @@ TOOLS = {tool.name: tool for tool in (
                 },
             },
         },
-        ("documents",), (), edit_document_metadata,
+        ("documents",), (), edit_document_metadata, asks=True,
     ),
     Tool(
         "propose_job_action", "Propose a job action",
@@ -2565,7 +2605,7 @@ TOOLS = {tool.name: tool for tool in (
         "library. Use it when the user asks for a job, for work in the background, or for the same work on more than a "
         "few documents. The user sees an overview with the documents, the model and the most requests, and starts it "
         "there. It changes nothing by itself. Don't read the documents one by one instead, and don't make the changes "
-        "of the job yourself. For this collection, use the collection_id of the user's screen.",
+        "of the job yourself. For what is on the user's screen, such as this collection, use the scope {'on_screen': true}.",
         {}, ("scope", "operation"), (), prepare_analysis_job,
         offered=lambda box: box.analysis is not None and bool(analysis_operations.OPERATIONS),
         live_properties=analysis_properties, asks=True,

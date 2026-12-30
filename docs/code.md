@@ -60,10 +60,11 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/contents.py` | The contents of a document, made from its headings each time |
 | `src/backend/earth_explorer/archive_editor.py` | Writes descriptions, classes of pictures and levels of headings into a copy of a DCLX file, changes nothing else in it, and checks the result |
 | `src/backend/earth_explorer/document_edits.py` | Saves them as one new version of the document, never over the work of another, and Accept and Undo of them |
-| `src/backend/earth_explorer/analysis_steps.py` | Steps of a job that need the results of others: when they can run, documents that failed, and writing without them |
+| `src/backend/earth_explorer/analysis_steps.py` | Steps of a job that need the results of others: when they can run, documents that failed or may not be used any more, and writing without them |
 | `src/backend/earth_explorer/analysis_outputs.py` | Saves the one table or document that a job makes, once, with its sources and its sentences |
 | `src/backend/earth_explorer/extract_rows.py` | The analysis that collects rows with columns that the user chooses, and checks each value against the document |
 | `src/backend/earth_explorer/document_windows.py` | The text of a document in windows for a model, and the check of the places that an answer names |
+| `src/backend/earth_explorer/printed_units.py` | The unit that is printed after a number or in a header, and whether two units are the same |
 | `src/backend/earth_explorer/printed_numbers.py` | What a printed number says, such as 1,234.5 or 1.2 × 10⁻³, and whether it is a limit or a range |
 | `src/backend/earth_explorer/analysis_results.py` | What an analysis found and saved, and what the user decides about it: accept, reject, undo |
 | `src/backend/earth_explorer/analysis_tables.py` | The rows of the table that a job makes, and the click that makes it for a job that made none |

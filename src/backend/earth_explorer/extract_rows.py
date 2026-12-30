@@ -15,10 +15,11 @@ from typing import Any
 from earth_explorer import analysis_outputs, editing, extract_metadata
 from earth_explorer.analysis_calls import Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
-from earth_explorer.analysis_results import ROW, ROWS, Found, Kept, keep
+from earth_explorer.analysis_results import OWN_WORDS, ROW, ROWS, Found, Kept, keep
 from earth_explorer.document_index import DocumentIndex, PlaceNotFound, PlaceUnclear, quote_pattern
 from earth_explorer.document_windows import Places, lines, windows
 from earth_explorer.printed_numbers import ABOUT, LIMIT, numbers
+from earth_explorer.printed_units import LARGER, same_unit, unit_after, units_in_header
 from earth_explorer.settings import AppError
 
 NAME = "extract"
@@ -59,10 +60,6 @@ def units(index: DocumentIndex, request: dict[str, Any], source: dict[str, Any])
     if not found:
         raise Skip("There is no text in it to read.", "nothing_found")
     return found
-
-
-def same_unit(one: str, other: str) -> bool:
-    return re.sub(r"\s", "", one).casefold() == re.sub(r"\s", "", other).casefold()
 
 
 def around(index: DocumentIndex, place: dict[str, Any]) -> tuple[str, int, int]:
@@ -111,23 +108,50 @@ def number_of(index: DocumentIndex, column: dict[str, Any], item: Any, place: di
     attached = re.match(r"[^\W\d_]+", text[last:])
     if one.kind == "about" and (error := re.match(r"\s*(?:±|\+/[-−])\s*[\d.,]+", text[last:])):
         last += error.end()
+        attached = re.match(r"[^\W\d_]+", text[last:])
+    # Which unit it has is read in the document. What the model says of it counts only where the document prints none there.
+    own = None if column.get("any_unit") else unit_after(text[last:])
+    with_unit = text[last:].index(own) + len(own) if own else 0
     if one.kind == "range":
         around_it = re.search(r"[\d.,]+\s*(?:%|°\s?[CF]?)?\s*(?:[–—\-−]|to|\.\.+)\s*[\d.,]+", text[max(0, first - 20):last + 20])
         printed = around_it[0] if around_it else text[first:last]
+        if own and not printed.rstrip().endswith(own):
+            printed = f"{printed} {own}"
         return None, printed, f"printed as {' '.join(printed.split())}"
-    printed = " ".join(text[first:last + (attached.end() if attached else 0)].split())
+    printed = " ".join(text[first:last + (with_unit or (attached.end() if attached else 0))].split())
     unit = column.get("unit")
     if one.kind == "limit":
         return None, printed, f"printed as {printed}"
-    if attached and not (unit and same_unit(attached[0], unit)) and not (column.get("any_unit") and attached[0] not in MULTIPLIERS):
+    if own:
+        if unit and not same_unit(own, unit):
+            return None, printed, f"printed as {printed}"
+    elif attached and unit and same_unit(attached[0], unit):
+        pass
+    elif attached and not (column.get("any_unit") and attached[0] not in MULTIPLIERS):
         return None, printed, f"printed as {printed}"
-    if isinstance(other := given.get("unit"), str) and other.strip() and not (unit and same_unit(other, unit)) and unit:
-        return None, f"{printed} {other.strip()[:20]}", f"printed in {other.strip()[:20]}: {printed}"
+    elif not column.get("any_unit") and (larger := LARGER.match(text[last:])):  # "5 million"
+        printed = f"{printed} {larger[0].strip()}"
+        return None, printed, f"printed as {printed}"
+    elif unit:
+        named = given["unit"].strip()[:20] if isinstance(given.get("unit"), str) else ""
+        others = units_above(index, place) or ([named] if named else [])
+        if others and not any(same_unit(other, unit) for other in others):
+            return None, f"{printed} {others[0]}", f"printed as {printed}, in {others[0]}"
     if column["type"] == "integer":
         if value != int(value):
             raise PlaceNotFound(f"{printed} is not a whole number, as this column needs.")
         value = int(value)
-    return value, printed, f"printed as {printed}" if one.kind == "about" else None
+    # Without a unit in the request, the row says which one there is.
+    return value, printed, f"printed as {printed}" if one.kind == "about" or own and not unit else None
+
+
+def units_above(index: DocumentIndex, place: dict[str, Any]) -> list[str]:
+    """The units in the headers of a cell."""
+    if place["kind"] != "cell":
+        return []
+    table = index.by_path[place["selector"]["table"]]
+    cell = next((cell for cell in table.cells if cell.path == place["selector"]["cell"]), None)
+    return [unit for header in index.headers(table, cell) for unit in units_in_header(header.text)] if cell else []
 
 
 def placed(index: DocumentIndex, item: Any, row: dict[str, Any]) -> Any:
@@ -218,7 +242,7 @@ async def collect(context: Any, unit: Unit, wanted: list[dict[str, Any]], instru
                 except PlaceNotFound as error:
                     said = " ".join(str(item.get("quote") or "" if isinstance(item, dict) else item).split())
                     if column.get("own_words") and 0 < len(said) <= LONGEST_NAME and not re.match(r"e\d+\b", said):
-                        named = {"column": column["name"], "value": said, "printed": said, "note": "in the model's words"}
+                        named = {"column": column["name"], "value": said, "printed": said, "note": OWN_WORDS}
                         continue
                     wrong.append(f"row {number}, {column['name']}: {error}")
                     lost.append(column["name"])

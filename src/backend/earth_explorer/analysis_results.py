@@ -19,10 +19,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from uuid import uuid4
 
-from earth_explorer import document_metadata, evidence
+from earth_explorer import analysis_steps, document_metadata, evidence
 from earth_explorer.analysis_operations import FULL_ID, digest
 from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
+from earth_explorer.store.sources import origin_number
 
 # From which states each action works, and what comes out.
 ACTIONS = {"accept": (("pending", "kept"), "accepted"), "reject": (("pending", "found"), "rejected"),
@@ -32,6 +33,8 @@ ACTIONS = {"accept": (("pending", "kept"), "accepted"), "reject": (("pending", "
 LABELS, ROWS, ROW = "labels", "rows", "row:"
 # What a document says for a summary (summarize.py): note:1, note:2 and so on. notes says that there is none.
 NOTES, NOTE = "notes", "note:"
+# The note of a cell with a name that the document doesn't print, such as "time" for "needs 5 s".
+OWN_WORDS = "in the model's words"
 STATES = ("pending", "saved", "accepted", "kept", "unchanged", "rejected", "undone", "unsavable", "none_found", "found")
 PAGE_DOCUMENTS = 20
 # Of the rows of one document, how many a page shows. The table that is saved has all.
@@ -111,6 +114,15 @@ def value_now(db: sqlite3.Connection, asset_id: str, name: str) -> tuple[Any, in
     return value, change
 
 
+def converted_again(db: sqlite3.Connection, asset_id: str, number: int) -> tuple[int, str] | None:
+    """When a document was converted again since this version: the version of that, and what to say of a result that was read
+    before. A version that a job or the user made by changing descriptions, classes or levels has the same text."""
+    read, current = db.execute(
+        f"SELECT {origin_number('a.asset_id', '?')}, {origin_number('a.asset_id', 'a.current_number')} FROM assets a WHERE a.asset_id = ?",
+        (number, number, asset_id)).fetchone()
+    return None if read == current else (current, f"It was read in version {number}, and the document was converted again since, as version {current}.")
+
+
 def typed(db: sqlite3.Connection, asset_id: str, name: str) -> bool:
     """Whether the user typed the value that a field has now. A result that they accepted was found by a job, and Undo
     gives back a value of before, which was typed or not."""
@@ -161,18 +173,20 @@ def has_receipt(db: sqlite3.Connection, operation_id: str) -> bool:
 
 def keep(context: Any, results: list[Kept], notes: dict[str, Any]) -> None:
     """Writes results that stay in the job, all of a document at once. Called in the guarded step of its item, as
-    publish is. Nothing in the library changes, so a newer version of the document only adds a note."""
+    publish is. Nothing in the library changes, so a new conversion of the document only adds a note."""
     item, source = context.item, context.source
 
     def write(db: sqlite3.Connection) -> None:
         if has_receipt(db, item.operation_id):
             return
         asset_id, number = source["asset_id"], source["number"]
+        analysis_steps.check(db, item.job_no, item.ordinal)
         current = db.execute("SELECT current_number FROM assets WHERE asset_id = ? AND state = 'live'", (asset_id,)).fetchone()
         if not current:
             raise AppError("The document is in the trash.")
         revision, stamp = next_revision(db, item.job_no, "document"), now()
-        newer = {"newer_version": current[0]} if current[0] != number else {}
+        again = converted_again(db, asset_id, number)
+        newer = {"newer_version": again[0]} if again else {}
         for each in results:
             write_findings(db, context, each.field, each.found, stamp)
             db.execute("INSERT INTO analysis_changes VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, NULL)", (
@@ -193,11 +207,12 @@ def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], mode
         if has_receipt(db, item.operation_id):
             return  # It was written, and the app stopped before it could say so.
         asset_id, number = source["asset_id"], source["number"]
+        analysis_steps.check(db, item.job_no, item.ordinal)
         current = db.execute("SELECT current_number FROM assets WHERE asset_id = ? AND state = 'live'", (asset_id,)).fetchone()
         if not current:
             raise AppError("The document is in the trash.")
         revision, stamp = next_revision(db, item.job_no, "document"), now()
-        older = None if current[0] == number else f"It was read in version {number}, and the document now has version {current[0]}."
+        again = converted_again(db, asset_id, number)
         decided: list[tuple[Proposal, str, str | None, Any, int | None, str | None]] = []
         fills: dict[str, Any] = {}
         for each in proposals:
@@ -207,19 +222,19 @@ def publish(context: Any, proposals: list[Proposal], notes: dict[str, Any], mode
             doubts = [*each.doubts]
             baseline = source["baseline"].get(each.field)
             touched = bool(baseline) and baseline["change"] != change
-            if older:
-                doubts.append(older)
+            if again:  # It may say something else now, so the user decides.
+                doubts.append(again[1])
             if each.value is None:
                 state = "unsavable" if each.unsavable is not None else "none_found"
             elif before is not None and compared(each.field, before) == compared(each.field, each.value):
                 state, doubts = "unchanged", []
             elif refused := refused_before(db, asset_id, number, each.field, sign):
                 state, doubts = "rejected", [refused]
-            elif mode != "review" and not touched and (before is None or (mode == "overwrite" and not typed(db, asset_id, each.field))):
+            elif mode != "review" and not again and not touched and (before is None or (mode == "overwrite" and not typed(db, asset_id, each.field))):
                 state = "saved"
                 fills[each.field] = each.value
             else:
-                state = "pending" if mode == "review" else "kept"
+                state = "pending" if mode == "review" or again and before is None and not touched else "kept"
                 doubts = [*(["The field was changed after Start."] if touched else [] if before is None else
                             ["You typed the value that is there."] if mode == "overwrite" else ["The document already had another value."]), *doubts]
             decided.append((each, state, " ".join([*doubts, *each.remarks]) or None, before, change, sign))
@@ -313,11 +328,18 @@ def described(db: sqlite3.Connection, change: sqlite3.Row, whole: bool) -> dict[
 
 def page(db: sqlite3.Connection, job_no: int, state: str | None, cursor: str | None, ordinal: int | None = None) -> dict[str, Any]:
     """The results of some documents, in their order, or of the one with this ordinal. The cursor belongs to one
-    revision."""
+    revision. The next of a document is a cursor too, for the rest of its results."""
     if state is not None and state not in STATES:
         raise AppError(f"state is one of {', '.join(STATES)}.")
-    known, after = counts(db, job_no), 0
-    if cursor:
+    known, after, start = counts(db, job_no), 0, 0
+    if cursor and (match := re.fullmatch(r"(\d{1,9}):(\d{1,9}):(\d{1,9}):([a-z_]*)", cursor)):
+        # Inside a document. It holds as long as nothing of this document changes, also while the job goes on with others.
+        if not known or match[4] != (state or "") or ordinal not in (None, int(match[2])):
+            raise AppError("This is no page of these results.")
+        ordinal, start = int(match[2]), int(match[3])
+        if int(match[1]) != document_revision(db, job_no, ordinal):
+            raise AppError("The results of this document changed since.")
+    elif cursor:
         match = re.fullmatch(r"(\d{1,9}):(\d{1,9})", cursor)
         if not match or not known:
             raise AppError("This is no page of these results.")
@@ -340,11 +362,20 @@ def page(db: sqlite3.Connection, job_no: int, state: str | None, cursor: str | N
         documents.append({
             "ordinal": row["ordinal"], "asset": f"{row['asset_id'][:8]}_v{row['number']}", "asset_id": row["asset_id"],
             "version": row["number"], "title": row["title"], "available": bool(row["here"]), "notes": json.loads(row["notes"]),
-            "changes": [described(db, change, False) for change in changes[:PAGE_ROWS]],
-            "more": max(0, len(changes) - PAGE_ROWS)})
+            "changes": [described(db, change, False) for change in changes[start:start + PAGE_ROWS]],
+            "more": max(0, len(changes) - start - PAGE_ROWS),
+            "next": f"{document_revision(db, job_no, row['ordinal'])}:{row['ordinal']}:{start + PAGE_ROWS}:{state or ''}"
+                    if len(changes) > start + PAGE_ROWS else None})
     more = len(rows) > PAGE_DOCUMENTS
     return {"revision": known["revision"], "counts": known, "documents": documents, "has_more": more,
             "next_cursor": f"{known['revision']}:{documents[-1]['ordinal']}" if more else None}
+
+
+def document_revision(db: sqlite3.Connection, job_no: int, ordinal: int) -> int:
+    """The last revision that changed something of this document."""
+    return db.execute(
+        "SELECT max(coalesce((SELECT max(revision) FROM analysis_receipts WHERE job_no = ?1 AND ordinal = ?2), 0), coalesce((SELECT max(d.revision) "
+        "FROM analysis_decisions d JOIN analysis_changes c USING (change_id) WHERE c.job_no = ?1 AND c.ordinal = ?2), 0))", (job_no, ordinal)).fetchone()[0]
 
 
 def one(db: sqlite3.Connection, job_no: int, change_id: str) -> dict[str, Any]:
@@ -354,21 +385,24 @@ def one(db: sqlite3.Connection, job_no: int, change_id: str) -> dict[str, Any]:
     return {"revision": revision_now(db, job_no), **described(db, row, True)}
 
 
-def result_texts(db: sqlite3.Connection, job_no: int, asset_id: str) -> list[tuple[str, str, list[sqlite3.Row]]]:
-    """The labels and rows that a job found in a document and that were not left out, each as a line of text with its
-    places, for a job that goes on with them."""
+def result_texts(db: sqlite3.Connection, job_no: int, asset_id: str) -> list[tuple[str, str, str | None, list[sqlite3.Row]]]:
+    """The labels and rows that a job found in a document and that were not left out, for a job that goes on with them: each
+    as a line of text, what of that line the document itself prints, and its places. A label and why it was given are what a
+    model says, and never what the document says. The values of a row are printed in it."""
     found = []
     changes = db.execute("SELECT * FROM analysis_changes WHERE job_no = ? AND asset_id = ? AND state = 'found'", (job_no, asset_id)).fetchall()
     for change in sorted(changes, key=lambda one: place_of(one["field"])):
-        parts, places = [], []
+        parts, printed, places = [], [], []
         for row in db.execute("SELECT finding_id, value FROM analysis_findings WHERE job_no = ? AND ordinal = ? AND field = ? ORDER BY position",
                               (job_no, change["ordinal"], change["field"])).fetchall():
             value = json.loads(row["value"])
             parts.append(f"{value['label']}: {value.get('why') or ''}".strip(" :") if "label" in value else f"{value['column']}: {value['printed']}")
+            if "label" not in value and value.get("note") != OWN_WORDS:
+                printed.append(parts[-1])
             places += db.execute("SELECT e.* FROM analysis_finding_evidence l JOIN analysis_evidence e USING (evidence_id) "
                                  "WHERE l.finding_id = ? ORDER BY l.position", (row["finding_id"],)).fetchall()
         if parts and places:
-            found.append((change["change_id"], "; ".join(parts), places))
+            found.append((change["change_id"], "; ".join(parts), "; ".join(printed) if len(printed) == len(parts) else None, places))
     return found
 
 
@@ -454,6 +488,13 @@ def decide(catalogue: Any, job_no: int, action: str, review: Any) -> dict[str, A
                     if action == "accept":
                         changed.append({"id": row["change_id"], "reason": "The document was changed meanwhile. Look at it again."})
                         continue
+                again = converted_again(db, row["asset_id"], row["number"]) if action == "accept" else None
+                if again and again[1] not in (row["reason"] or ""):
+                    # Say so next to the result first.
+                    db.execute("UPDATE analysis_changes SET reason = ? WHERE change_id = ?",
+                               (" ".join(filter(None, [row["reason"], again[1]])), row["change_id"]))
+                    changed.append({"id": row["change_id"], "reason": "The document was converted again since. Look at it again."})
+                    continue
             if action == "accept":
                 changes = document_metadata.apply(db, row["asset_id"], {row["field"]: json.loads(row["after"])}, [], "user")
                 made = changes[0]["change_no"] if changes else None

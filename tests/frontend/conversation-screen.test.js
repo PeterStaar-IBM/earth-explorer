@@ -90,3 +90,19 @@ test("two sessions that answer at once each keep the screen of their own questio
   assert.equal(sent[0].document, "11111111_v1");
   delete globalThis.document;
 });
+
+test("the Library shows changed titles once they are saved, not when the model asks for them", async () => {
+  const { createConversation } = setup();
+  const seen = [];
+  const call = async (_method, ...args) => {
+    const onEvent = args[4];
+    onEvent({ tool: { id: "1", name: "edit_document_metadata", title: "Edit document metadata", details: "", arguments: "{}" } });
+    onEvent({ tool_result: { id: "1", ok: true, summary: "Changes 1 document when the answer ends", content: "{}" } });
+    seen.push("asked");
+    onEvent({ library: { changed: 1 } });
+    return { messages: [] };
+  };
+  const conversation = createConversation({ ...options("a", call, () => null), onLibraryChanged: () => seen.push("library"), onMap: () => seen.push("map") });
+  await conversation.ask("set the title", "Test", false);
+  assert.deepEqual(seen, ["asked", "library"]);
+});

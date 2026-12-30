@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
-from earth_explorer import analysis_results, analysis_tables, document_index
+from earth_explorer import analysis_results, analysis_steps, analysis_tables, document_index
 from earth_explorer.analysis_operations import OPERATIONS, Stage, StepItem, Unit
 from earth_explorer.assets import insert
 from earth_explorer.editing import MAX_EDIT_ROWS, checked_columns, checked_rows
@@ -51,16 +51,6 @@ def sources_of(db: sqlite3.Connection, job_no: int, revision: int, used: dict[in
     } for ordinal, state in db.execute(
         "SELECT i.ordinal, i.state FROM job_items i JOIN document_analysis_items d USING (job_no, ordinal) "
         "WHERE i.job_no = ? AND d.part = 'read' ORDER BY i.ordinal", (job_no,))]
-
-
-def still_here(db: sqlite3.Connection, job_no: int, ordinals: set[int]) -> None:
-    """Before saving: what is cited can be opened."""
-    gone = [row["title"] for row in db.execute(
-        "SELECT i.ordinal, s.title FROM document_analysis_items i JOIN analysis_sources s USING (job_no, position) "
-        "LEFT JOIN versions v ON v.asset_id = s.asset_id AND v.number = s.number AND v.state = 'live' "
-        "WHERE i.job_no = ? AND v.number IS NULL", (job_no,)) if row["ordinal"] in ordinals]
-    if gone:
-        raise AppError(f"In the trash since it was read: {', '.join(gone[:3])}. Put it back and click Retry, or ask for a new job.")
 
 
 def counts_of(sources: list[dict[str, Any]]) -> dict[str, int]:
@@ -141,8 +131,8 @@ def publish_table(context: Any, again: bool = False) -> None:
             used: dict[int, int] = {}
             for each in results:
                 used[each["ordinal"]] = used.get(each["ordinal"], 0) + 1
-            if not again:
-                still_here(db, item.job_no, set(used))
+            if not saved and not again:
+                analysis_steps.check(db, item.job_no, item.ordinal)
             sources = sources_of(db, item.job_no, analysis_results.revision_now(db, item.job_no), used)
             before, licenses = table_of(db, item.job_no), analysis_tables.licenses_of(db, item.job_no)
         notes = counts_of(sources)
@@ -155,7 +145,8 @@ def publish_table(context: Any, again: bool = False) -> None:
                 raise AppError(f"These are {len(rows):,} rows. A table can have at most {MAX_EDIT_ROWS:,}: ask for fewer documents.")
             columns = checked_columns(columns)
             saved = assets.add_table(title_of(context), columns, checked_rows(columns, rows), {"type": "analysis"}, licenses,
-                                     replaces=before[0] if before and before[1] else None, job_item=item.operation_id, sources=sources)
+                                     replaces=before[0] if before and before[1] else None, job_item=item.operation_id, sources=sources,
+                                     check=None if again else lambda db: analysis_steps.check(db, item.job_no, item.ordinal))
         asset, version = saved
         if item.ordinal is not None:
             assets.catalogue.write(lambda db: record(db, context, outcome_of(sources), asset["id"], version["number"],
@@ -180,7 +171,8 @@ def publish_document(
             for each in kept:
                 for ordinal in {one["ordinal"] for one in each["support"]}:
                     used[ordinal] = used.get(ordinal, 0) + 1
-            still_here(db, item.job_no, set(used))
+            if not saved:
+                analysis_steps.check(db, item.job_no, item.ordinal)
             sources = sources_of(db, item.job_no, analysis_results.revision_now(db, item.job_no), used)
             existing, licenses = replaced(context, db), analysis_tables.licenses_of(db, item.job_no)
         notes = {**counts_of(sources), "statements": len(kept), "left_out": len(statements) - len(kept)}
@@ -201,6 +193,7 @@ def publish_document(
             return
         if not saved:
             def facts(db: sqlite3.Connection, key: dict[str, Any], measured: dict[str, Any]) -> None:
+                analysis_steps.check(db, item.job_no, item.ordinal)
                 insert(db, "document_versions", {**key, "format": "dclx", "pages": None, "texts": measured["texts"], "tables": 0})
                 for source in sources:
                     insert(db, "analysis_artifact_sources", {**key, **source})

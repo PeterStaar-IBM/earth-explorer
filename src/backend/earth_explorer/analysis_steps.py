@@ -5,18 +5,96 @@ A step waits until all that it needs has ended. When something that it needs fai
 the job ends without writing anything. The user then retries, or lets it write without the documents that failed. A
 document that a later Retry does read makes the steps after it run again, and only those. An operation with gaps, such
 as one that only puts rows in a table, goes on without what failed by itself.
+
+A document that went to the trash, left the collection, or whose results of an earlier job the user turned down since is
+not used any more (check): not in a request, and not in what is saved. The steps that used it lose what they made.
 """
 
 import json
 import sqlite3
 from uuid import uuid4
 
-from earth_explorer.analysis_operations import OPERATIONS
+from earth_explorer.analysis_operations import OPERATIONS, RESULTS
+from earth_explorer.jobs import Item, ItemFailed
 from earth_explorer.store.database import now
 
 BLOCKED = "blocked"
 # A document that failed counts as ended when the user chose to go on without it.
 ACCEPTED = ("EXISTS (SELECT 1 FROM analysis_gaps g WHERE g.job_no = i.job_no AND g.ordinal = i.ordinal AND g.withdrawn IS NULL)")
+
+
+class SourcesGone(ItemFailed):
+    """A step uses documents that may not be used any more. sources: their ordinals, each with the code and the reason."""
+
+    def __init__(self, sources: dict[int, tuple[str, str]], goes_on: bool) -> None:
+        # Where the user decides, the step is blocked. Else it runs again at once, without them.
+        super().__init__("Something that it needs may not be used any more.", BLOCKED, review=not goes_on, after=0 if goes_on else None)
+        self.sources, self.goes_on = sources, goes_on
+
+
+def gone(db: sqlite3.Connection, job_no: int, ordinals: list[int]) -> dict[int, tuple[str, str]]:
+    """Which of these documents may not be used any more, each with the code and the reason."""
+    scope = json.loads(db.execute("SELECT request FROM analysis_requests WHERE job_no = ?", (job_no,)).fetchone()[0])["scope"]
+    collection, earlier = scope.get("collection_id"), scope.get(RESULTS)
+    found = {}
+    for row in db.execute(
+            "SELECT i.ordinal, v.number IS NOT NULL AS live, (? IS NULL OR EXISTS (SELECT 1 FROM collection_members m JOIN collections c USING (collection_id) "
+            "WHERE m.collection_id = ? AND m.asset_id = s.asset_id AND c.state = 'live')) AS member "
+            "FROM document_analysis_items i JOIN analysis_sources s USING (job_no, position) LEFT JOIN versions v ON v.asset_id = s.asset_id "
+            "AND v.number = s.number AND v.state = 'live' WHERE i.job_no = ? AND i.ordinal IN (SELECT value FROM json_each(?))",
+            (collection, collection, job_no, json.dumps(ordinals))):
+        if not row["live"]:
+            found[row["ordinal"]] = "in_trash", "It went to the trash after Start."
+        elif not row["member"]:
+            found[row["ordinal"]] = "left_collection", "It left the collection after Start."
+    if earlier:
+        for (ordinal,) in db.execute(
+                "SELECT DISTINCT f.ordinal FROM analysis_findings f JOIN analysis_changes c ON c.change_id = f.value ->> 'result' "
+                "WHERE f.job_no = ? AND f.ordinal IN (SELECT value FROM json_each(?)) AND c.state != 'found'", (job_no, json.dumps(ordinals))):
+            found.setdefault(ordinal, ("withdrawn", f"A result of it in job #{earlier['job']} was left out after Start. Ask for a new job to use its other results."))
+    return found
+
+
+def check(db: sqlite3.Connection, job_no: int, ordinal: int) -> None:
+    """Before each request, and in the transaction that saves: all documents behind an item may still be used."""
+    part = db.execute("SELECT part FROM document_analysis_items WHERE job_no = ? AND ordinal = ?", (job_no, ordinal)).fetchone()[0]
+    if part == "read":
+        for code, reason in gone(db, job_no, [ordinal]).values():
+            # Where the user decides about what is missing, this is something that is missing.
+            raise ItemFailed(reason, code, skipped=goes_on(db, job_no) or not has_steps(db, job_no))
+        return
+    before = [row[0] for row in db.execute("""
+        WITH RECURSIVE earlier (ordinal) AS (
+          SELECT input FROM analysis_step_inputs WHERE job_no = ? AND ordinal = ?
+          UNION SELECT s.input FROM analysis_step_inputs s JOIN earlier e ON s.ordinal = e.ordinal WHERE s.job_no = ?)
+        SELECT e.ordinal FROM earlier e JOIN document_analysis_items d ON d.job_no = ? AND d.ordinal = e.ordinal
+        JOIN job_items i ON i.job_no = d.job_no AND i.ordinal = d.ordinal WHERE d.part = 'read' AND i.state = 'done'""",
+        (job_no, ordinal, job_no, job_no))]
+    if lost := gone(db, job_no, before):
+        raise SourcesGone(lost, goes_on(db, job_no))
+
+
+def withdraw(db: sqlite3.Connection, item: Item, lost: SourcesGone) -> None:
+    """Takes documents out of a job that may not be used any more, and what the steps after them made of them. The step
+    that noticed it ends after this, and is then blocked, or runs again."""
+    row = db.execute("SELECT state, generation FROM job_items WHERE job_no = ? AND ordinal = ?", (item.job_no, item.ordinal)).fetchone()
+    if tuple(row) != ("running", item.generation):
+        return
+    for ordinal, (code, reason) in lost.sources.items():
+        db.execute("UPDATE job_items SET state = ?, reason = ?, error_code = ?, updated = ? WHERE job_no = ? AND ordinal = ? AND state = 'done'",
+                   ("skipped" if lost.goes_on else "failed", reason, code, now(), item.job_no, ordinal))
+    for ordinal in after(db, item.job_no, list(lost.sources)):
+        run_again(db, item.job_no, ordinal, None if ordinal == item.ordinal else "waiting")
+
+
+def run_again(db: sqlite3.Connection, job_no: int, ordinal: int, state: str | None) -> None:
+    """A step forgets what it made. state: of its item, or None for one that still runs. It is another operation then: what
+    it saved before stays, and it saves once more."""
+    if state:
+        db.execute("UPDATE job_items SET state = ?, reason = NULL, error_code = NULL, operation_id = ?, updated = ? "
+                   "WHERE job_no = ? AND ordinal = ?", (state, str(uuid4()), now(), job_no, ordinal))
+    db.execute("UPDATE analysis_units SET state = 'waiting', result = NULL, code = NULL, reason = NULL, updated = ? "
+               "WHERE job_no = ? AND ordinal = ?", (now(), job_no, ordinal))
 
 
 def has_steps(db: sqlite3.Connection, job_no: int) -> bool:
@@ -59,11 +137,7 @@ def settle(db: sqlite3.Connection, job_no: int) -> None:
         db.execute("UPDATE analysis_gaps SET withdrawn = ? WHERE job_no = ? AND withdrawn IS NULL "
                    "AND ordinal IN (SELECT value FROM json_each(?))", (now(), job_no, json.dumps(read)))
         for ordinal in after(db, job_no, read):
-            # Another operation: what it saved before stays, and it saves once more.
-            db.execute("UPDATE job_items SET state = ?, reason = NULL, error_code = NULL, operation_id = ?, updated = ? "
-                       "WHERE job_no = ? AND ordinal = ?", ("waiting" if running else "stopped", str(uuid4()), now(), job_no, ordinal))
-            db.execute("UPDATE analysis_units SET state = 'waiting', result = NULL, code = NULL, reason = NULL, updated = ? "
-                       "WHERE job_no = ? AND ordinal = ?", (now(), job_no, ordinal))
+            run_again(db, job_no, ordinal, "waiting" if running else "stopped")
     if goes_on(db, job_no):
         reads = dict(db.execute("SELECT i.state, count(*) FROM job_items i JOIN document_analysis_items d USING (job_no, ordinal) "
                                 "WHERE i.job_no = ? AND d.part = 'read' GROUP BY i.state", (job_no,)))

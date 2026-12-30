@@ -358,15 +358,15 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
         ...(change.reason ? [create("p", "model-detail", change.reason)] : []), under, leaveOut(change));
     }
 
-    // Rows as a table, in the columns that were asked for.
-    function drawRows(changes, more) {
+    // Rows as a table, in the columns that were asked for. add: puts more rows below them.
+    function drawRows(changes) {
       const asked = job.overview?.options?.columns ?? [];
       const names = asked.length ? asked.map(({ name }) => name) : [...new Set(changes.flatMap((change) => [...cellsOf(change).keys()]))];
       const unit = (name) => asked.find((column) => column.name === name)?.unit;
       const table = create("table", "result-rows", create("thead", "", create("tr", "",
         ...names.map((name) => create("th", "", unit(name) ? `${name} (${unit(name)})` : name)), create("th", "", ""))));
       const body = create("tbody", "");
-      for (const change of changes) {
+      const add = (change) => {
         const cells = cellsOf(change);
         const place = create("td", "");
         place.colSpan = names.length + 1;
@@ -386,24 +386,69 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
           }
           return node;
         }), create("td", "", ...(change.reason ? [create("p", "model-detail", change.reason)] : []), leaveOut(change))), below);
-      }
+      };
+      changes.forEach(add);
       table.append(body);
-      return create("div", "table-scroller", table,
-        ...(more ? [create("p", "model-detail", `And ${more.toLocaleString("en")} more. The table that you save has all.`)] : []));
+      return { element: create("div", "table-scroller", table), add };
+    }
+
+    // The results of a document, and the rest of a long one a page at a time.
+    function drawResults(each) {
+      const box = create("div", "");
+      let rows = null;
+      const add = (changes) => {
+        const found = changes.filter(({ field }) => field.startsWith("row:"));
+        box.append(...changes.filter((change) => !found.includes(change) && !change.field.startsWith("heading:")).map((change) => (change.field === "labels" ? drawLabels(change)
+          : change.field.startsWith("note:") ? drawNote(change)
+            : ["rows", "notes", "headings"].includes(change.field) ? create("p", "model-detail", change.reason ?? "Nothing was found.") : drawChange(change, each))));
+        if (rows) {
+          found.forEach(rows.add);
+        } else if (found.length) {
+          rows = drawRows(found);
+          box.append(rows.element);
+        }
+      };
+      add(each.changes);
+      // All headings are in the contents above.
+      if (!each.next || each.changes.some(({ field }) => field.startsWith("heading:"))) {
+        return [box];
+      }
+      let { next, more } = each;
+      const words = () => `Show ${Math.min(more, each.changes.length).toLocaleString("en")} of ${more.toLocaleString("en")} more`;
+      const further = button(words(), "text-button", async () => {
+        const current = latest;
+        further.disabled = true;
+        try {
+          const [rest] = (await call("jobResults", job.number, state, next, ordinal)).documents;
+          if (current !== latest) {
+            return;
+          }
+          add(rest.changes);
+          ({ next, more } = rest);
+          further.textContent = words();
+          further.hidden = !next;
+          drawActions();
+        } catch (error) {
+          if (current === latest) {
+            // Such as after a decision about it in another window: it is shown from its start.
+            await load();
+            say(error.message);
+          }
+        } finally {
+          further.disabled = false;
+        }
+      });
+      return [box, further];
     }
 
     function drawChanges(each) {
-      const rows = each.changes.filter(({ field }) => field.startsWith("row:"));
+      const rows = each.changes.some(({ field }) => field.startsWith("row:"));
       const levels = each.changes.some(({ field }) => field.startsWith("heading:"));
       return [
         ...(levels ? [drawHeadings(each)] : []),
-        ...each.changes.filter((change) => !rows.includes(change) && !change.field.startsWith("heading:")).map((change) => (change.field === "labels" ? drawLabels(change)
-          : change.field.startsWith("note:") ? drawNote(change)
-            : ["rows", "notes", "headings"].includes(change.field) ? create("p", "model-detail", change.reason ?? "Nothing was found.") : drawChange(change, each))),
-        ...(each.more && !rows.length && !levels ? [create("p", "model-detail", `And ${each.more.toLocaleString("en")} more.`)] : []),
-        ...(rows.length ? [drawRows(rows, each.more)] : []),
+        ...drawResults(each),
         ...describedNotes(each),
-        ...(each.notes.left_out && rows.length ? [create("p", "model-detail",
+        ...(each.notes.left_out && rows ? [create("p", "model-detail",
           `${each.notes.left_out.toLocaleString("en")} more could not be checked against the document, and ${each.notes.left_out === 1 ? "is" : "are"} left out.`)] : []),
         ...(each.notes.newer_version ? [create("p", "model-detail", `The document has version ${each.notes.newer_version} now. This was read in version ${each.version}.`)] : []),
       ];

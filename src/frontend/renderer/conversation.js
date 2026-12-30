@@ -449,8 +449,6 @@ function createConversation({
       updateChat(() => step.finish(summary, ok, output, false, shown));
     }
 
-    // The name of each tool call, by its id.
-    const toolNames = new Map();
     function handle(event) {
       if (event.thinking) {
         if (!thinking) {
@@ -476,7 +474,6 @@ function createConversation({
         bubble = null;
         work = event.tool.title;
         setStatus(`${work}…`);
-        toolNames.set(event.tool.id, event.tool.name);
         updateChat(() => steps.set(event.tool.id, addStep(event.tool)));
       } else if (event.status) {
         work = event.status.replace(/…$/, "");
@@ -487,13 +484,12 @@ function createConversation({
       } else if (event.tool_result) {
         const { id: stepId, summary, ok, content, shown } = event.tool_result;
         finishStep(stepId, summary, ok, JSON.parse(content), shown);
-        // The model changed the title or metadata of documents: an open document shows them at once.
-        if (ok && toolNames.get(stepId) === "edit_document_metadata") {
-          onLibraryChanged?.();
-        }
         setStatus(`Waiting for ${model}…`);
       } else if (event.chart) {
         updateChat(() => [...steps.values()].at(-1)?.addChart(event.chart));
+      } else if (event.library) {
+        // The titles and metadata that the model changed are saved now: an open document shows them.
+        onLibraryChanged?.();
       } else if (event.stopped) {
         updateChat(() => addContinue(event.stopped.steps));
       } else {

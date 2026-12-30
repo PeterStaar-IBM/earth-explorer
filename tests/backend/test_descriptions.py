@@ -213,7 +213,7 @@ class VersionTest(DescriptionTest):
         paper = self.paper()
         self.edit(paper, 1, Edit("picture", 1, None, "One."))
         done = self.edit(paper, 2, Edit("picture", 1, "One.", " One. "), Edit("picture", 2, None, None))
-        self.assertEqual((done.number, len(done.done), self.numbers(paper)), (None, 2, [1, 2]))
+        self.assertEqual((done.number, done.done, len(done.unchanged), self.numbers(paper)), (None, [], 2, [1, 2]))
 
     def test_the_same_effect_happens_once(self):
         paper, item = self.paper(), str(uuid4())

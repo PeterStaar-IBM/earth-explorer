@@ -161,11 +161,12 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 
 Eight do the same with each document: [extract metadata and references](#extract-metadata-and-references), [say what type of document it is](#types-of-documents), [classify it with your labels](#classify-documents), [extract a table](#extract-a-table), [classify its pictures](#classes-of-pictures), [describe its pictures or its tables](#describe-pictures-and-tables), and [repair its headings](#repair-headings). Two read all documents and make one new thing: [gather values](#gather-values-about-one-thing) and [summarize](#summarize-many-documents). This is how they work:
 
-- **You ask once,** in the chat ("do … for this collection, as a job") or with **Analyse documents** in Jobs. The job writes down the exact versions of the documents. What you add to the collection later is not read, and asking the same thing twice in one question makes one job.
+- **You ask once,** in the chat ("do … for this collection, as a job") or with **Analyse documents** in Jobs. The job writes down the exact versions of the documents. What you add to the collection later is not read, and asking the same thing twice in one question makes one job. When the job is for something else than what you have open, the overview begins with **Not what is on screen**.
 - **The overview says what Start allows:** the documents, and those that are left out with the reason; the model, why it is that one, and whether it runs on this computer or where the text is sent; how many requests it needs, and the most that it may send; and what it writes. Until Start, no model reads anything. If something changed since then, such as a new version or another model, Start says so, and **Look again** makes a new overview.
 - **Only the overview starts it.** `/jobs start` and a proposal in the chat open the overview first, if it was not on screen.
 - **The bar counts steps,** such as the parts of a long document, and says what is read now and the time left. The time comes from the steps that are done, so at first it says "estimating the time".
 - **Each document has a box with its state:** grey is queued, blue is in progress, green is done and red is failed. The numbers of each are above the list. Under a document, **Result** shows what came out of it, also while the job still runs, and **Session** what the model was asked and answered.
+- **A document that you take out of the collection,** or put in the trash, is not used any more from then on, also when the job has read it already: not in a request, and not in what is saved. What was saved before stays.
 - **Stop, Resume and a restart** keep every answer. They never send more than Start allowed.
 - **Retry** asks again for what failed, and its button says what that allows: "Retry 3 documents · up to 24 requests". A document of which a step fails is left as it was.
 - **A job stops by itself** when its server doesn't take the key, doesn't have the model, or fails five times in a row for the same reason. It says why, and **Resume** goes on.
@@ -177,6 +178,7 @@ Open a collection and ask "extract the metadata and references of this collectio
 - **Every value has its place in the document.** A value counts only when the model gives the words that say it, and the app finds these words in the document. Under **Result**, click **p. 3** to see them with what is around them.
 - **The text of a reference comes from the document, not from the model.** The model only says where each entry starts and ends.
 - **Empty fields are filled in at once, without a review.** Where something is uncertain, the result says so: the model concluded it itself, such as the type or the language, a number is missing in a list of references, or not all of the document could be read.
+- **When a document is converted again while the job reads it,** the result may be about something that changed. It is not saved by itself, says so, and waits for you. New descriptions, classes or levels of headings don't matter here, as the text stays the same.
 - **What is there stays.** When the document already has another value, the result is **Kept what was there**, and shows both. Click **Use this instead** to take the one that was found.
 - **To overwrite what is there,** say so in the chat ("… and overwrite everything"), or choose **overwrite what is there** in Jobs. The overview says how many documents have values that can be overwritten. What you typed yourself always stays, and so does a field for which the job finds nothing. A value that a model set stays only without this choice, also when you asked for it in the chat. The result shows the old value crossed out, and **Undo** gives it back.
 - **Undo** gives back the value from before. If somebody changed the field meanwhile, it stays as it is. What you undo or reject, a later job doesn't fill in again; **Review again** takes that back.
@@ -222,6 +224,7 @@ After the name come the type when it isn't text (number, whole number or yes/no)
 
 - **Every value is what the document prints.** The model says where a value is, and the app reads it there. What isn't there is left out, and the result says so. The whole text and all tables are read, but not the pictures and the lists of references.
 - **A number is never converted or rounded.** What is printed as a limit, a range or in another unit, such as `<5`, `3–5` or `250 °F` in a column of °C, is no number: the cell stays empty, and **Notes** has what is printed.
+- **The app reads the unit itself,** right after the number, or else in the header of the column. Only when there is none does it take the word of the model. `mW` is not `MW`, but `PPM` is `ppm` and `metres` is `m`. It knows common units: one that it doesn't know, such as *points*, is not compared.
 - **A job can miss a row.** Compare with the document where every row counts.
 
 ### The table of labels or rows
@@ -246,7 +249,7 @@ Ask "gather all metrics of ExampleOCR in this collection in a table, as a job", 
 Ask "classify the pictures of this collection, as a job", or choose **Classify pictures** in the form. Each picture gets one class, such as map, line chart, photograph or logo.
 
 - **Pictures that have a class are skipped.** Many get one when a document is converted. To classify them too, ask for it, or choose **Classify again pictures that have a class**.
-- **Each document gets one new version** with its classes, which the Library shows under **Classified as**. **Undo** takes one back.
+- **Each document gets one new version** with its classes, which the Library shows under **Classified as**. **Undo** takes one back, unless somebody changed it since. A class that was there already, such as from another job, is **Unchanged**, and has no Undo.
 - **It needs a model that sees images,** as descriptions do. The same image in one document, such as a logo on every page, is asked about once.
 - **Nothing can check a class.** Look at the picture where it counts.
 
@@ -282,12 +285,12 @@ Ask "summarize this collection as a job: how do the papers read tables?", or cho
 
 - **Every sentence cites its documents,** and is compared with the passages by a model. What they don't say, or say otherwise, is left out, and so is a sentence with a number that is not in them. **Sentences and their sources**, in the job, shows all of them, with the exact places, and why some were left out. The check can be wrong too.
 - **Reading and writing can use different models:** choose them for the task in `/model`, such as a small one to read and a large one to write.
-- **From an earlier job:** choose **What an earlier job found** and its number, to write about its labels or rows without reading the documents again.
+- **From an earlier job:** choose **What an earlier job found** and its number, to write about its labels or rows without reading the documents again. Sentences are compared with the words of the documents that these point to, never with the reasons that a model gave for a label. A document whose result you leave out while the summary is written counts as one that can't be read.
 - Documents that a job wrote are left out of later jobs on a collection or the library, unless you name them.
 
 ### When a document can't be read
 
-A job that makes one table or document writes nothing when a document fails, and asks you: **Retry**, or **Write without 1 document**, which says so in the document. When a later **Retry** does read it, the job makes a new version of the same table or document. If you changed it, or put it in the trash, the job makes a new one and leaves yours as it is.
+A job that makes one table or document writes nothing when a document fails, and asks you: **Retry**, or **Write without 1 document**, which says so in the document. The same goes for a document that left the collection, or went to the trash, before the summary was saved: put it back and click **Retry**, which doesn't read it again, or write without it. When a later **Retry** does read it, the job makes a new version of the same table or document. If you changed it, or put it in the trash, the job makes a new one and leaves yours as it is.
 
 ## Sessions
 

@@ -13,7 +13,7 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -133,7 +133,7 @@ class AnalysisJobs:
         self.assets, self.library = assets, library
         self.catalogue = assets.catalogue
         self.routes = Routes()
-        self.caller = Caller(self.routes, self.wanted)
+        self.caller = Caller(self.routes, analysis_steps.check)
         # The jobs (jobs.py), set by the backend when it starts, as they need the kind first.
         self.jobs: Any = None
         self.active: dict[tuple[int, int], Active] = {}
@@ -189,9 +189,10 @@ class AnalysisJobs:
         return routes
 
     def prepare(self, jobs: Jobs, request: Any, origin: str, request_id: Any, session: str | None = None,
-                call_id: str | None = None, chat: str | None = None) -> int:
+                call_id: str | None = None, chat: str | None = None, on_screen: Mapping[str, Any] | None = None) -> int:
         """A job that scans and then waits for Start, or the one that this request made before. request_id comes from
-        the app, never from a model: the question in the chat, or one use of the form."""
+        the app, never from a model: the question in the chat, or one use of the form. on_screen: what the user had open
+        then; when the job is for something else, its overview says so."""
         if not isinstance(request_id, str) or not FULL_ID.fullmatch(request_id):
             raise AppError("This request has no ID from the app.")
         clean = operations.checked(request)
@@ -206,6 +207,7 @@ class AnalysisJobs:
         routes = self.choose_routes(operation, clean)
         with self.catalogue.reading() as db:
             title = f"{operation.title} · {self.scope_name(db, clean['scope'])}"
+            clean["elsewhere"] = self.other_than_screen(db, clean["scope"], on_screen or {})
 
         def setup(db: sqlite3.Connection, job_no: int) -> None:
             db.execute(
@@ -223,6 +225,38 @@ class AnalysisJobs:
             if not found:
                 raise
             return found
+
+    @classmethod
+    def other_than_screen(cls, db: sqlite3.Connection, scope: dict[str, Any], on_screen: Mapping[str, Any]) -> str | None:
+        """What to say when a job is not for what the user had open: another collection, the whole library, or documents
+        that are not in it."""
+        collection = on_screen.get("collection_id")
+        named = [document[:36] for document in scope.get("documents", [])]
+        if RESULTS in scope or not (collection or on_screen.get("document")):
+            return None
+        if collection:
+            row = db.execute("SELECT name FROM collections WHERE collection_id = ? AND state = 'live'", (collection,)).fetchone()
+            if not row or scope.get("collection_id") == collection:
+                return None
+            outside = db.execute("SELECT count(*) FROM json_each(?) WHERE value NOT IN (SELECT asset_id FROM collection_members "
+                                 "WHERE collection_id = ?)", (json.dumps(named), collection)).fetchone()[0]
+            if named and not outside:
+                return None
+            shown, of = f"the collection “{row['name']}”", f"{outside} of its documents are not in it" if len(named) > 1 else "it is not in it"
+        else:
+            row = db.execute("SELECT asset_id, title FROM assets WHERE substr(asset_id, 1, 8) = ?", (on_screen["document"][:8],)).fetchone()
+            if not row or "library" in scope or row["asset_id"] in named or "collection_id" in scope and db.execute(
+                    "SELECT 1 FROM collection_members WHERE collection_id = ? AND asset_id = ?", (scope["collection_id"], row["asset_id"])).fetchone():
+                return None
+            shown, of = f"the document “{row['title']}”", ""
+        what = cls.scope_name(db, scope)
+        what = f"the collection “{what}”" if "collection_id" in scope else f"“{what}”" if len(named) == 1 else what
+        return f"Not what is on screen: this job is for {what}, and you had {shown} open{f' ({of})' if named and of else ''}."
+
+    def elsewhere(self, job_no: int) -> str | None:
+        """The line of its overview that says so."""
+        with self.catalogue.reading() as db:
+            return json.loads(self.row(db, job_no)["request"]).get("elsewhere")
 
     @staticmethod
     def made_before(db: sqlite3.Connection, origin: str, request_id: str, intent: str) -> int | None:
@@ -308,8 +342,8 @@ class AnalysisJobs:
                 raise AppError(f"The results of job #{number} changed. Ask for a new job.")
             rows = [(row, row["read"]) for row in db.execute(
                 f"SELECT {columns}, s.number AS read FROM analysis_sources s JOIN assets a USING (asset_id) WHERE s.job_no = ? AND EXISTS "
-                "(SELECT 1 FROM analysis_changes c JOIN document_analysis_items i USING (job_no, ordinal) WHERE c.job_no = s.job_no "
-                "AND i.position = s.position AND c.state = 'found') ORDER BY s.position", (number,))]
+                "(SELECT 1 FROM analysis_changes c JOIN document_analysis_items i USING (job_no, ordinal) JOIN job_items j USING (job_no, ordinal) WHERE c.job_no = s.job_no "
+                "AND i.position = s.position AND c.state = 'found' AND j.state = 'done') ORDER BY s.position", (number,))]
             if not rows:
                 raise AppError(f"Nothing was found in job #{number}.")
         elif "documents" in scope:
@@ -407,7 +441,7 @@ class AnalysisJobs:
             for source in found:  # The fields that the user typed, which no job changes.
                 source["typed"] = [name for name in operation.fields if analysis_results.typed(db, source["asset_id"], name)]
             for source in found if RESULTS in request["scope"] else ():
-                source["texts"] = [text for _, text, _ in analysis_results.result_texts(db, request["scope"][RESULTS]["job"], source["asset_id"])]
+                source["texts"] = [text for _, text, _, _ in analysis_results.result_texts(db, request["scope"][RESULTS]["job"], source["asset_id"])]
         seeing = [self.routes.find(route) for role, route in self.routes_in(row).items() if role in operation.seeing_roles]
         request["sees_images"] = all(models.sees_images(*found) for found in seeing)
         readers: list[tuple[int, list[Unit]]] = []
@@ -612,22 +646,6 @@ class AnalysisJobs:
 
     # Running
 
-    def wanted(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> None:
-        """Before each request: the version is still here, and still in the collection that was approved."""
-        source = db.execute("SELECT s.* FROM analysis_sources s JOIN document_analysis_items i USING (job_no, position) "
-                            "WHERE i.job_no = ? AND i.ordinal = ?", (job_no, ordinal)).fetchone()
-        if not source:
-            return  # A step, which reads what was found and no document.
-        live = db.execute("SELECT 1 FROM versions WHERE asset_id = ? AND number = ? AND state = 'live'",
-                          (source["asset_id"], source["number"])).fetchone()
-        if not live:
-            raise ItemFailed("It went to the trash after Start.", "in_trash", skipped=True)
-        collection = self.request(db, job_no)["scope"].get("collection_id")
-        if collection and not db.execute(
-                "SELECT 1 FROM collection_members JOIN collections USING (collection_id) WHERE collection_id = ? "
-                "AND asset_id = ? AND state = 'live'", (collection, source["asset_id"])).fetchone():
-            raise ItemFailed("It left the collection after Start.", "left_collection", skipped=True)
-
     def endpoint(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> Any:
         """The server of the next step of a document."""
         try:
@@ -643,7 +661,7 @@ class AnalysisJobs:
     def open_item(self, item: Item) -> Work:
         with self.catalogue.reading() as db:
             row = self.row(db, item.job_no)
-            self.wanted(db, item.job_no, item.ordinal)
+            analysis_steps.check(db, item.job_no, item.ordinal)
             about = db.execute("SELECT part, label, coverage FROM document_analysis_items WHERE job_no = ? AND ordinal = ?",
                                (item.job_no, item.ordinal)).fetchone()
             source = {"title": about["label"]} if about["part"] != "read" else dict(db.execute(
@@ -703,6 +721,8 @@ class AnalysisJobs:
             await jobs.record(jobs.halt, item.job_no, str(halt))
             raise ItemFailed(str(halt), "halted") from halt
         except ItemFailed as failure:
+            if isinstance(failure, analysis_steps.SourcesGone):
+                await jobs.record(self.catalogue.write, lambda db, failure=failure: analysis_steps.withdraw(db, item, failure))
             if failure.code != "stopped":
                 end = {"state": "failed" if failure.after is None else "again", "reason": failure.reason}
             if failure.skipped:
@@ -995,10 +1015,10 @@ class AnalysisJobs:
         scope = request["scope"]
         where = "of the whole library" if "library" in scope else "that you named" if "documents" in scope else \
             f"with results in job #{scope[RESULTS]['job']}" if RESULTS in scope else "of the collection"
-        lines = [f"{plural(planned, 'document')} {where}, as {'it is' if planned == 1 else 'they are'} now. "
+        lines = [*filter(None, [request.get("elsewhere")]), f"{plural(planned, 'document')} {where}, as {'it is' if planned == 1 else 'they are'} now. "
                  "What is added later is not read."]
         if operation.steps and planned:
-            lines[0] += f" {plural(combining, 'step')} to combine what they say, and then one to write." if combining else ""
+            lines[-1] += f" {plural(combining, 'step')} to combine what they say, and then one to write." if combining else ""
         lines += [f"{option.title}: {option.said(value)}"
                   for name, option in operation.options.items() if (value := request["options"].get(name)) is not None]
         if request["parts"]:

@@ -284,7 +284,7 @@ def collections_detail(box: Any, clean: dict[str, Any]) -> ScreenContext:
                     "says \"this collection\", say so and ask which one they mean.", "collection not found")
     editing = " and editing its name, description or topics (not saved yet)" if clean["mode"] == "edit" else ""
     return made(clean, RESOLVED, f"the user is viewing the {collection_words(collection)}{editing}. \"This "
-                "collection\" means this one: use its collection_id, unless the user names another collection.",
+                "collection\" means this one: use its collection_id, or the scope on_screen for a job, unless the user names another collection.",
                 collection_id=collection["id"])
 
 

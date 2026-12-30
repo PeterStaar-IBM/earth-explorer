@@ -243,6 +243,34 @@ def change(catalogue: Catalogue, wanted: Any, values: Any = None, remove: Any = 
            set_by: str = "model") -> dict[str, Any]:
     """Sets fields (values) and removes fields (remove) of one document. Returns its id, its title and the changes,
     each with the value before and after. Removing the title gives back the one that the converter read."""
+    return catalogue.write(lambda db: change_in(db, wanted, values, remove, set_by))
+
+
+class Rehearsed(Exception):
+    """Takes back a transaction that was only a try."""
+
+
+def rehearse(catalogue: Catalogue, before: list[dict[str, Any]], edits: list[dict[str, Any]]) -> list[dict[str, Any] | AppError]:
+    """What each of these edits {document, set, remove} would change, after those before them. Nothing is saved."""
+    found: list[dict[str, Any] | AppError] = []
+
+    def attempt(db: sqlite3.Connection) -> None:
+        for edit in [*before, *edits]:
+            try:
+                found.append(change_in(db, edit.get("document"), edit.get("set"), edit.get("remove")))
+            except AppError as error:
+                found.append(error)
+        raise Rehearsed
+
+    try:
+        catalogue.write(attempt)
+    except Rehearsed:
+        pass
+    return found[len(before):]
+
+
+def change_in(db: sqlite3.Connection, wanted: Any, values: Any, remove: Any, set_by: str = "model") -> dict[str, Any]:
+    """change, in a transaction that is open. Everything is checked before anything is written."""
     values = values if values is not None else {}
     remove = remove if remove is not None else []
     if not isinstance(values, dict) or not isinstance(remove, list) or not all(isinstance(item, str) for item in remove):
@@ -255,14 +283,10 @@ def change(catalogue: Catalogue, wanted: Any, values: Any = None, remove: Any = 
     for field in remove:
         checked(field, {YEAR: 2000, CHOICE: "misc"}.get(FIELDS.get(field, (TEXT,))[0], "x"))
     new = {field: checked(field, value) for field, value in values.items()}
-
-    def write(db: sqlite3.Connection) -> dict[str, Any]:
-        asset_id = document_id(db, wanted)
-        changes = [{name: each[name] for name in ("field", "old", "new")} for each in apply(db, asset_id, new, remove, set_by)]
-        title = db.execute("SELECT title FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()["title"]
-        return {"id": asset_id, "title": title, "changes": changes}
-
-    return catalogue.write(write)
+    asset_id = document_id(db, wanted)
+    changes = [{name: each[name] for name in ("field", "old", "new")} for each in apply(db, asset_id, new, remove, set_by)]
+    title = db.execute("SELECT title FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()["title"]
+    return {"id": asset_id, "title": title, "changes": changes}
 
 
 def history(catalogue: Catalogue, wanted: Any, limit: int = 50) -> list[dict[str, Any]]:

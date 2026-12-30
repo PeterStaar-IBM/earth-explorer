@@ -4,18 +4,19 @@ other levels of their headings: made from the version that is there then, saved 
 A version never changes, so an edit makes the next one. Two that come at the same time can't overwrite each other: a
 description is only put where the one is that was seen before, in the version that is current at that moment, and what
 somebody else changed stays. After a new conversion the pictures and tables can be others, so nothing is put in them.
-Undo is an edit too: it gives back the earlier descriptions, and keeps everything else. The same goes for classes and levels. Those
+Undo is an edit too: it gives back the earlier descriptions, and keeps everything else, also what another job wrote since. The same goes for classes and levels. Those
 that are accepted must also make a tree, with the headings around them as they are.
 """
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
-from earth_explorer import analysis_results, archive_editor, document_index
+from earth_explorer import analysis_results, analysis_steps, archive_editor, document_index
 from earth_explorer.analysis_operations import digest
 from earth_explorer.analysis_results import Found
 from earth_explorer.archive_editor import CALLED, HEADING, KINDS, OF, Edit, same, said
@@ -26,6 +27,7 @@ from earth_explorer.store.sources import origin_number
 
 # How often a version is made again because another one was saved while its file was written.
 TRIES = 5
+SAID_ALREADY = "The document says so already, by another change, so there is nothing to undo."
 CONVERTED_AGAIN = "The document was converted again since, so this may be about something else."
 
 
@@ -36,6 +38,8 @@ class Edited:
     # The new version. None when nothing changed: the document said so already, or nothing could be done.
     number: int | None = None
     done: list[Edit] = field(default_factory=list)
+    # What the document said already, by another edit than this one.
+    unchanged: list[Edit] = field(default_factory=list)
     refused: list[tuple[Edit, str, str | None]] = field(default_factory=list)
 
 
@@ -55,6 +59,15 @@ def origin_of(db: sqlite3.Connection, asset_id: str, number: int) -> int:
                       (asset_id, number)).fetchone()[0]
 
 
+def written_by_others(db: sqlite3.Connection, asset_id: str, number: int, edit: Edit, job_no: int | None) -> bool:
+    """Whether what is at the place of an edit in this version was last written by another job, or by no job."""
+    row = db.execute(
+        "SELECT e.job_no FROM document_edit_changes c JOIN document_edits e USING (asset_id, number) WHERE c.asset_id = ? AND c.kind = ? "
+        "AND c.item_number = ? AND c.number <= ? AND e.origin_number = ? ORDER BY c.number DESC LIMIT 1",
+        (asset_id, edit.kind, edit.number, number, origin_of(db, asset_id, number))).fetchone()
+    return not row or row["job_no"] != job_no
+
+
 def saved_before(assets: Any, asset_id: str, edits: list[Edit], job_item: str) -> Edited | None:
     """What this effect did before, such as when the app stopped right after it."""
     saved = assets.saved_by(job_item)
@@ -69,10 +82,11 @@ def saved_before(assets: Any, asset_id: str, edits: list[Edit], job_item: str) -
 
 
 def publish(assets: Any, library: Any, asset_id: str, base: int, edits: list[Edit], made_by: str, job_no: int | None,
-            job_item: str, tree: bool = True) -> Edited:
+            job_item: str, tree: bool = True, own: bool = False, check: Callable[[sqlite3.Connection], None] | None = None) -> Edited:
     """Saves the edits, which were made for the version base, as at most one new version. Their numbers must differ.
-    job_item: the ID of this effect, which happens once. tree: levels that leave out one are refused. The file is written
-    without the lock of the store."""
+    job_item: the ID of this effect, which happens once. tree: levels that leave out one are refused. own: only
+    where this job wrote last what is there, as for Undo. check: called in the transaction that saves; when it raises, nothing
+    is saved. The file is written without the lock of the store."""
     for _ in range(TRIES):
         if before := saved_before(assets, asset_id, edits, job_item):
             return before
@@ -86,6 +100,7 @@ def publish(assets: Any, library: Any, asset_id: str, base: int, edits: list[Edi
             parent = row["current_number"]
             origin = origin_of(db, asset_id, parent)
             other = origin != origin_of(db, asset_id, base)
+            others = {(each.kind, each.number) for each in edits if own and written_by_others(db, asset_id, parent, each, job_no)}
         result = Edited(asset_id)
         if other:
             result.refused = [(each, CONVERTED_AGAIN, None) for each in edits]
@@ -99,8 +114,8 @@ def publish(assets: Any, library: Any, asset_id: str, base: int, edits: list[Edi
             if element is None:
                 result.refused.append((each, f"The document has no {OF.get(each.kind, each.kind)} {each.number}.", None))
             elif same(there := said(element, each.kind), each.after):
-                result.done.append(each)
-            elif not same(there, each.before):
+                result.unchanged.append(each)
+            elif not same(there, each.before) or (each.kind, each.number) in others:
                 what = CALLED.get(each.kind, "description")
                 result.refused.append((each, f"Somebody else changed this {what} meanwhile. It stays as it is.", there))
             else:
@@ -110,7 +125,7 @@ def publish(assets: Any, library: Any, asset_id: str, base: int, edits: list[Edi
             result.refused += [(each, reason, None) for each, reason in alone]
         if not todo:
             return result
-        if number := write(assets, asset_id, parent, origin, path, index, row["title"], todo, made_by, job_no, job_item):
+        if number := write(assets, asset_id, parent, origin, path, index, row["title"], todo, made_by, job_no, job_item, check):
             result.number = number
             result.done += todo
             return result
@@ -144,7 +159,7 @@ def whole_tree(index: Any, edits: list[Edit]) -> tuple[list[Edit], list[tuple[Ed
 
 
 def write(assets: Any, asset_id: str, parent: int, origin: int, path: Path, index: Any, title: str, edits: list[Edit], made_by: str,
-          job_no: int | None, job_item: str) -> int | None:
+          job_no: int | None, job_item: str, check: Callable[[sqlite3.Connection], None] | None = None) -> int | None:
     """Writes the file and saves it, if parent is still the current version then. Returns the new number, or None."""
     staged = assets.stage_document()
 
@@ -156,6 +171,8 @@ def write(assets: Any, asset_id: str, parent: int, origin: int, path: Path, inde
 
     def facts(db: sqlite3.Connection, key: dict[str, Any], _measured: dict[str, Any]) -> None:
         number = key["number"]
+        if check:
+            check(db)
         db.execute("INSERT INTO document_versions (asset_id, number, format, pages, texts, tables) "
                    "SELECT asset_id, ?, format, pages, texts, tables FROM document_versions WHERE asset_id = ? AND number = ?",
                    (number, asset_id, parent))
@@ -193,7 +210,7 @@ def save(context: Any, proposed: list[Proposed], notes: dict[str, Any], nothing:
             return
     reasons = {(each.kind, each.number): each.reason for each in proposed}
     results: dict[tuple[str, int], tuple[str, str | None, str | int | None]] = {}
-    edits = []
+    edits, saved = [], None
     for each in proposed:
         before, key = said(archive_editor.element_of(context.index, each.kind, each.number), each.kind), (each.kind, each.number)
         if each.value is None:
@@ -206,15 +223,19 @@ def save(context: Any, proposed: list[Proposed], notes: dict[str, Any], nothing:
             edits.append(Edit(each.kind, each.number, before, each.value))
     if edits:
         done = publish(context.assets, context.library, source["asset_id"], source["number"], edits, context.operation.name, item.job_no,
-                       item.operation_id)
+                       item.operation_id, check=lambda db: analysis_steps.check(db, item.job_no, item.ordinal))
         results |= {(each.kind, each.number): ("saved", reasons[each.kind, each.number], each.before) for each in done.done}
+        results |= {(each.kind, each.number): ("unchanged", None, each.after) for each in done.unchanged}
         results |= {(each.kind, each.number): ("kept" if there else "unsavable", reason, there) for each, reason, there in done.refused}
-        if done.number:
-            notes = {**notes, "saved_version": done.number}
+        saved = done.number
+        if saved:
+            notes = {**notes, "saved_version": saved}
 
     def write_results(db: sqlite3.Connection) -> None:
         if analysis_results.has_receipt(db, item.operation_id):
             return
+        if not saved:
+            analysis_steps.check(db, item.job_no, item.ordinal)
         revision, stamp = analysis_results.next_revision(db, item.job_no, "document"), now()
         for each in proposed:
             name, (state, reason, before) = f"{each.kind}:{each.number}", results[each.kind, each.number]
@@ -277,6 +298,7 @@ def decide(assets: Any, library: Any, job_no: int, action: str, review: Any) -> 
             live = {row["asset_id"] for row in rows if db.execute(
                 "SELECT 1 FROM assets WHERE asset_id = ? AND state = 'live'", (row["asset_id"],)).fetchone()}
         refused: dict[str, tuple[str, str | None]] = {}
+        already: set[str] = set()
         if action in ("accept", "undo"):
             documents: dict[tuple[str, int], dict[tuple[str, int], sqlite3.Row]] = {}
             for row in rows:
@@ -291,7 +313,9 @@ def decide(assets: Any, library: Any, job_no: int, action: str, review: Any) -> 
                     before, after = (None if row[name] is None else json.loads(row[name]) for name in ("before", "after"))
                     edits.append(Edit(*key, before, after) if action == "accept" else Edit(*key, after, before))
                 done = publish(assets, library, asset_id, number, edits, action, job_no,
-                               str(uuid5(UUID(review["action_id"]), f"{asset_id}:{number}")), tree=action == "accept")
+                               str(uuid5(UUID(review["action_id"]), f"{asset_id}:{number}")), tree=action == "accept", own=action == "undo")
+                if action == "accept":  # It was there without this job, so there is nothing to undo.
+                    already |= {changes[each.kind, each.number]["change_id"] for each in done.unchanged}
                 refused |= {changes[each.kind, each.number]["change_id"]: (reason, there) for each, reason, there in done.refused}
 
         def write_decision(db: sqlite3.Connection) -> dict[str, Any]:
@@ -310,9 +334,9 @@ def decide(assets: Any, library: Any, job_no: int, action: str, review: Any) -> 
                         db.execute("UPDATE analysis_changes SET before = ? WHERE change_id = ?",
                                    (json.dumps(there, ensure_ascii=False), row["change_id"]))
                     continue
-                after = analysis_results.ACTIONS[action][1]
+                after = "unchanged" if row["change_id"] in already else analysis_results.ACTIONS[action][1]
                 db.execute("UPDATE analysis_changes SET state = ?, reason = ? WHERE change_id = ?",
-                           (after, row["reason"] if action == "reject" else None, row["change_id"]))
+                           (after, row["reason"] if action == "reject" else SAID_ALREADY if after == "unchanged" else None, row["change_id"]))
                 db.execute("INSERT INTO analysis_decisions VALUES (?, ?, ?, ?, ?, NULL)",
                            (job_no, revision, row["change_id"], row["state"], after))
                 done.append(row["change_id"])

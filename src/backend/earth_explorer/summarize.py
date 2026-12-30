@@ -200,9 +200,9 @@ async def load_results(context: Any, unit: Unit) -> dict[str, Any]:
         with context.assets.catalogue.reading() as db:
             if revision_now(db, wanted["job"]) != wanted["revision"]:
                 raise StepFailed(f"The results of job #{wanted['job']} changed after Start. Ask for a new job.", "changed")
-            return [{"text": text, "result": change, "places": [
+            return [{"text": text, "result": change, "printed": printed, "places": [
                 {"kind": row["kind"], "selector": json.loads(row["selector"]), "excerpt": row["excerpt"], "content_sha256": row["content_sha256"],
-                 "page": row["page"]} for row in places]} for change, text, places in result_texts(db, wanted["job"], context.source["asset_id"])]
+                 "page": row["page"]} for row in places]} for change, text, printed, places in result_texts(db, wanted["job"], context.source["asset_id"])]
 
     return {"notes": await context.jobs.record(load), "left_out": 0}
 
@@ -216,8 +216,10 @@ def finish_reading(context: Any, results: list[dict[str, Any]]) -> None:
             if mark in seen:
                 continue
             seen.add(mark)
-            value = {"text": note["text"], **({"result": note["result"]} if "result" in note else {
-                "passage": passage_of(context.index, places)[:QUOTE_LENGTH * 2]})}
+            # The passage is what sentences are checked against: only words of the document, also when the note is a label that
+            # an earlier job gave, with its reasons.
+            value = {"text": note["text"], "passage": note.get("printed") or passage_of(context.index, places)[:QUOTE_LENGTH * 2],
+                     **({"result": note["result"]} if "result" in note else {})}
             kept.append(Kept(f"{NOTE}{len(kept) + 1}", note["text"], [Found(value, places, position, "transcribed" if "result" in note else "inferred")]))
     left_out = sum(result["left_out"] for result in results)
     notes = {"notes": len(kept), "windows": len(results), "left_out": left_out, "complete": context.complete}
@@ -293,10 +295,12 @@ def support_of(context: Any, findings: list[str]) -> dict[str, dict[str, Any]]:
         value = json.loads(row["value"])
         if row["finding_id"] in found:  # A row of an earlier job has a place for each value.
             found[row["finding_id"]]["evidence_ids"].append(row["evidence_id"])
+            if "passage" not in value:
+                found[row["finding_id"]]["passage"] += f" / {row['excerpt']}"
         else:
-            # A row of an earlier job is what the app read in the document itself, with the names of its columns.
+            # A job of an earlier version of the app may have no passage, and then has its places.
             found[row["finding_id"]] = {"finding_id": row["finding_id"], "evidence_ids": [row["evidence_id"]], "ordinal": row["ordinal"], "title": row["title"],
-                                        "page": row["page"], "passage": value["text"] if "result" in value else value.get("passage") or row["excerpt"]}
+                                        "page": row["page"], "passage": value.get("passage") or row["excerpt"]}
     return found
 
 

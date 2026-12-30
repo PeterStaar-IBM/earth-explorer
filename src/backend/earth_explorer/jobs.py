@@ -545,8 +545,9 @@ class Jobs:
             outcome, failure = "failed", ItemFailed("Stopped.", "stopped")
         except Exception as error:  # noqa: BLE001 - as in do.
             outcome, failure = "failed", self.failure_of(error)
-        # Not in the threads of /settings: they can all be busy.
-        await self.loop.run_in_executor(None, self.ended, running, outcome, failure)
+        # Not in the threads of /settings: they can all be busy. A Stop that comes now must not cancel this: the job would
+        # never hear that the item ended.
+        await asyncio.shield(self.loop.run_in_executor(None, self.ended, running, outcome, failure))
 
     async def together(self, item: Item, parts: Sequence[Callable[[], Awaitable[None]]]) -> None:
         """Does parts of a model item, several at the same time: one after the other with the agent of the item, and

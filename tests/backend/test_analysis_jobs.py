@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
@@ -545,6 +546,26 @@ class StopTest(AnalysisTest):
         self.jobs.resume(number)
         self.assertEqual(self.jobs.wait(number), "done")
 
+    def test_a_stop_while_a_document_writes_down_its_end(self):
+        number, executor, held = self.ready({"documents": [self.add("A", "one")]}), ThreadPoolExecutor(1), threading.Event()
+        self.addCleanup(executor.shutdown)
+        self.addCleanup(held.set)
+        self.jobs.loop.call_soon_threadsafe(self.jobs.loop.set_default_executor, executor)
+        ending = threading.Event()
+
+        async def last(_jobs, _item):
+            # The thread that writes down the end is busy, so the end waits when Stop comes.
+            executor.submit(held.wait)
+            self.jobs.loop.call_later(0.05, ending.set)
+
+        with mock.patch.object(self.analysis, "run", last), mock.patch.object(self.jobs.kinds["document_analysis"], "run_async", last):
+            self.jobs.start(number, self.jobs.read(number)["revision"])
+            self.assertTrue(ending.wait(5))
+            self.jobs.stop(number)
+            time.sleep(0.1)
+            held.set()
+            until(lambda: not self.jobs.running)
+
     def test_a_crash_leaves_no_open_request_and_a_scan_starts_again(self):
         document = self.add("A", "one", "two")
         number = self.begin({"documents": [document]})
@@ -772,10 +793,10 @@ class ChatTest(AnalysisTest):
     def setUp(self):
         super().setUp()
         self.box = Toolbox(mock.Mock(), mock.Mock(), self.assets)
-        self.box.jobs, self.box.analysis = self.jobs, self.analysis
+        self.box.jobs, self.box.analysis, self.box.collections = self.jobs, self.analysis, self.collections
         self.document = self.add("A", "one")
 
-    def answer(self, *batches, request_id=None):
+    def answer(self, *batches, request_id=None, screen=None):
         """One question in the chat: the model calls the tools of each batch, and then answers."""
         calls = [[{"index": position, "id": f"call_{position}", "function": {"name": name, "arguments": json.dumps(arguments)}}
                   for position, (name, arguments) in enumerate(batch)] for batch in batches]
@@ -788,9 +809,14 @@ class ChatTest(AnalysisTest):
         async def run():
             async with httpx.AsyncClient(transport=httpx.MockTransport(reply)) as client:
                 return [event async for event in models.chat(
-                    client, self.box, "Gateway", [{"role": "user", "content": "go"}], None, "session-1", request_id)]
+                    client, self.box, "Gateway", [{"role": "user", "content": "go"}], screen, "session-1", request_id)]
 
-        return [event["tool_result"] for event in asyncio.run(run()) if "tool_result" in event]
+        self.events = asyncio.run(run())
+        return [event["tool_result"] for event in self.events if "tool_result" in event]
+
+    def written(self):
+        """The text of the last answer."""
+        return "".join(event.get("text", "") for event in self.events)
 
     def test_the_tool_is_offered_only_with_an_operation(self):
         definition = next(each for each in self.box.definitions() if each["function"]["name"] == "prepare_analysis_job")
@@ -827,6 +853,89 @@ class ChatTest(AnalysisTest):
         self.assertEqual(self.rows("SELECT count(*) FROM metadata_changes"), [(0,)])
         # The next question can.
         self.assertTrue(self.answer([edit])[0]["ok"])
+        self.assertEqual(self.rows("SELECT count(*) FROM metadata_changes"), [(1,)])
+
+    def test_an_edit_before_the_job_is_not_saved_either(self):
+        edit = ("edit_document_metadata", {"documents": [{"document": self.document, "set": {"year": 2001}}]})
+        prepare = ("prepare_analysis_job", {"scope": {"documents": [self.document]}, "operation": "measure"})
+        self.assertEqual([result["ok"] for result in self.answer([edit], [prepare])], [True, True])
+        self.assertEqual(self.rows("SELECT count(*) FROM metadata_changes"), [(0,)])
+        # The user reads that, and the model does with the next question.
+        self.assertIn("were not saved, because this answer also asked for a job", self.written())
+        self.assertIn("were not saved", self.events[-1]["messages"][-1]["content"])
+        self.assertFalse(any("library" in event for event in self.events))
+
+    def test_edits_are_saved_when_the_answer_ends(self):
+        def edit(**values):
+            return "edit_document_metadata", {"documents": [{"document": self.document, "set": values}]}
+
+        first, second, third, wrong = self.answer([edit(year=2001)], [edit(year=2001)], [edit(year=2002, title="Another")], [edit(year=99)])
+        self.assertEqual([each["summary"] for each in (first, second, third)],
+                         ["Changes 1 document when the answer ends", "Nothing changed", "Changes 1 document when the answer ends"])
+        self.assertFalse(wrong["ok"])
+        self.assertEqual(json.loads(third["content"])["documents"][0]["changes"][0], {"field": "year", "old": 2001, "new": 2002})
+        self.assertEqual(self.rows("SELECT field, new FROM metadata_changes ORDER BY change_no"), [("year", "2001"), ("year", "2002"), ("title", '"Another"')])
+        kinds = [next(iter(event)) for event in self.events]
+        self.assertEqual(kinds[-2:], ["library", "messages"])
+        self.assertEqual(self.written(), "It is ready.")
+
+    def test_an_answer_that_is_stopped_saves_no_edit(self):
+        edit = ("edit_document_metadata", {"documents": [{"document": self.document, "set": {"year": 2001}}]})
+        question = Question("Gateway", None, "x")
+        _, _, ok, _ = asyncio.run(self.box.run(edit[0], json.dumps(edit[1]), lambda event: None, question))
+        self.assertEqual((ok, len(question.edits), self.rows("SELECT count(*) FROM metadata_changes")), (True, 1, [(0,)]))
+
+    def test_an_edit_that_can_not_be_saved_any_more_is_said(self):
+        edit = ("edit_document_metadata", {"documents": [{"document": self.document, "set": {"year": 2001}}]})
+        with mock.patch.object(document_metadata, "change", side_effect=AppError("It is in the trash.")):
+            self.answer([edit])
+        self.assertIn("could not be saved", self.written())
+        self.assertFalse(any("library" in event for event in self.events))
+
+    def test_the_app_fills_in_what_is_on_screen(self):
+        def screen(**fields):
+            return {"v": 1, "status": "ready", **fields}
+
+        def prepare(scope, on=None):
+            [result] = self.answer([("prepare_analysis_job", {"scope": scope, "operation": "measure"})], screen=on)
+            if not result["ok"]:
+                return None, json.loads(result["content"])["error"], None
+            content = json.loads(result["content"])
+            number = content["prepared_job"]["job"]
+            self.jobs.wait(number)
+            with self.catalogue.reading() as db:
+                asked = json.loads(db.execute("SELECT request FROM analysis_requests WHERE job_no = ?", (number,)).fetchone()[0])
+            return asked["scope"], self.jobs.read(number)["overview"]["lines"][0], content.get("not_on_screen")
+
+        other = self.add("B", "two")
+        [here, there] = [self.collections.create(name)["id"] for name in ("Here", "There")]
+        self.collections.add(here, [self.document])
+        self.collections.add(there, [other])
+        reading = screen(view="collections", mode="detail", collection_id=here)
+        document = screen(view="library", mode="document", document=f"{self.document[:8]}_v1")
+        scope, line, said = prepare({"on_screen": True}, reading)
+        self.assertEqual((scope, said), ({"collection_id": here}, None))
+        self.assertTrue(line.startswith("1 document of the collection"))
+        self.assertEqual(prepare({"on_screen": True}, document)[0], {"documents": [f"{self.document}_v1"]})
+        # Another one than on screen: the overview begins with it, and the model reads it too.
+        for wanted, on, words in (
+                ({"collection_id": there}, reading, "this job is for the collection “There”, and you had the collection “Here” open."),
+                ({"library": True}, reading, "this job is for the whole library, and you had the collection “Here” open."),
+                ({"documents": [other]}, reading, "this job is for “B”, and you had the collection “Here” open (it is not in it)."),
+                ({"documents": [other]}, document, "this job is for “B”, and you had the document “A” open."),
+                ({"collection_id": there}, document, "this job is for the collection “There”, and you had the document “A” open.")):
+            with self.subTest(wanted=wanted):
+                _, line, said = prepare(wanted, on)
+                self.assertEqual((line, said), (f"Not what is on screen: {words}",) * 2)
+        for wanted, on in (({"documents": [self.document]}, reading), ({"collection_id": here}, document), ({"library": True}, document), ({"library": True}, None)):
+            with self.subTest(wanted=wanted):
+                self.assertIsNone(prepare(wanted, on)[2])
+        # Nothing that is known: no job.
+        for on in (None, screen(view="collections", mode="list"), {**screen(view="collections", mode="detail"), "status": "loading"},
+                   screen(view="collections", mode="detail", collection_id=str(uuid4()))):
+            with self.subTest(on=on):
+                self.assertIn("No collection or document was on screen", prepare({"on_screen": True}, on)[1])
+        self.assertIn("nothing else", prepare({"on_screen": True, "library": True}, reading)[1])
 
     def test_a_proposal_to_start_says_that_the_overview_comes_first(self):
         number = self.ready({"documents": [self.document]})

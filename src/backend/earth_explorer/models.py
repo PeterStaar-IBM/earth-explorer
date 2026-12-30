@@ -21,7 +21,7 @@ import httpx
 from earth_explorer import paths, screen_context, services
 from earth_explorer.model_slots import Endpoint, slots
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
-from earth_explorer.tools import Question, Toolbox
+from earth_explorer.tools import Question, Toolbox, save_edits
 from earth_explorer.trace import listening, trace_entry
 
 LOCAL_SERVERS = (
@@ -1063,7 +1063,7 @@ async def chat(
     shown: dict[int, str] = {}
     # Resolved once: every step of this answer has the same screen, and later navigation is for the next question.
     screen_now = await asyncio.to_thread(screen_context.resolve, toolbox, screen)
-    note = screen_now.note
+    note, question.subject = screen_now.note, screen_now.subject
     prompt = f"{system_prompt()}\n{note}" if note else system_prompt()
     history: list[dict[str, Any]] = [{"role": "system", "content": prompt}, *conversation]
     start = len(history)
@@ -1126,6 +1126,18 @@ async def chat(
             raise ModelError("The model sent an empty reply.")
         history[-1]["content"] = "Done."
         yield {"text": "Done."}
+    if question.edits:
+        # Now it is known whether the answer prepared a job (tools.Question).
+        done = [] if question.background else await asyncio.to_thread(save_edits, toolbox, question.edits)
+        failed = [f"{each['document']}: {each['error']}" for each in done if "error" in each]
+        yield {"trace": trace_entry("metadata", saved=len(done) - len(failed), not_saved=len(question.edits) - len(done) + len(failed))}
+        if question.background or failed:
+            note = "The changes of titles and metadata were not saved, because this answer also asked for a job. Ask for them again to save them." \
+                if question.background else f"Some changes of titles and metadata could not be saved. {'; '.join(failed)}"
+            history[-1]["content"] += f"\n\n{note}"
+            yield {"text": f"\n\n{note}"}
+        if len(done) > len(failed):
+            yield {"library": {"changed": len(done) - len(failed)}}
     yield {"messages": [
         {"role": "user", "content": shown[id(message)]} if id(message) in shown else message for message in history[start:]
     ]}

@@ -34,7 +34,7 @@ def results_of(db: sqlite3.Connection, job_no: int) -> list[dict[str, Any]]:
     rows = db.execute(
         "SELECT c.change_id, c.ordinal, c.field, c.reason, s.asset_id, s.number, s.title FROM analysis_changes c "
         "JOIN document_analysis_items i USING (job_no, ordinal) JOIN analysis_sources s ON s.job_no = i.job_no AND s.position = i.position "
-        "WHERE c.job_no = ? AND c.state = 'found'", (job_no,)).fetchall()
+        "JOIN job_items j ON j.job_no = c.job_no AND j.ordinal = c.ordinal WHERE c.job_no = ? AND c.state = 'found' AND j.state = 'done'", (job_no,)).fetchall()
     return [{"id": row["change_id"], "ordinal": row["ordinal"], "title": row["title"], "document": f"{row['asset_id'][:8]}_v{row['number']}",
              "reason": row["reason"], "found": findings.get((row["ordinal"], row["field"]), [])}
             for row in sorted(rows, key=lambda one: (one["ordinal"], *analysis_results.place_of(one["field"])))]
