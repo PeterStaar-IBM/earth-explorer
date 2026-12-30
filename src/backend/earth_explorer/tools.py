@@ -23,9 +23,11 @@ from earth_explorer.assets import AssetStore, age_of, age_text, reference, searc
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
 from earth_explorer.collection_store import FULL_ID, checked_description, checked_topics
+from earth_explorer.contents import PAGE_HEADINGS
+from earth_explorer.contents import lines as contents_lines
 from earth_explorer.document_index import Element, Unreadable
 from earth_explorer.documents import (
-    MAX_PDF_BYTES, MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, PDF_TYPE, DocumentError, Library, convert_page, download_name,
+    MAX_OUTLINE, MAX_PDF_BYTES, MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, PDF_TYPE, DocumentError, Library, convert_page, download_name,
     fetch_page, passages,
 )
 from earth_explorer.editing import KINDS, checked_columns, checked_rows, edited
@@ -1324,10 +1326,12 @@ def describe_document(box: Toolbox, asset: dict[str, Any], version: dict[str, An
     """What the model gets to read of a document: the start, the outline and the tables."""
     path = box.assets.document_path(asset, version)
     text = box.library.text(path)
-    tables = box.library.tables(path)
+    tables, outline, more = box.library.tables(path), box.library.outline(path), {}
+    if len(outline) == MAX_OUTLINE:
+        more = {"outline_note": f"These are the first {MAX_OUTLINE} headings. read_document with contents gives all, and with section the text of one."}
     return {
         "document_id": reference(asset, version), "title": version_title(asset, version), "url": asset["origin"].get("url"),
-        "characters": len(text), "parts": -(-len(text) // PART_CHARACTERS), "outline": box.library.outline(path),
+        "characters": len(text), "parts": -(-len(text) // PART_CHARACTERS), "outline": outline, **more,
         "tables": [{**table, "header": table["header"][:12]} for table in tables[:40]],
         "start": text[:text_length],
     }
@@ -1534,6 +1538,28 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
         if arguments.get("place") is not None:
             content, summary = await asyncio.to_thread(describe_place, box, path, arguments["place"])
             return {"document_id": reference(asset, version), **content}, summary
+        if arguments.get("contents") is not None:
+            found = await asyncio.to_thread(box.library.contents, path)
+            if not found:
+                return {"document_id": reference(asset, version), "headings": 0, "note": "This document has no headings."}, "No headings"
+            page, pages = arguments["contents"], -(-len(found) // PAGE_HEADINGS)
+            if type(page) is not int or not 1 <= page <= pages:
+                raise ToolError(f"contents is a page of the contents, from 1 to {pages}.")
+            shown = found[(page - 1) * PAGE_HEADINGS:page * PAGE_HEADINGS]
+            return {"document_id": reference(asset, version), "headings": len(found), "page": page, "pages": pages,
+                    "contents": contents_lines(shown)}, f"{len(found):,} headings"
+        if arguments.get("section") is not None:
+            wanted = str(arguments["section"]).strip()
+            found = await asyncio.to_thread(box.library.contents, path)
+            heading = next((each for each in found if each["place"] == wanted), None)
+            if not heading:
+                raise ToolError("section is the place of a heading, such as e40, from contents.")
+            section = await asyncio.to_thread(box.library.section, path, heading["heading"])
+            parts, part = max(1, -(-len(section["text"]) // PART_CHARACTERS)), arguments.get("part") or 1
+            if type(part) is not int or not 1 <= part <= parts:
+                raise ToolError(f"part must be from 1 to {parts}.")
+            return {"document_id": reference(asset, version), "section": section["title"], "place": wanted, "page": section["page"], "part": part,
+                    "parts": parts, "text": section["text"][(part - 1) * PART_CHARACTERS:part * PART_CHARACTERS]}, f"“{section['title'][:80]}”"
         if arguments.get("picture") is not None:
             number = arguments["picture"]
             if type(number) is not int:
@@ -2414,9 +2440,12 @@ TOOLS = {tool.name: tool for tool in (
         "can see images gets the image. [Description of picture 2: …] and [Description of table 1: …] were written by a "
         "model that looked at it, and are not the words of the document: say so when you use them. With table and save_as, the table becomes a saved table with an asset_id, for "
         "query_tables, make_chart and the globe. places says where the text comes from, such as e12 p3 (element 12, page "
-        "3); with place, you get that element exactly as the document has it.",
+        "3); with place, you get that element exactly as the document has it. contents gives all headings with their places, "
+        "pages and levels, and section the text below one of them.",
         {
             "document": {"type": "string", "description": "The document_id"},
+            "contents": {"type": "integer", "description": "All headings of the document: which page of them, from 1"},
+            "section": {"type": "string", "description": "The place of a heading from contents, such as e40, to read its text. With part for the next parts"},
             "part": {"type": "integer", "description": "Which part of the text, from 1"},
             "find": {"type": "string", "description": "A word or name to find in the text"},
             "table": {"type": "integer", "description": "The number of a table, from the list of tables"},

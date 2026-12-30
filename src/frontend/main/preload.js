@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   documentByReference: (reference) => ipcRenderer.invoke("library:byReference", reference),
   addDocument: (url) => ipcRenderer.invoke("library:add", url),
   viewDocument: (reference) => ipcRenderer.invoke("backend:viewDocument", reference),
+  documentSection: (reference, heading) => ipcRenderer.invoke("backend:documentSection", reference, heading),
   // A small picture of the first page: { image } as a data address, or null.
   thumbnail: (reference) => ipcRenderer.invoke("backend:thumbnail", reference),
   picture: (reference, number) => ipcRenderer.invoke("backend:picture", reference, number),
@@ -63,6 +64,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   // What an analysis found, by document; one result with all its values; and a place in a document that says it.
   jobResults: (reference, state, cursor, ordinal) => ipcRenderer.invoke("backend:jobResults", reference, state, cursor, ordinal),
   jobResult: (reference, change) => ipcRenderer.invoke("backend:jobResult", reference, change),
+  jobHeadings: (reference, ordinal) => ipcRenderer.invoke("backend:jobHeadings", reference, ordinal),
   jobEvidence: (reference, evidence) => ipcRenderer.invoke("backend:jobEvidence", reference, evidence),
   // The sentences of the document that a job made, with their passages.
   jobWritten: (reference) => ipcRenderer.invoke("backend:jobWritten", reference),

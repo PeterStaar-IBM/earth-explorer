@@ -1,6 +1,6 @@
 // What an analysis job found, in the Jobs view: for each document the fields with their value before and after, the
 // places in the document that say so, and what the user decides: accept, reject, undo (analysis_results.py).
-const { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf, leftOut } = (() => {
+const { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf, leftOut, levelRows } = (() => {
   const STATES = {
     pending: "To review", saved: "Saved", accepted: "Accepted", kept: "Kept what was there", unchanged: "Unchanged", rejected: "Rejected", undone: "Undone",
     unsavable: "Can't be stored", none_found: "Not found", found: "Found",
@@ -61,6 +61,15 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
         : typeof value.value === "boolean" ? (value.value ? "yes" : "no") : String(value.value),
       note: value.note, evidence,
     }]));
+  }
+
+  // The rows of the two contents of a document, as it was and as the job has it: for each heading its level before and
+  // after, and whether that is new. A change that was rejected or undone counts as before.
+  function levelRows(headings) {
+    return headings.map((each) => {
+      const holds = each.change && !["rejected", "undone", "unsavable"].includes(each.change.state);
+      return { ...each, after: holds ? each.change.level : each.level, changed: Boolean(each.change) };
+    });
   }
 
   // The pictures and tables that got no description, by their numbers in the document.
@@ -273,6 +282,56 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
       ];
     }
 
+    // The headings of a document: the contents as they were, and next to them as they are with the changes of the job.
+    function drawHeadings(each) {
+      const box = create("div", "", create("p", "model-detail", "Loading…"));
+      const ended = job.state !== "running";
+      const indented = (text, level) => {
+        const cell = create("div", "level-line", create("span", "level-number", String(level)), text);
+        cell.style.paddingLeft = `${(level - 1) * 1.1}rem`;
+        return cell;
+      };
+      call("jobHeadings", job.number, each.ordinal).then(({ headings }) => {
+        const rows = levelRows(headings);
+        const changed = rows.filter((row) => row.changed);
+        const undoable = changed.filter(({ change }) => change.actions.includes("undo"));
+        const body = create("tbody", "", ...rows.map((row) => {
+          const { change } = row;
+          const cells = [create("td", "level-mark"), create("td", "", indented(row.text, row.level)), create("td", "", indented(row.text, row.after)),
+            create("td", "fold-number", String(row.page)), create("td", "level-side")];
+          if (change) {
+            if (change.state === "pending" && ended) {
+              const mark = document.createElement("input");
+              mark.type = "checkbox";
+              mark.dataset.change = change.id;
+              mark.checked = chosen.has(change.id);
+              mark.setAttribute("aria-label", row.text);
+              mark.addEventListener("change", () => {
+                chosen[mark.checked ? "add" : "delete"](change.id);
+                drawActions();
+              });
+              cells[0].append(mark);
+            }
+            cells[4].append(create("span", "model-detail", STATES[change.state]),
+              ...change.actions.filter((action) => ACTIONS[action] && ended).map((action) => button(ACTIONS[action], "text-button", () => decide(action, [change.id]))),
+              ...(change.reason ? [create("p", "model-detail", change.reason)] : []));
+          }
+          return create("tr", change ? `changed ${change.state}` : "", ...cells);
+        }));
+        const only = document.createElement("input");
+        only.type = "checkbox";
+        const table = create("table", "level-rows", create("thead", "", create("tr", "",
+          ...["", "Before", "After", "Page", ""].map((name) => create("th", "", name)))), body);
+        only.addEventListener("change", () => table.classList.toggle("only-changed", only.checked));
+        box.replaceChildren(create("div", "level-head", create("span", "", `${changed.length.toLocaleString("en")} of ${rows.length.toLocaleString("en")} headings get another level`),
+          create("label", "", only, " Only these"),
+          ...(undoable.length > 1 && ended ? [button("Undo all", "text-button", () => decide("undo", undoable.map(({ change }) => change.id)))] : [])),
+          create("div", "table-scroller", table));
+        drawActions();
+      }).catch((error) => box.replaceChildren(create("p", "model-detail", error.message)));
+      return box;
+    }
+
     // What a document says, for a summary.
     function drawNote(change) {
       const under = create("div", "");
@@ -330,11 +389,13 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
 
     function drawChanges(each) {
       const rows = each.changes.filter(({ field }) => field.startsWith("row:"));
+      const levels = each.changes.some(({ field }) => field.startsWith("heading:"));
       return [
-        ...each.changes.filter((change) => !rows.includes(change)).map((change) => (change.field === "labels" ? drawLabels(change)
+        ...(levels ? [drawHeadings(each)] : []),
+        ...each.changes.filter((change) => !rows.includes(change) && !change.field.startsWith("heading:")).map((change) => (change.field === "labels" ? drawLabels(change)
           : change.field.startsWith("note:") ? drawNote(change)
-            : ["rows", "notes"].includes(change.field) ? create("p", "model-detail", change.reason ?? "Nothing was found.") : drawChange(change, each))),
-        ...(each.more && !rows.length ? [create("p", "model-detail", `And ${each.more.toLocaleString("en")} more.`)] : []),
+            : ["rows", "notes", "headings"].includes(change.field) ? create("p", "model-detail", change.reason ?? "Nothing was found.") : drawChange(change, each))),
+        ...(each.more && !rows.length && !levels ? [create("p", "model-detail", `And ${each.more.toLocaleString("en")} more.`)] : []),
         ...(rows.length ? [drawRows(rows, each.more)] : []),
         ...describedNotes(each),
         ...(each.notes.left_out && rows.length ? [create("p", "model-detail",
@@ -443,9 +504,9 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
     };
   }
 
-  return { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf, leftOut };
+  return { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf, leftOut, levelRows };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf, leftOut };
+  module.exports = { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf, leftOut, levelRows };
 }

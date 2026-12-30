@@ -53,6 +53,8 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/summarize.py` | The analysis that writes one new document about many: notes, combining, writing and checking each sentence |
 | `src/backend/earth_explorer/describe_pictures.py` | The analysis that describes pictures with a model that sees images, after a test that it does |
 | `src/backend/earth_explorer/describe_tables.py` | The analysis that describes tables, long ones in parts, and leaves out numbers that the table doesn't print |
+| `src/backend/earth_explorer/repair_headings.py` | The analysis that gives headings the level that they have in the contents, with the rules that a tree must follow |
+| `src/backend/earth_explorer/contents.py` | The contents of a document, made from its headings each time |
 | `src/backend/earth_explorer/archive_editor.py` | Writes descriptions into a copy of a DCLX file, changes nothing else in it, and checks the result |
 | `src/backend/earth_explorer/document_edits.py` | Saves them as one new version of the document, never over the work of another, and Accept and Undo of them |
 | `src/backend/earth_explorer/analysis_steps.py` | Steps of a job that need the results of others: when they can run, documents that failed, and writing without them |
@@ -107,6 +109,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0022_reusable_findings.sql` | Results that stay in the job, and the tables that are saved from them |
 | `src/backend/earth_explorer/store/migrations/0023_synthesis.sql` | Steps of a job that need others, documents that it is written without, and what it made, with its sentences and their sources |
 | `src/backend/earth_explorer/store/migrations/0024_document_edits.sql` | Versions that were made by changing an earlier one, and what changed |
+| `src/backend/earth_explorer/store/migrations/0025_heading_levels.sql` | The levels of headings among these changes |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`
@@ -166,6 +169,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/scripts/check-extraction.py` | By hand: 27 made-up papers read by a model server of yours, compared with their known metadata and references |
 | `src/scripts/check-collecting.py` | By hand: 27 made-up papers classified and collected into a table by a model server of yours, compared with what they say |
 | `src/scripts/check-synthesis.py` | By hand: every value of a model gathered from 27 made-up papers, and a summary of them, with separate models to read and write, compared with what they say |
+| `src/scripts/check-headings.py` | By hand: the headings of two made-up documents ordered by a model server of yours, compared with their right levels |
 | `src/scripts/check-descriptions.py` | By hand: the pictures and tables of a made-up report described by a model server of yours, compared with what they show |
 | `src/scripts/check-agents.py` | By hand: 50 agents on 4 threads with a model server of yours and made-up questions, fewer agents while they run, Stop and Resume |
 | `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |

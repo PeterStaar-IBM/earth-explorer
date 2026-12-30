@@ -38,7 +38,7 @@ Afterwards, distinguish saved, unchanged, skipped, failed and pending review. A 
 
 | Finding | Design consequence |
 | --- | --- |
-| The [conversion hook](../../src/backend/earth_explorer/library_add.py#L514) estimates by page, [Jobs.described](../../src/backend/earth_explorer/jobs.py#L953) by completed item and worker slots, and [list_jobs](../../src/backend/earth_explorer/tools.py#L1822) uses the latter. | Compute a single analysis ETA. Expose the same numbers in chat, the Jobs list, detail, commands and tools (§5). |
+| The [conversion hook](../../src/backend/earth_explorer/library_add.py#L514) estimates by page, [Jobs.described](../../src/backend/earth_explorer/jobs.py#L953) by completed item and worker slots, and [list_jobs](../../src/backend/earth_explorer/tools.py#L1848) uses the latter. | Compute a single analysis ETA. Expose the same numbers in chat, the Jobs list, detail, commands and tools (§5). |
 | [ready](../../src/backend/earth_explorer/jobs.py#L136) can hold a step. It cannot resolve a failed dependency. [Retry](../../src/backend/earth_explorer/jobs.py#L935) requeues every failure and technical review. | Resolve blocked descendants explicitly. Distinguish a missing output from a published incomplete one. A user decision reopens only affected work (§7). |
 | The original plan used a versioned reader in the first operation but scheduled it after synthesis. A page or window alone loses the exact passage. | Build the source index first. Keep findings, evidence, decisions and output links independently addressable (§4). |
 | The same collection can change before Start, while reading, or after publication. Metadata belongs to the asset even when the cited version is historical. | Define the checks at each boundary. Freeze the read set and guard every mutation against the current target (§3, §6). |
@@ -110,7 +110,7 @@ Add **Tasks** to Models for installed operations. Extend [save_server](../../src
 
 ### 3.1 One request contract
 
-Add `prepare_analysis_job` to the [tool registry](../../src/backend/earth_explorer/tools.py#L2202) and a Jobs form backed by the same service. The tool creates a job in `scanning` and returns the job number, UUID, normalized operation, current state and card reference. The model can prepare and present the job in one turn. One click authorizes the displayed batch, including ordinary writes under its policy. Only a user action can launch it. [propose_job_action](../../src/backend/earth_explorer/tools.py#L2012) continues to address existing jobs.
+Add `prepare_analysis_job` to the [tool registry](../../src/backend/earth_explorer/tools.py#L2228) and a Jobs form backed by the same service. The tool creates a job in `scanning` and returns the job number, UUID, normalized operation, current state and card reference. The model can prepare and present the job in one turn. One click authorizes the displayed batch, including ordinary writes under its policy. Only a user action can launch it. [propose_job_action](../../src/backend/earth_explorer/tools.py#L2038) continues to address existing jobs.
 
 Example arguments for the reported request
 
@@ -149,7 +149,7 @@ Keep the two compound operations explicit, metadata with references and heading 
 
 ### 3.2 Attribution and repeat requests
 
-Pass the verified session and an application-generated turn/request ID from [Electron](../../src/frontend/main/main.js#L100) through [backend-process.js](../../src/frontend/main/backend-process.js#L184), [the chat endpoint](../../src/backend/earth_explorer/main.py#L635), [run_tool](../../src/backend/earth_explorer/models.py#L947) and dispatch. Keep the call ID for audit. A Jobs form uses a stable submission ID without requiring a session. Avoid nullable columns in the uniqueness key. Never take attribution from model arguments or store it on a shared toolbox.
+Pass the verified session and an application-generated turn/request ID from [Electron](../../src/frontend/main/main.js#L100) through [backend-process.js](../../src/frontend/main/backend-process.js#L184), [the chat endpoint](../../src/backend/earth_explorer/main.py#L650), [run_tool](../../src/backend/earth_explorer/models.py#L947) and dispatch. Keep the call ID for audit. A Jobs form uses a stable submission ID without requiring a session. Avoid nullable columns in the uniqueness key. Never take attribution from model arguments or store it on a shared toolbox.
 
 Use a unique key over origin, request ID and canonical intent. A transport replay or repeated equivalent call in the same turn returns the original job, even after membership changes. Check it before resolving live defaults again. Create the key, request and frozen source list in [Jobs.create](../../src/backend/earth_explorer/jobs.py#L737) together. On a uniqueness race, roll back and return the winner. A deliberate new turn is a new request. A dropped chat stream can rediscover its job from Jobs.
 
@@ -174,7 +174,7 @@ Distinguish background requests from direct edits in the prompt and dispatcher. 
 
 ### 4.1 Read the immutable source before flattening
 
-Build a shared version-aware index beside [Library](../../src/backend/earth_explorer/documents.py#L251), aligned with the [ontology evidence model](../planned/2026-12-24-ontology-v2.md#41-claims-evidence-and-provenance) and [document selectors](../planned/2026-12-24-ontology-v2.md#8-instances-in-documents). Read the archive’s validated `document.xml`. The ordinary Markdown text, capped outline and table previews are display aids. Reject unsafe package paths, external resource resolution, malformed XML, unsupported schemas and oversized inputs with bounded reasons.
+Build a shared version-aware index beside [Library](../../src/backend/earth_explorer/documents.py#L253), aligned with the [ontology evidence model](../planned/2026-12-24-ontology-v2.md#41-claims-evidence-and-provenance) and [document selectors](../planned/2026-12-24-ontology-v2.md#8-instances-in-documents). Read the archive’s validated `document.xml`. The ordinary Markdown text, capped outline and table previews are display aids. Reject unsafe package paths, external resource resolution, malformed XML, unsupported schemas and oversized inputs with bounded reasons.
 
 | Unit | Stable selector and context |
 | --- | --- |
@@ -184,9 +184,9 @@ Build a shared version-aware index beside [Library](../../src/backend/earth_expl
 | Table | Element path, original table number, one-based physical row and column, merged-cell anchor and extent, header and relevant unit cells. Keep the mapping from DocLang cell tokens to the grid. |
 | Picture or panel | Element path, original one-based reader number, image digest, native dimensions and pixel bounds where applicable. Retain any resize or crop transform for mapping back to the original. |
 
-Index nested content, lists, text before the first heading, captions and furniture separately. Body iteration excludes headers, captions and nested cells unless requested. [pictures](../../src/backend/earth_explorer/documents.py#L389) filters missing images. Reconcile order with the viewer without renumbering survivors. For absent page metadata use section, passage or element. Reject ambiguous mappings.
+Index nested content, lists, text before the first heading, captions and furniture separately. Body iteration excludes headers, captions and nested cells unless requested. [pictures](../../src/backend/earth_explorer/documents.py#L418) filters missing images. Reconcile order with the viewer without renumbering survivors. For absent page metadata use section, passage or element. Reject ambiguous mappings.
 
-Give models only bounded windows and opaque handles to indexed elements. Resolve handles server-side against the pinned input. Store the original excerpt or digest and the normalization version. For quotation matching collapse whitespace with a reversible map to source offsets. Preserve signs, case, units and punctuation. Reject out-of-range spans, absent quotations, ambiguous matches, incorrect versions and unknown handles. A matching string proves presence. Show its surrounding context for checking meaning. Test non-BMP text against JavaScript offsets. Feed the same ordered selectors to [read_document](../../src/backend/earth_explorer/tools.py#L1526) for finds, passages, headings and tables. A chat citation and a job citation to the same span must resolve identically.
+Give models only bounded windows and opaque handles to indexed elements. Resolve handles server-side against the pinned input. Store the original excerpt or digest and the normalization version. For quotation matching collapse whitespace with a reversible map to source offsets. Preserve signs, case, units and punctuation. Reject out-of-range spans, absent quotations, ambiguous matches, incorrect versions and unknown handles. A matching string proves presence. Show its surrounding context for checking meaning. Test non-BMP text against JavaScript offsets. Feed the same ordered selectors to [read_document](../../src/backend/earth_explorer/tools.py#L1530) for finds, passages, headings and tables. A chat citation and a job citation to the same span must resolve identically.
 
 ### 4.2 Findings and evidence for later ontology work
 
@@ -310,7 +310,7 @@ Reuse [progressOf and progressBlock](../../src/frontend/renderer/panels/job-pane
 - **Blocked** · “26 of 27 sources read successfully · 1 failed · no summary written” with **Retry failed** and **Review gap**.
 - **Finished** · “Summary saved · 25 sources used · 1 had no relevant findings · 1 omitted by decision” with links to output, omissions and evidence.
 
-Update `jobLine`, [job_for_model](../../src/backend/earth_explorer/tools.py#L1749), item filters and screen context together. Return seconds and safe stage counts to `list_jobs`, derive legacy minutes from the same estimate and avoid “0 min left” for positive times. Keep `failed`, `needs_review` and editorial decisions separately filterable. Replace library-specific end messages, file labels, thumbnails and session recording for the new kinds. Record only actual published assets once per version.
+Update `jobLine`, [job_for_model](../../src/backend/earth_explorer/tools.py#L1775), item filters and screen context together. Return seconds and safe stage counts to `list_jobs`, derive legacy minutes from the same estimate and avoid “0 min left” for positive times. Keep `failed`, `needs_review` and editorial decisions separately filterable. Replace library-specific end messages, file labels, thumbnails and session recording for the new kinds. Record only actual published assets once per version.
 
 Reuse the existing polling cadence. Recover from transient poll failures, discard out-of-order responses and reconnect on reopen or Resume. Preserve focus, expanded details and paginated results. Session records hold references and outcomes, never raw source content, credentials, paths or model messages.
 
@@ -339,13 +339,13 @@ Metadata is **asset-wide**. [document_id](../../src/backend/earth_explorer/docum
 
 ### 6.2 Describe pictures and tables
 
-Use `describe_pictures` with actual image bytes from [Library.picture](../../src/backend/earth_explorer/documents.py#L361), page, caption and limited adjacent text. Process every eligible picture independently. By default stage missing descriptions for review. Allow automatic filling only when the overview explicitly selects it. Report missing, corrupt or unreadable images by original number. For `describe_tables`, read the full table in bounded row groups with headers, then reconcile one description. Preserve values, units and uncertainty.
+Use `describe_pictures` with actual image bytes from [Library.picture](../../src/backend/earth_explorer/documents.py#L390), page, caption and limited adjacent text. Process every eligible picture independently. By default stage missing descriptions for review. Allow automatic filling only when the overview explicitly selects it. Report missing, corrupt or unreadable images by original number. For `describe_tables`, read the full table in bounded row groups with headers, then reconcile one description. Preserve values, units and uncertainty.
 
 In the installed DocLang 0.11 schema, picture and table both use `element_head`. Write a single `description` in the permitted position after captions and before summary, custom data or the element body. Preserve `src`, captions, provenance, table cells, chart data and mixed text. Escape generated plain text. An existing description stays unless a reviewed replacement is accepted. Validate schema support for each input version. Expose saved descriptions in the library, reader and exported archive. Test the actual reader round trip, including a picture with no caption.
 
 ### 6.3 Repair heading levels and build contents
 
-`repair_headings` reads **every** heading in source order with page, nearby body context, original level, numbering and available layout evidence. [Library.outline](../../src/backend/earth_explorer/documents.py#L331) caps output at 60 headings. Use the full iterator from §4. For long documents, infer an overall hierarchy first, process overlapping ranges and reconcile boundaries against a single ordered tree.
+`repair_headings` reads **every** heading in source order with page, nearby body context, original level, numbering and available layout evidence. [Library.outline](../../src/backend/earth_explorer/documents.py#L360) caps output at 60 headings. Use the full iterator from §4. For long documents, infer an overall hierarchy first, process overlapping ranges and reconcile boundaries against a single ordered tree.
 
 Return only existing heading locators, proposed positive levels, supporting evidence and explanations. Check for duplicate targets, orphaned children, implausible jumps and inconsistent numbering. Preserve wording, order, formatting and running headers. Show the original and proposed trees side by side with page links. Accept a document or selected changes, then validate the complete tree again. Write only approved `heading/@level` changes. No automatic conversion of arbitrary body text into headings.
 
@@ -460,7 +460,7 @@ Group results by source version. Filter saved, unchanged, missing, incomplete, c
 | `POST /api/jobs/analysis` | The Jobs form and preparation tool share validation and creation. Return the durable job reference. |
 | `GET /api/jobs/{reference}/results` | Paginate a fixed result revision by document, status or stage. Include stable result IDs, coverage, evidence handles, allowed actions and linked outputs. |
 | `GET /api/jobs/{reference}/evidence/{id}` | Resolve an authorized finding’s evidence to the exact version and bounded context, or report unavailable. Never accept file paths or executable XPath from clients. |
-| `POST /api/jobs/change` | Extend the existing [action endpoint](../../src/backend/earth_explorer/main.py#L590) with checked selection, review, gap, retry, export and undo actions. Validate state, target IDs, relevant revisions and a unique action ID for mutations. Return current state and any receipt. |
+| `POST /api/jobs/change` | Extend the existing [action endpoint](../../src/backend/earth_explorer/main.py#L605) with checked selection, review, gap, retry, export and undo actions. Validate state, target IDs, relevant revisions and a unique action ID for mutations. Return current state and any receipt. |
 
 Wire the actions through the Electron main process, preload allowlist, backend client and renderer. Repeat submissions with the same ID and payload return the same result. Reject changed payloads or stale selections and reload the diff. A decision closes that candidate revision. Revalidate unselected changes against the new parent. Record rejections without conflating them with failed attempts.
 
@@ -572,6 +572,18 @@ The phases are built one after another in one pull request, with their tests and
 - The highest and lowest values of a table are found by a program and given to the model. Without them, one of three models gave a wrong highest value for a table of 180 rows.
 - Live, with a made-up report and three models that see images: in the last run, two passed every check, and one read a town's name wrong in a chart (one letter). Nothing can check what a model reads in a picture. A fourth model accepts images without seeing them: the test image stopped its job.
 
+**Phase 8, built.** `repair_headings` ([repair_headings.py](../../src/backend/earth_explorer/repair_headings.py)), with the contents in [contents.py](../../src/backend/earth_explorer/contents.py), tested in [test_headings.py](../../tests/backend/test_headings.py). Where it differs from the text above, and what was found:
+
+- `build_toc` is no job and has no table in the catalogue. The contents are made from the headings of the version's file whenever it is opened, without a model, so they can't be out of date after a change or its undo. The Library, `read_document` and the results show them.
+- The levels are saved without a review, as in the other jobs. The review is an option, and shows both trees.
+- The parts of a long document don't overlap in what they decide. A model first reads all headings and says how the document is built. Each part then goes on from the levels that the part before it got, so there is one tree and nothing to reconcile.
+- A program checks the numbers, the repeated headings and the jumps. In 34 of 85 local documents, read without any model, numbered headings were not below their parent: 988 headings.
+- The size of a heading on its page is not given to the model. In 39 local documents with numbers, deeper headings were smaller in only 22.
+- The first heading can become the title only when nothing comes before it. The text for the chat starts at the title, so a later one would hide the cover. In 43 of 85 local documents the first heading comes first.
+- When only some levels are accepted, one that would leave a gap is refused, with the reason next to it. Undo is never refused for that.
+- The viewer can go to a page, not to a heading. In a document without pages, the text of the section is shown instead.
+- Live, with two made-up documents whose headings all had one level and four models: all 127 headings of a numbered manual were right with each. Of 19 headings without numbers, 19, 18, 16 and 15 were as expected. Three of the differences are one section that could also be part of the introduction. A later run gave other mistakes, all without numbers.
+
 Add the optional agent executor only if fixed windows fail the long-document fixtures. Require a measured coverage improvement under the same input, evidence and cost constraints. Keep the deterministic fallback for operations that need no inference.
 
 ### 9.1 Progress and ETA tests
@@ -608,6 +620,7 @@ Fake servers prove the rules. A real server shows whether they work with real wa
 | 4 | A synthetic 27-document collection from request to saved metadata, compared with its known values, for a small and a large model. |
 | 5 and 6 | Extraction, the metrics table and a summary with separate reading and writing models. |
 | 7 | Descriptions of synthetic pictures by a vision model. |
+| 8 | The levels of two made-up documents whose headings all have the same one. |
 
 A first probe on 29 December sent short synthetic requests to one remote server. It changes three things.
 

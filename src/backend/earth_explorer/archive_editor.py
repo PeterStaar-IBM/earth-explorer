@@ -1,10 +1,9 @@
-"""Changes the descriptions of pictures and tables in a DCLX file (plan of the analysis jobs, §8.1). The result is a new
-file; the one that it comes from is only read.
+"""Changes the descriptions of pictures and tables, and the levels of headings, in a DCLX file (plan of the analysis jobs,
+§8.1). The result is a new file; the one that it comes from is only read.
 
-Only the bytes of a description change in document.xml: they are put in, replaced or taken out at their place in the
-markup, which is never written again as a whole. Every other file of the archive, such as the images and the original,
-is copied. The new file is then read again: apart from the descriptions, it must say the same as before, and it must
-be as valid as it was.
+Only the bytes of a description or of a level change in document.xml, at their place in the markup, which is never
+written again as a whole. Every other file of the archive, such as the images and the original, is copied. The new file
+is then read again: apart from these, it must say the same as before, and it must be as valid as it was.
 """
 
 import re
@@ -21,11 +20,16 @@ from earth_explorer import document_index
 from earth_explorer.document_index import MARKUP, MAX_MARKUP_BYTES, DocumentIndex, Element
 from earth_explorer.settings import AppError
 
-KINDS = ("picture", "table")
+DESCRIBED = ("picture", "table")
+HEADING = "heading"
+KINDS = (*DESCRIBED, HEADING)
+# The deepest level that a heading can get.
+DEEPEST = 9
 LONGEST = 4_000
 # What comes before the description in the head of an element (element_head in the schema of DocLang).
 BEFORE = ("label", "thread", "xref", "href", "layer", "location", "caption")
 TAG = re.compile(rb"""<[^\s/>]+(?:\s+[^\s=>]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*(/?)>""")
+LEVEL = re.compile(rb"""\slevel\s*=\s*(?:"[^"]*"|'[^']*')""")
 SPACE = b" \t\r\n"
 # Characters that XML can't have.
 FORBIDDEN = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
@@ -37,12 +41,12 @@ class NotEdited(AppError):
 
 @dataclass(frozen=True)
 class Edit:
-    """The description of a picture or a table, by its number in the document. before: what must be there now. None:
-    no description."""
+    """The description of a picture or a table, or the level of a heading, by its number in the document. before: what must
+    be there now. None: no description."""
     kind: str
     number: int
-    before: str | None
-    after: str | None
+    before: str | int | None
+    after: str | int | None
 
 
 @dataclass
@@ -57,14 +61,25 @@ class Node:
     path: str = ""
 
 
-def same(one: str | None, other: str | None) -> bool:
-    """Whether two descriptions say the same: whitespace makes no difference, and an empty one is none."""
+def same(one: str | int | None, other: str | int | None) -> bool:
+    """Whether two descriptions say the same: whitespace makes no difference, and an empty one is none. Or two levels."""
+    if isinstance(one, int) or isinstance(other, int):
+        return one == other
     return " ".join((one or "").split()) == " ".join((other or "").split())
 
 
 def element_of(index: DocumentIndex, kind: str, number: int) -> Element | None:
-    """The picture or the table with this number. A table that goes on over a page has its description at its start."""
+    """The picture, the table or the heading with this number. A table that goes on over a page has its description at its
+    start. The headings are those of the running text, counted from 1."""
+    if kind == HEADING:
+        headings = index.headings()
+        return headings[number - 1] if 1 <= number <= len(headings) else None
     return next((element for element in index.elements if element.kind == kind and element.number == number), None)
+
+
+def said(element: Element) -> str | int | None:
+    """What an edit changes of an element, as it is now."""
+    return (element.level or 1) if element.kind == HEADING else element.description
 
 
 def nodes_at(markup: bytes, wanted: set[str]) -> dict[str, Node]:
@@ -108,8 +123,13 @@ def spaces_before(markup: bytes, position: int) -> bytes:
     return markup[start:position]
 
 
-def change_of(markup: bytes, node: Node, text: str | None) -> tuple[int, int, bytes]:
-    """The bytes that change for a description: from, to, and what comes there."""
+def change_of(markup: bytes, node: Node, text: str | int | None) -> tuple[int, int, bytes]:
+    """The bytes that change for a description or a level: from, to, and what comes there."""
+    if isinstance(text, int):
+        tag, new = markup[node.start:node.inner], f' level="{text}"'.encode()
+        there = LEVEL.search(tag)
+        name_end = node.start + re.match(rb"<[^\s/>]+", tag).end()
+        return (node.start + there.start(), node.start + there.end(), new) if there else (name_end, name_end, new)
     new = f"<description>{escape(text)}</description>".encode() if text else b""
     if node.closed:
         return node.start, node.end, markup[node.start:node.end].rstrip(b">").rstrip(b"/").rstrip() + b">" + new + f"</{node.name}>".encode()
@@ -128,8 +148,8 @@ def change_of(markup: bytes, node: Node, text: str | None) -> tuple[int, int, by
     return node.inner, node.inner, (space if rest.lstrip(SPACE).startswith(b"<") else b"") + new
 
 
-def changed_markup(markup: bytes, wanted: dict[str, str | None]) -> bytes:
-    """The markup with other descriptions, by the paths of their elements."""
+def changed_markup(markup: bytes, wanted: dict[str, str | int | None]) -> bytes:
+    """The markup with other descriptions and levels, by the paths of their elements."""
     nodes = nodes_at(markup, set(wanted))
     if len(nodes) != len(wanted):
         raise NotEdited("An element is not in the markup of this document.")
@@ -139,15 +159,20 @@ def changed_markup(markup: bytes, wanted: dict[str, str | None]) -> bytes:
 
 
 def edit(source: Path, target: Path, index: DocumentIndex, edits: Sequence[Edit]) -> None:
-    """Writes target: source with these descriptions. index is that of source. Raises NotEdited, and then target must
+    """Writes target: source with these descriptions and levels. index is that of source. Raises NotEdited, and then target must
     not be used."""
-    wanted: dict[str, str | None] = {}
+    wanted: dict[str, str | int | None] = {}
     for each in edits:
         element = element_of(index, each.kind, each.number) if each.kind in KINDS else None
         if not element or element.path in wanted:
             raise NotEdited(f"There is no single {each.kind} {each.number} in this document.")
-        if not same(element.description, each.before):
-            raise NotEdited(f"The {each.kind} {each.number} has another description now.")
+        if not same(said(element), each.before):
+            raise NotEdited(f"The {each.kind} {each.number} has another {'level' if each.kind == HEADING else 'description'} now.")
+        if each.kind == HEADING:
+            if type(each.after) is not int or not 1 <= each.after <= DEEPEST:
+                raise NotEdited(f"The level of a heading is from 1 to {DEEPEST}.")
+            wanted[element.path] = each.after
+            continue
         text = (each.after or "").strip() or None
         if text and (len(text) > LONGEST or FORBIDDEN.search(text)):
             raise NotEdited(f"A description is text of at most {LONGEST:,} characters.")
@@ -174,8 +199,28 @@ def edit(source: Path, target: Path, index: DocumentIndex, edits: Sequence[Edit]
     check(source, target, index, wanted)
 
 
-def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, str | None]) -> None:
-    """Reads the new file as the app and the reader do. It differs from the old one only in the descriptions."""
+def expected_elements(index: DocumentIndex, wanted: dict[str, str | int | None]) -> list[Element]:
+    """The elements that the new file must have: with these descriptions and levels, and so with other headings above them
+    (as document_index.Walk finds these)."""
+    levels = any(isinstance(value, int) for value in wanted.values())
+    found, open_ones = [], []
+    for element in index.elements:
+        value = wanted.get(element.path)
+        if element.path in wanted:
+            element = replace(element, **({"level": value} if element.kind == HEADING else {"description": value}))
+        if levels:
+            top = element.kind == HEADING and element.inside is None
+            if top:
+                open_ones = [each for each in open_ones if (each.level or 1) < (element.level or 1)]
+            element = replace(element, section=tuple(each.order for each in open_ones))
+            if top and element.body:
+                open_ones.append(element)
+        found.append(element)
+    return found
+
+
+def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, str | int | None]) -> None:
+    """Reads the new file as the app and the reader do. It differs from the old one only in the descriptions and levels."""
     from docling_core.types.doc.document import DoclingDocument
 
     try:
@@ -189,17 +234,17 @@ def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, st
     if damaged or members[0] != members[1]:
         raise NotEdited("The new file of this document lost something.")
     after = document_index.build(target)
-    expected = [replace(element, description=wanted[element.path]) if element.path in wanted else element for element in index.elements]
+    expected = expected_elements(index, wanted)
     if [(replace(element, description=None), (element.description or "").split()) for element in after.elements] != \
             [(replace(element, description=None), (element.description or "").split()) for element in expected] or \
             (after.pages, after.doclang, after.unread) != (index.pages, index.doclang, index.unread):
         raise NotEdited("The new file of this document would say something else.")
-    said = [read_by_docling(text) for text in texts]
-    if said[0][0] != said[1][0]:
+    read = [read_by_docling(text) for text in texts]
+    if read[0][0] != read[1][0]:
         raise NotEdited("Docling would read the new file of this document in another way.")
     for element in expected:
-        if element.path in wanted and element.item and not same(said[1][1].get(element.item), wanted[element.path]):
-            raise NotEdited("Docling would not read the new description.")
+        if element.path in wanted and element.item and not same(read[1][1].get(element.item), wanted[element.path]):
+            raise NotEdited(f"Docling would not read the new {'level' if element.kind == HEADING else 'description'}.")
     if (wrong := problem(target)) and wrong != problem(source):
         raise NotEdited(f"The new file of this document would not be valid DocLang. {wrong[:300]}")
     def opens(path: Path) -> bool:
@@ -214,18 +259,24 @@ def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, st
         raise NotEdited("The new file of this document could not be opened.")
 
 
-def read_by_docling(markup: str) -> tuple[dict[str, Any], dict[str, str]]:
-    """What Docling reads: the document without the descriptions of its pictures and tables, and these alone."""
+def read_by_docling(markup: str) -> tuple[dict[str, Any], dict[str, str | int]]:
+    """What Docling reads: the document without the descriptions of its pictures and tables and the levels of its headings,
+    and these alone."""
     from docling_core.transforms.deserializer.doclang import DocLangDocDeserializer
 
-    said, descriptions = DocLangDocDeserializer().deserialize_str(markup).export_to_dict(), {}
-    for item in [*said.get("pictures", []), *said.get("tables", [])]:
+    document, found = DocLangDocDeserializer().deserialize_str(markup).export_to_dict(), {}
+    for item in [*document.get("pictures", []), *document.get("tables", [])]:
         meta = item.get("meta") or {}
         if about := meta.pop("description", None):
-            descriptions[item["self_ref"]] = about.get("text", "")
+            found[item["self_ref"]] = about.get("text", "")
         if not meta:
             item.pop("meta", None)
-    return said, descriptions
+    # Level 1 of DocLang is the title in Docling, and level 2 is a section header of level 1.
+    for item in document.get("texts", []):
+        if item.get("label") in ("title", "section_header"):
+            found[item["self_ref"]] = item.pop("level", 0) + 1
+            item["label"] = "section_header"
+    return document, found
 
 
 def problem(path: Path) -> str | None:

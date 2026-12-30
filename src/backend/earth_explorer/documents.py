@@ -24,6 +24,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 import httpx
 
 from earth_explorer import document_index
+from earth_explorer.contents import contents
 from earth_explorer.document_index import DocumentIndex, Element, Unreadable
 from earth_explorer.settings import AppError
 
@@ -34,6 +35,7 @@ FETCH_TIMEOUT_SECONDS = 30.0
 USER_AGENT = "EarthExplorer/0.1 (desktop app; reads pages that its user asks for)"
 PAGE_TYPES = ("text/html", "application/xhtml+xml")
 MAX_OUTLINE = 60
+MAX_SECTION = 60_000
 MAX_TABLE_PREVIEW_ROWS = 50
 PART_CHARACTERS = 6_000
 MAX_FOUND_PASSAGES = 6
@@ -318,6 +320,33 @@ class Library:
                     for element in elements_of(document, index, reference):
                         found[element.order] = element
         return [found[order] for order in sorted(found)]
+
+    def contents(self, path: Path) -> list[dict[str, Any]]:
+        """All headings as a tree (contents.py), or none when the markup can't be indexed: the text can still be read."""
+        try:
+            return contents(self.index(path))
+        except Unreadable:
+            return []
+
+    def section(self, path: Path, number: Any, longest: int = MAX_SECTION) -> dict[str, Any]:
+        """The text of a heading, by its number in the contents, with all that is below it: up to the next heading that
+        is not. As in Library.text, or from the markup for what that leaves out, such as a cover before the title."""
+        index = self.index(path)
+        headings = index.headings()
+        if type(number) is not int or not 1 <= number <= len(headings):
+            raise DocumentError(f"There is no heading {str(number)[:20]}. This document has {len(headings)} headings.")
+        heading = headings[number - 1]
+        after = next((each for each in headings[number:] if (each.level or 1) <= (heading.level or 1)), None)
+        text, marks = self.marked(path)
+        starts = {reference: mark.start for mark in reversed(marks) for reference in mark.items}
+        start, end = starts.get(heading.item), starts.get(after.item) if after else len(text)
+        if start is not None and end is not None and start < end:
+            said = text[start:end].strip()
+        else:
+            until = after.order if after else len(index.elements) + 1
+            said = "\n".join(element.text for element in index.elements[heading.order - 1:until - 1] if element.body and element.text)
+        found = contents(index)[number - 1]
+        return {**found, "text": said[:longest], "characters": len(said), "title": found["text"]}
 
     def headings(self, path: Path) -> list[str]:
         with self.lock:

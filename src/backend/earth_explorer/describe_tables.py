@@ -13,7 +13,7 @@ from earth_explorer.analysis_calls import StepFailed, Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Skip, Stage, Unit
 from earth_explorer.analysis_results import Found
 from earth_explorer.describe_pictures import FOCUS, ONLY_THIS, WRITE, around, description_of, wanted, writes
-from earth_explorer.document_edits import Described, save_descriptions
+from earth_explorer.document_edits import Proposed, save
 from earth_explorer.document_index import DocumentIndex, Element
 from earth_explorer.document_windows import lines, row_line, table_rows
 from earth_explorer.printed_numbers import numbers
@@ -211,12 +211,12 @@ def finish(context: Any, results: list[dict[str, Any]]) -> None:
             table = pieces(index, result["number"])[0]
             cell = next(each for each in table.cells if each.text)
             found = Found(result["text"], [evidence.cell_evidence(index, f"{table.handle}:r{cell.row}c{cell.column}")], position, "inferred")
-        described.append(Described("table", result["number"], result["text"], found, result.get("reason")))
+        described.append(Proposed("table", result["number"], result["text"], found, result.get("reason")))
     elements, there = wanted("table", context.request, index.elements)
     parts = {element.number: len(parts_of(index, element.number)) for element in elements}
     notes = {"described_before": there, "empty_tables": [number for number, count in parts.items() if not count],
              "long_tables": [number for number, count in parts.items() if count > MOST_PARTS]}
-    save_descriptions(context, described, {name: numbers for name, numbers in notes.items() if numbers})
+    save(context, described, {name: numbers for name, numbers in notes.items() if numbers})
 
 
 OPERATION = Operation(

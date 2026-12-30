@@ -273,12 +273,12 @@ Versions that were made by changing an earlier version, and not by converting th
 
 ### `document_edit_changes`
 
-The descriptions that differ from the parent.
+The descriptions of pictures and tables, and the levels of headings, that differ from the parent.
 
 | Column | Meaning |
 | --- | --- |
-| `asset_id`, `number`, `kind`, `item_number` | Primary key: the version, `picture` or `table`, and its number in the document |
-| `before`, `after` | The description, or empty for none |
+| `asset_id`, `number`, `kind`, `item_number` | Primary key: the version, `picture`, `table` or `heading`, and its number in the document. The headings are those of the running text |
+| `before`, `after` | The description, or empty for none. For a heading its level, such as `3` |
 
 ### `conversions`
 

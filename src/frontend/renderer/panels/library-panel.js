@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
+const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -101,10 +101,10 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
   // How a version was made (plan of Docling's models, §3.6): the pipeline, the model and engine, and Docling's version.
   // The model's repository and revision go in the tooltip.
   // Of a version that a job or a decision made from an earlier one (document_edits.py): what is new in it.
-  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", undo: "descriptions undone",
-    accept: "accepted descriptions" };
+  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", repair_headings: "other levels of headings",
+    undo: "changes undone", accept: "accepted changes" };
   function editedLine({ edited }) {
-    return edited ? `Version ${edited.from_version} with ${EDITS[edited.by] ?? "other descriptions"}${edited.job ? `, job #${edited.job}` : ""}` : null;
+    return edited ? `Version ${edited.from_version} with ${EDITS[edited.by] ?? "changes"}${edited.job ? `, job #${edited.job}` : ""}` : null;
   }
 
   function madeWith(conversion) {
@@ -263,7 +263,7 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
     let openAsset = null;
     let openVersion = null;
     const editButton = details.querySelector("#edit-document");
-    // Metadata, tables, pictures and Details, folded next to each other below the bar: one opens at a time.
+    // Metadata, contents, tables, pictures and Details, folded next to each other below the bar: one opens at a time.
     const folds = [...details.querySelectorAll(".fold")];
     const panel = (name) => details.querySelector(`[data-panel="${name}"]`);
     function fold(name, open = null) {
@@ -652,6 +652,43 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
       return text ? [create("p", "part-description", create("span", "model-detail", "Description: "), text)] : [];
     }
 
+    // The contents of the open document: every heading below the one that it is under. A click goes to its page, or, in
+    // a document without pages, shows the text below it.
+    function drawContents(contents, pages) {
+      panel("contents").replaceChildren(contentsList(contents, (each) => {
+        const open = button(each.text || "–", "text-button contents-link", () => (pages ? goToPage(each.page) : openSection(each)));
+        open.title = pages ? `Go to page ${each.page}` : "Show the text";
+        return pages ? [open, create("span", "model-detail contents-page", String(each.page))] : [open];
+      }));
+    }
+
+    // The text below a heading, in place of the document. The chat is not told of it: it can read it by itself.
+    async function openSection({ heading }) {
+      const reference = opened.reference;
+      const current = partState.begin(reference);
+      details.hidden = true;
+      part.hidden = false;
+      openDetail(element, closePart);
+      const body = part.querySelector(".part-body");
+      part.querySelector("h3").textContent = "";
+      part.querySelector(".detail-origin").textContent = `of ${titleOf(openAsset, openVersion)}`;
+      part.querySelector(".part-actions").replaceChildren();
+      body.replaceChildren(create("p", "model-detail", "Loading…"));
+      part.querySelector("#close-part").focus();
+      try {
+        const section = await call("documentSection", reference, heading);
+        if (partState.isLatest(current)) {
+          part.querySelector("h3").textContent = section.title;
+          body.replaceChildren(create("div", "part-section", section.text), ...(section.characters > section.text.length
+            ? [create("p", "model-detail", "The rest is too long to show here.")] : []));
+        }
+      } catch (error) {
+        if (partState.isLatest(current)) {
+          body.replaceChildren(create("p", "model-detail", error.message));
+        }
+      }
+    }
+
     // The pictures of the open document, drawn the first time they are shown: each with its number, page and caption.
     function drawPictures() {
       const box = panel("pictures");
@@ -727,7 +764,7 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
       message.textContent = "Opening the document…";
       const current = state.begin({ mode: "document" });
       try {
-        const { name, data, pages, tables, pictures } = await call("viewDocument", version.reference);
+        const { name, data, pages, tables, pictures, contents } = await call("viewDocument", version.reference);
         if (!state.isLatest(current)) {
           return;
         }
@@ -738,6 +775,10 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
         fold(null);
         panel("metadata").replaceChildren();
         drawAbout(asset, version, facts);
+        const contentsFold = folds.find((each) => each.dataset.fold === "contents");
+        contentsFold.hidden = !contents.length;
+        contentsFold.textContent = count(contents.length, "heading");
+        drawContents(contents, pages);
         const tableFold = folds.find((each) => each.dataset.fold === "tables");
         tableFold.hidden = !tables.length;
         tableFold.textContent = count(tables.length, "table");
@@ -1220,15 +1261,36 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
     };
   }
 
+  // Headings as nested lists, each below the one that it is under. draw: what stands for a heading.
+  function contentsList(contents, draw) {
+    const top = create("ol", "contents-list");
+    const lists = new Map();
+    const items = new Map();
+    for (const each of contents) {
+      const item = create("li", "", create("div", "contents-line", ...draw(each)));
+      items.set(each.heading, item);
+      let list = top;
+      if (each.parent) {
+        list = lists.get(each.parent) ?? create("ol", "");
+        if (!lists.has(each.parent)) {
+          lists.set(each.parent, list);
+          items.get(each.parent).append(list);
+        }
+      }
+      list.append(item);
+    }
+    return top;
+  }
+
   // The line above a list that /library --model or --pipeline filters, or "" for none.
   function madeLine({ model, pipeline } = {}) {
     const parts = [model && `the model ${model}`, pipeline && `the ${pipeline} pipeline`].filter(Boolean);
     return parts.length ? `Only the documents whose current version was made with ${parts.join(" and ")}` : "";
   }
 
-  return { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
+  return { createLibraryPanel, libraryScreen, createPartState, contentsList, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
+  module.exports = { libraryScreen, createPartState, contentsList, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 }

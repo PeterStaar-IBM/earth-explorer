@@ -100,5 +100,18 @@ test("each affiliation is numbered once, and each author has the numbers of thei
 test("a version that was made from another says what is new in it", () => {
   assert.equal(editedLine({ number: 1 }), null);
   assert.equal(editedLine({ edited: { from_version: 1, by: "describe_pictures", job: 12 } }), "Version 1 with descriptions of pictures, job #12");
-  assert.equal(editedLine({ edited: { from_version: 2, by: "undo", job: 12 } }), "Version 2 with descriptions undone, job #12");
+  assert.equal(editedLine({ edited: { from_version: 2, by: "repair_headings", job: 13 } }), "Version 2 with other levels of headings, job #13");
+  assert.equal(editedLine({ edited: { from_version: 3, by: "undo", job: 13 } }), "Version 3 with changes undone, job #13");
+});
+
+test("the contents are nested lists, also when levels are left out", () => {
+  const node = (tag) => ({ tag, children: [], append(...more) { this.children.push(...more); } });
+  globalThis.document = { createElement: node };
+  const { contentsList } = require("../../src/frontend/renderer/panels/library-panel.js");
+  const shape = (list) => list.children.map(({ children: [line, below] }) => (below ? [line.children[0], shape(below)] : line.children[0]));
+  const heading = (number, text, parent) => ({ heading: number, text, parent });
+  const list = contentsList([heading(1, "Title", null), heading(2, "1", 1), heading(3, "1.1.1", 2), heading(4, "1.2", 2), heading(5, "2", 1), heading(6, "Annex", null)],
+    ({ text }) => [text]);
+  assert.deepEqual(shape(list), [["Title", [["1", ["1.1.1", "1.2"]], "2"]], "Annex"]);
+  delete globalThis.document;
 });

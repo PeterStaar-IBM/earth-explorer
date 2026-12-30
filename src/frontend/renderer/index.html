@@ -189,11 +189,13 @@
                 <button type="button" class="fold" data-fold="metadata" aria-expanded="false">Metadata</button>
                 <button id="edit-document" type="button" class="text-button" title="The title and metadata, never the content">Edit</button>
               </span>
+              <button type="button" class="fold" data-fold="contents" aria-expanded="false"></button>
               <button type="button" class="fold" data-fold="tables" aria-expanded="false"></button>
               <button type="button" class="fold" data-fold="pictures" aria-expanded="false"></button>
               <button type="button" class="fold" data-fold="details" aria-expanded="false">Details</button>
             </div>
             <div class="fold-panel document-reference" data-panel="metadata" hidden></div>
+            <nav class="fold-panel" data-panel="contents" aria-label="Contents" hidden></nav>
             <div class="fold-panel" data-panel="tables" hidden>
               <p class="model-detail">Save one as a table to query it, chart it or edit it.</p>
               <div class="document-table-list"></div>

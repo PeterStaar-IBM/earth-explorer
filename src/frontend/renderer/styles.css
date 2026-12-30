@@ -1232,6 +1232,81 @@ body {
   font-size: inherit;
 }
 
+/* The contents of a document: its headings, each below the one that it is under. */
+.contents-list,
+.contents-list ol {
+  margin: 0;
+  padding-left: 1.1rem;
+  list-style: none;
+}
+
+.contents-list {
+  padding-left: 0;
+}
+
+.contents-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.1rem 0;
+}
+
+.page button.text-button.contents-link {
+  padding: 0;
+  font-size: inherit;
+  text-align: left;
+}
+
+.contents-page {
+  font-variant-numeric: tabular-nums;
+}
+
+.part-section {
+  max-width: 46rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The contents before and after a job that repairs headings, next to each other. */
+.level-head {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.level-rows {
+  width: 100%;
+}
+
+.table-scroller .level-rows td {
+  max-width: none;
+  white-space: normal;
+  vertical-align: top;
+}
+
+.level-rows .level-line {
+  color: var(--muted);
+}
+
+.level-rows .level-number {
+  display: inline-block;
+  min-width: 1.2rem;
+  font-size: 0.75em;
+}
+
+.level-rows tr.changed .level-line {
+  color: inherit;
+}
+
+.level-rows tr.changed td:nth-child(3) .level-line {
+  color: var(--accent);
+}
+
+.level-rows.only-changed tbody tr:not(.changed) {
+  display: none;
+}
+
 /* A picture or a table of a document on its own, below its bar. */
 .part-actions {
   display: inline-flex;

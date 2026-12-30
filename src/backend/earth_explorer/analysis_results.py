@@ -36,7 +36,7 @@ STATES = ("pending", "saved", "accepted", "kept", "unchanged", "rejected", "undo
 PAGE_DOCUMENTS = 20
 # Of the rows of one document, how many a page shows. The table that is saved has all.
 PAGE_ROWS = 200
-MOST_DECIDED = 500
+MOST_DECIDED = 1000
 # Of a long list, how many items and places a page shows. One change alone has all.
 SHOWN_ITEMS = 3
 SHOWN_WORDS = 300
@@ -85,7 +85,7 @@ def place_of(name: str) -> tuple[int, int]:
     """The order of the results of a document: the metadata in its order, and rows, pictures and tables by their number."""
     kind, _, number = name.partition(":")
     if number:
-        return {"table": 2}.get(kind, 1), int(number)
+        return {"table": 2, "heading": 3}.get(kind, 1), int(number)
     return 0, list(document_metadata.FIELDS).index(name) if name in document_metadata.FIELDS else 99
 
 

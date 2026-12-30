@@ -63,3 +63,11 @@ test("pictures and tables without a description are named by their numbers", () 
   assert.equal(leftOut({ missing_images: [2, 7], unreadable_images: [3], long_tables: [1] }),
     "Left out: pictures 2, 7, without an image in the file; picture 3, with an image that can't be read; table 1, too long to read.");
 });
+
+test("the contents before and after: only what holds counts", () => {
+  const { levelRows } = require("../../src/frontend/renderer/panels/analysis-results.js");
+  const heading = (number, level, change) => ({ heading: number, text: `H${number}`, level, page: 1, ...(change ? { change } : {}) });
+  const rows = levelRows([heading(1, 1), heading(2, 2, { level: 3, state: "saved" }), heading(3, 2, { level: 3, state: "undone" }),
+    heading(4, 2, { level: 4, state: "pending" }), heading(5, 2, { level: 4, state: "rejected" })]);
+  assert.deepEqual(rows.map(({ after, changed }) => [after, changed]), [[1, false], [3, true], [2, true], [4, true], [2, true]]);
+});

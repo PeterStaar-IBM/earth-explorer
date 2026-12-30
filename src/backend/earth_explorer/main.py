@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, describe_pictures, describe_tables
 from earth_explorer import document_edits, document_metadata, extract_metadata
-from earth_explorer import extract_rows, gather_metrics, job_names, job_sessions, models, paths, services, speed, summarize, tools
+from earth_explorer import extract_rows, gather_metrics, job_names, job_sessions, models, paths, repair_headings, services, speed, summarize, tools
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
@@ -76,7 +76,7 @@ async def lifespan(app: FastAPI):
         app.state.library_reconvert = LibraryReconvert(app.state.library_add)
         # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
         app.state.toolbox.worker = app.state.library_add.worker
-        for each in (extract_metadata, classify_documents, extract_rows, gather_metrics, summarize, describe_pictures, describe_tables):
+        for each in (extract_metadata, classify_documents, extract_rows, gather_metrics, summarize, describe_pictures, describe_tables, repair_headings):
             analysis_operations.install(each.OPERATION)
         app.state.analysis = AnalysisJobs(app.state.assets, app.state.toolbox.library)
         app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind,
@@ -334,7 +334,7 @@ async def add_to_library(request: Request, payload: dict[str, Any]) -> dict[str,
 
 @app.post("/api/library/view")
 async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
-    """The DCLX file, for the DocLang viewer, with its tables."""
+    """The DCLX file, for the DocLang viewer, with its tables, pictures and contents."""
     asset, version = found_document(request, payload.get("reference"))
     box = request.app.state.toolbox
     path = box.assets.document_path(asset, version)
@@ -344,10 +344,18 @@ async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, 
         name = re.sub(r"[^\w .-]+", "_", asset["title"]).strip()[:100] or "document"
         return {
             "name": f"{name}.dclx", "pages": pages, "data": base64.b64encode(data).decode(),
-            "tables": box.library.tables(path), "pictures": box.library.pictures(path),
+            "tables": box.library.tables(path), "pictures": box.library.pictures(path), "contents": box.library.contents(path),
         }
 
     return {"result": await asyncio.to_thread(read)}
+
+
+@app.post("/api/library/section")
+async def document_section(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """The text below a heading, by its number in the contents, for a document without pages to go to."""
+    asset, version = found_document(request, payload.get("reference"))
+    box = request.app.state.toolbox
+    return {"result": await asyncio.to_thread(box.library.section, box.assets.document_path(asset, version), payload.get("heading"))}
 
 
 @app.post("/api/library/thumbnail")
@@ -571,6 +579,13 @@ def job_result(request: Request, reference: str, change: str) -> dict[str, Any]:
         return {"result": analysis_results.one(db, number, change)}
 
 
+@app.get("/api/jobs/{reference}/headings")
+def job_headings(request: Request, reference: str, ordinal: int) -> dict[str, Any]:
+    """All headings of a document of a job that repairs them, with their levels before and after."""
+    number = job_number(request, reference)
+    return {"result": document_edits.headings(request.app.state.assets, request.app.state.toolbox.library, number, ordinal)}
+
+
 @app.get("/api/jobs/{reference}/written")
 def job_written(request: Request, reference: str) -> dict[str, Any]:
     """The sentences of the document that a job made, each with the passages behind it, also those that were left out."""
@@ -612,7 +627,7 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
         request.app.state.analysis.write_without(number, payload.get("approval"))
     elif action in analysis_results.ACTIONS:
         with jobs.catalogue.reading() as db:
-            in_files = document_edits.has_descriptions(db, number)
+            in_files = document_edits.in_files(db, number)
         if in_files:
             decided = document_edits.decide(request.app.state.assets, request.app.state.toolbox.library, number, action, payload.get("review"))
             return {"result": {**jobs.read(number), "review": decided}}

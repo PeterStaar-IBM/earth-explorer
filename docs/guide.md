@@ -159,7 +159,7 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 
 ### Jobs that ask a model about documents
 
-Five do the same with each document: [extract metadata and references](#extract-metadata-and-references), [classify documents](#classify-documents), [extract a table](#extract-a-table), and [describe its pictures or its tables](#describe-pictures-and-tables). Two read all documents and make one new thing: [gather values](#gather-values-about-one-thing) and [summarize](#summarize-many-documents). This is how they work:
+Six do the same with each document: [extract metadata and references](#extract-metadata-and-references), [classify documents](#classify-documents), [extract a table](#extract-a-table), [describe its pictures or its tables](#describe-pictures-and-tables), and [repair its headings](#repair-headings). Two read all documents and make one new thing: [gather values](#gather-values-about-one-thing) and [summarize](#summarize-many-documents). This is how they work:
 
 - **You ask once,** in the chat ("do … for this collection, as a job") or with **Analyse documents** in Jobs. The job writes down the exact versions of the documents. What you add to the collection later is not read, and asking the same thing twice in one question makes one job.
 - **The overview says what Start allows:** the documents, and those that are left out with the reason; the model, why it is that one, and whether it runs on this computer or where the text is sent; how many requests it needs, and the most that it may send; and what it writes. Until Start, no model reads anything. If something changed since then, such as a new version or another model, Start says so, and **Look again** makes a new overview.
@@ -184,7 +184,7 @@ Open a collection and ask "extract the metadata and references of this collectio
 - What is longer than a field can hold, such as an abstract of more than 2,000 characters, is shown and never cut.
 - **Sessions**, under the job in the chat, has every document with its state. Open one to follow what the model is asked and answers while it works, or to read it later.
 - **Session**, under each document of the job in Jobs, shows everything that the model was asked about it and answered, also answers that could not be used. Each has its own UUID and a file on your computer; see [Session logs](sessions.md#sessions-of-jobs).
-- The documents themselves don't change, and get no new version. Only [descriptions](#describe-pictures-and-tables) make one.
+- The documents themselves don't change, and get no new version. Only [descriptions](#describe-pictures-and-tables) and [repaired headings](#repair-headings) make one.
 
 ### Classify documents
 
@@ -242,6 +242,20 @@ Ask "describe all pictures of this collection, as a job", or choose **Describe p
 - **Descriptions that are there stay,** unless you choose to overwrite them. **Undo** takes one back, in a new version.
 - **The chat reads the descriptions too,** marked as descriptions and not as words of the document.
 - **`/library reconvert`** makes a version from the original, without descriptions. Run the job again for that one.
+
+### Repair headings
+
+A converter often gives all headings the same level, or puts 3.1 next to 3. Ask "repair the headings of this collection, as a job", or choose **Repair headings** in the form.
+
+- **Each document gets one new version** with the new levels. Only levels change: no words, no order, and no text becomes a heading. A printed table of contents stays as it is.
+- **Result** shows the contents before and after, next to each other. **Undo** takes one level back, and **Undo all** gives back what was there, in a new version.
+- **The rules are checked:** 3.1 is right below 3, a repeated heading keeps its level, and a heading is at most one level below the one before it. Where these overrule the model, or the model was unsure, the result says so. Without numbers, two levels can both be right, so look at these.
+- **The first heading becomes the title** only when nothing comes before it. Otherwise it stays with the highest sections.
+- **To check first,** choose **only after your review**, and accept all or some. A level that would leave a gap in the contents waits until you accept the headings around it too.
+- **A document without headings** is left out. When it shows some, convert it again with another model.
+- **`/library reconvert`** makes a version from the original, with its old levels. Run the job again for that one.
+
+To see the contents of any document, open it in the Library and click **127 headings** below its title. A heading goes to its page. In a document without pages, it shows the text of the section.
 
 ### Summarize many documents
 

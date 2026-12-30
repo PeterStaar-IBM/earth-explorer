@@ -15,7 +15,7 @@ from earth_explorer import document_index, evidence, extract_metadata
 from earth_explorer.analysis_calls import Halt, StepFailed, Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.analysis_results import Found
-from earth_explorer.document_edits import Described, save_descriptions
+from earth_explorer.document_edits import Proposed, save
 from earth_explorer.document_index import DocumentIndex, Element, Unreadable
 from earth_explorer.documents import DocumentError, picture_data
 
@@ -238,11 +238,11 @@ def finish(context: Any, results: list[dict[str, Any]]) -> None:
             unreadable.append(result["number"])
         element = next(each for each in context.index.elements if each.kind == "picture" and each.number == result["number"])
         found = Found(result["text"], [evidence.picture_evidence(context.index, context.path, element.handle)], position, "inferred") if result["text"] else None
-        described.append(Described("picture", result["number"], result["text"], found, result.get("reason")))
+        described.append(Proposed("picture", result["number"], result["text"], found, result.get("reason")))
     notes = choose(context.index, context.path, context.request)[1]
     if unreadable:
         notes["unreadable_images"] = sorted([*notes.get("unreadable_images", []), *unreadable])
-    save_descriptions(context, described, notes)
+    save(context, described, notes)
 
 
 OPERATION = Operation(

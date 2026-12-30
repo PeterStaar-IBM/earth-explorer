@@ -235,6 +235,7 @@ function startBackend(root, home = dataHome(root)) {
     reconvert: (body) => request("/api/library/reconvert", body),
     addDocument: (url) => request("/api/library/add", { url }),
     viewDocument: (reference) => request("/api/library/view", { reference }),
+    documentSection: (reference, heading) => request("/api/library/section", { reference, heading }),
     thumbnail: (reference) => request("/api/library/thumbnail", { reference }),
     picture: (reference, number) => request("/api/library/picture", { reference, number }),
     tableRows: (reference, table) => request("/api/library/table-rows", { reference, table }),
@@ -256,6 +257,7 @@ function startBackend(root, home = dataHome(root)) {
       ...(state ? { state } : {}), ...(cursor ? { cursor } : {}), ...(ordinal ? { ordinal } : {}),
     })}`),
     jobResult: (reference, change) => request(`/api/jobs/${jobNumber(reference)}/results/${encodeURIComponent(change)}`),
+    jobHeadings: (reference, ordinal) => request(`/api/jobs/${jobNumber(reference)}/headings?${new URLSearchParams({ ordinal })}`),
     jobEvidence: (reference, evidence) =>
       request(`/api/jobs/${jobNumber(reference)}/evidence/${encodeURIComponent(evidence)}`),
     jobWritten: (reference) => request(`/api/jobs/${jobNumber(reference)}/written`),
