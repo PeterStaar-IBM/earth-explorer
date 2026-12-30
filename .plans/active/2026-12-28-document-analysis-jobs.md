@@ -564,7 +564,7 @@ The phases are built one after another in one pull request, with their tests and
 **Phase 7, built.** `describe_pictures` ([describe_pictures.py](../../src/backend/earth_explorer/describe_pictures.py)) and `describe_tables` ([describe_tables.py](../../src/backend/earth_explorer/describe_tables.py)), with the editor in [archive_editor.py](../../src/backend/earth_explorer/archive_editor.py) and the versions in [document_edits.py](../../src/backend/earth_explorer/document_edits.py), tested in [test_descriptions.py](../../tests/backend/test_descriptions.py). Where it differs from the text above, and what was found:
 
 - New descriptions are saved without a review, as the other jobs do. The review is an option.
-- Docling's reader (docling-core) drops the `<description>` of a table, although the schema allows it. That of a picture is read. So the app reads descriptions from the markup itself, and an export through Docling has no table descriptions.
+- Docling's reader (docling-core) dropped the `<description>` of a table, although the schema allows it. docling-core#1184 fixes it, and the app has it since 30 December. The app still reads all descriptions from the markup itself, and the editor checks that Docling reads the same.
 - Only the XSD is checked. The Schematron rules need `saxonche`, which is not installed; with it, the same check runs them. A new version must not be worse than its parent.
 - Docling can't open a document with an image that can't be read. The job still describes its other pictures, but the Library can't show such a document, as before.
 - The pictures of one document are described one after another, documents at the same time.

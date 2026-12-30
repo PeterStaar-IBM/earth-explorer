@@ -19,7 +19,7 @@
 > | Pull request | What Earth Explorer needs from it | Pinned in |
 > | --- | --- | --- |
 > | [docling-project/docling#6042](https://github.com/docling-project/docling/pull/6042) | Flat documents, with the same inline content and section levels in all backends | `src/backend/pyproject.toml` (`docling`, `docling-slim`: branch `fix/flat-document-structure`) |
-> | [docling-project/docling-core#1184](https://github.com/docling-project/docling-core/pull/1184) | Notes and paragraphs kept in place when a document is flattened | `src/backend/pyproject.toml` (`docling-core`: branch `fix/flatten-keep-heading-notes`) |
+> | [docling-project/docling-core#1184](https://github.com/docling-project/docling-core/pull/1184) | Notes and paragraphs kept in place when a document is flattened, and the descriptions of tables read from DocLang | `src/backend/pyproject.toml` (`docling-core`: branch `fix/flatten-keep-heading-notes`) |
 > | [doclang-project/viewer#62](https://github.com/doclang-project/viewer/pull/62) | The `reveal` message, to show a table or picture of a document, and answers to a host on a `file://` page | `src/scripts/fetch-doclang-viewer.sh` (`COMMIT`, branch `host-reveal`) |
 
 ## Quick start

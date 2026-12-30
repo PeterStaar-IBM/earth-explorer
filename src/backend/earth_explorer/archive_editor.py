@@ -198,9 +198,7 @@ def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, st
     if said[0][0] != said[1][0]:
         raise NotEdited("Docling would read the new file of this document in another way.")
     for element in expected:
-        # Docling 2.159 leaves out the description of a table, which the schema allows. The app reads it from the markup.
-        if element.path in wanted and element.item and element.kind == "picture" and \
-                not same(said[1][1].get(element.item), wanted[element.path]):
+        if element.path in wanted and element.item and not same(said[1][1].get(element.item), wanted[element.path]):
             raise NotEdited("Docling would not read the new description.")
     if (wrong := problem(target)) and wrong != problem(source):
         raise NotEdited(f"The new file of this document would not be valid DocLang. {wrong[:300]}")
