@@ -232,7 +232,7 @@ class AnalysisJobs:
         that are not in it."""
         collection = on_screen.get("collection_id")
         named = [document[:36] for document in scope.get("documents", [])]
-        if RESULTS in scope or not (collection or on_screen.get("document")):
+        if not (collection or on_screen.get("document")):
             return None
         if collection:
             row = db.execute("SELECT name FROM collections WHERE collection_id = ? AND state = 'live'", (collection,)).fetchone()
@@ -244,10 +244,13 @@ class AnalysisJobs:
                 return None
             shown, of = f"the collection “{row['name']}”", f"{outside} of its documents are not in it" if len(named) > 1 else "it is not in it"
         else:
-            row = db.execute("SELECT asset_id, title FROM assets WHERE substr(asset_id, 1, 8) = ?", (on_screen["document"][:8],)).fetchone()
-            if not row or "library" in scope or row["asset_id"] in named or "collection_id" in scope and db.execute(
-                    "SELECT 1 FROM collection_members WHERE collection_id = ? AND asset_id = ?", (scope["collection_id"], row["asset_id"])).fetchone():
+            row = db.execute("SELECT asset_id, title, current_number FROM assets WHERE substr(asset_id, 1, 8) = ?", (on_screen["document"][:8],)).fetchone()
+            if not row:
                 return None
+            if named == [row["asset_id"]]:
+                version = scope["documents"][0].partition("_v")[2] or str(row["current_number"])
+                if on_screen["document"].endswith(f"_v{version}"):
+                    return None
             shown, of = f"the document “{row['title']}”", ""
         what = cls.scope_name(db, scope)
         what = f"the collection “{what}”" if "collection_id" in scope else f"“{what}”" if len(named) == 1 else what

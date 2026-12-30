@@ -34,8 +34,9 @@ from uuid import uuid4
 
 import duckdb
 
-from earth_explorer import document_metadata, paths
+from earth_explorer import analysis_steps, document_metadata, paths
 from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
+from earth_explorer.jobs import ItemFailed
 from earth_explorer.settings import AppError
 from earth_explorer.store import pages, sources
 from earth_explorer.store.database import Catalogue, now
@@ -696,13 +697,20 @@ class AssetStore:
 
     def publish(self, operation: dict[str, Any]) -> None:
         def change(db: sqlite3.Connection) -> None:
+            if operation["job_item"]:
+                analysis_steps.check_publication(db, operation["job_item"])
             key = (operation["asset_id"], operation["number"])
             db.execute("UPDATE versions SET state = 'live' WHERE asset_id = ? AND number = ?", key)
             # Also the title of a document, from its new version.
             refresh_asset(db, operation["asset_id"])
             set_state(db, operation, "committed")
 
-        self.catalogue.write(change)
+        try:
+            self.catalogue.write(change)
+        except ItemFailed:
+            # The files have already been placed. Keep them out of the library and release this item for Retry.
+            self.quarantine(operation)
+            raise
 
     def abandon(self, operation: dict[str, Any]) -> None:
         """Stops an operation before anything is in the catalogue. Its staged files, if any, go to the trash."""
@@ -715,7 +723,7 @@ class AssetStore:
         self.catalogue.write(lambda db: set_state(db, operation, "abandoned"))
 
     def quarantine(self, operation: dict[str, Any]) -> None:
-        """A version whose files are missing or changed: what there is goes to the trash, and it is not shown."""
+        """An unsafe or withdrawn version. Keep its files in the trash and leave the last live version current."""
         moved = None
         for name in ("target_folder", "source_folder"):
             folder = self.home / operation[name]
@@ -765,13 +773,16 @@ class AssetStore:
             files = [dict(row) for row in db.execute(
                 "SELECT name, bytes, sha256 FROM files WHERE asset_id = ? AND number = ?",
                 (operation["asset_id"], operation["number"]))]
-        if not source.exists() and matches(target, files):
-            self.publish(operation)
-        elif not target.exists() and matches(source, files):
+        if not target.exists() and matches(source, files):
             self.place(operation)
-            self.publish(operation)
-        else:
+        elif source.exists() or not matches(target, files):
             self.quarantine(operation)
+            return
+        try:
+            self.publish(operation)
+        except ItemFailed:
+            # publish quarantined the withdrawn output. The item will check its inputs on Resume.
+            return
 
     # The trash
 

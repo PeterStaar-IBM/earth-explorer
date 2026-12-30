@@ -98,16 +98,26 @@ The user defined the labels below. A sentence may say that a document, or its su
 say what its definition asks for. A definition says nothing about a document by itself."""
 
 
+# A word, or a number, of a title.
+NAME_WORD = r"\w+"
+
+
 def values_in(text: str) -> list[set[float]]:
     """Every number in a text, with all that it can mean."""
     return [set(one.readings) for one in numbers(text)]
 
 
-def invented(text: str, said: list[str]) -> str | None:
-    """A number of a text that is in none of these others, as people read it."""
+def invented(text: str, said: list[str], titles: list[str] | tuple[str, ...] = ()) -> str | None:
+    """A number of a text that is in none of these others, as people read it. One that belongs to the name of a document, such
+    as "Study 13", is known from its title. The same number elsewhere is not: a title supplies no measurements."""
     there = {value for each in said for readings in values_in(each) for value in readings}
+    names = [f" {' '.join(re.findall(NAME_WORD, title.casefold()))} " for title in titles]
     for one in numbers(text):
-        if not set(one.readings) & there:
+        before, after = re.findall(NAME_WORD, text[:one.start].casefold())[-1:], re.findall(NAME_WORD, text[one.end:].casefold())[:1]
+        number = " ".join(re.findall(NAME_WORD, text[one.start:one.end].casefold()))
+        # With the word before it, or for a title that begins with it, the word after it.
+        named = before and any(f" {before[0]} {number} " in name for name in names) or after and any(name.startswith(f" {number} {after[0]} ") for name in names)
+        if not named and not set(one.readings) & there:
             return text[one.start:one.end]
     return None
 
@@ -153,7 +163,7 @@ async def read_part(context: Any, unit: Unit) -> dict[str, Any]:
             if len(found) > MOST_CELLS or sum(len(place["excerpt"]) for place in found) > QUOTE_LENGTH * 2:
                 wrong.append(f"note {number}: quote at most {QUOTE_LENGTH} characters.")
                 continue
-            if number_ := invented(said, [passage_of(index, found), str(context.source["title"])]):
+            if number_ := invented(said, [passage_of(index, found)], [str(context.source["title"])]):
                 wrong.append(f"note {number}: the number {number_} is not in the words that it quotes.")
                 continue
             if any(places.is_own(place) for place in found):
@@ -175,8 +185,9 @@ async def read_part(context: Any, unit: Unit) -> dict[str, Any]:
         {"role": "user", "content": "\n".join([*head, *lines(index, selector["own"])])}], read)
 
 
-def passage_of(index: DocumentIndex, places: list[dict[str, Any]]) -> str:
-    """The words of the places, with a little around them. Of a cell its whole row, each cell with its headers, without which it says little."""
+def passage_of(index: DocumentIndex, places: list[dict[str, Any]], *, cited_cells_only: bool = False) -> str:
+    """The words around a quote or the cells of its row, with the document's own headers. For a prior extraction
+    use only the cited cells, as other cells in the row may belong to a different result."""
     found = []
     for place in places:
         if place["kind"] != "cell":
@@ -192,9 +203,13 @@ def passage_of(index: DocumentIndex, places: list[dict[str, Any]]) -> str:
             found.append(text[first:last])
             continue
         table = index.by_path[place["selector"]["table"]]
+        if cited_cells_only:
+            cell = next(cell for cell in table.cells if cell.path == place["selector"]["cell"])
+            found.append(": ".join([*(header.text for header in index.headers(table, cell)), cell.text]))
+            continue
         found.append(" | ".join(": ".join([*(header.text for header in index.headers(table, cell)), cell.text])
                                 for cell in table.cells if cell.row == place["selector"]["row"] and cell.text))
-    return " / ".join(dict.fromkeys(found))
+    return ("; " if cited_cells_only else " / ").join(dict.fromkeys(found))
 
 
 async def load_results(context: Any, unit: Unit) -> dict[str, Any]:
@@ -205,9 +220,9 @@ async def load_results(context: Any, unit: Unit) -> dict[str, Any]:
         with context.assets.catalogue.reading() as db:
             if revision_now(db, wanted["job"]) != wanted["revision"]:
                 raise StepFailed(f"The results of job #{wanted['job']} changed after Start. Ask for a new job.", "changed")
-            return [{"text": text, "result": change, "printed": printed, "places": [
+            return [{"text": text, "result": change, "labels": labels, "places": [
                 {"kind": row["kind"], "selector": json.loads(row["selector"]), "excerpt": row["excerpt"], "content_sha256": row["content_sha256"],
-                 "page": row["page"]} for row in places]} for change, text, printed, places in result_texts(db, wanted["job"], context.source["asset_id"])]
+                 "page": row["page"]} for row in places]} for change, text, labels, places in result_texts(db, wanted["job"], context.source["asset_id"])]
 
     return {"notes": await context.jobs.record(load), "left_out": 0}
 
@@ -223,8 +238,9 @@ def finish_reading(context: Any, results: list[dict[str, Any]]) -> None:
             seen.add(mark)
             # The passage is what sentences are checked against: only words of the document, also when the note is a label that
             # an earlier job gave, with its reasons.
-            value = {"text": note["text"], "passage": note.get("printed") or passage_of(context.index, places)[:QUOTE_LENGTH * 2],
-                     **({"result": note["result"]} if "result" in note else {})}
+            passage = passage_of(context.index, places, cited_cells_only="result" in note and not note.get("labels"))
+            value = {"text": note["text"], "passage": passage[:QUOTE_LENGTH * 2],
+                     **({"result": note["result"], "labels": note.get("labels", [])} if "result" in note else {})}
             kept.append(Kept(f"{NOTE}{len(kept) + 1}", note["text"], [Found(value, places, position, "transcribed" if "result" in note else "inferred")]))
     left_out = sum(result["left_out"] for result in results)
     notes = {"notes": len(kept), "windows": len(results), "left_out": left_out, "complete": context.complete}
@@ -298,6 +314,9 @@ def support_of(context: Any, findings: list[str]) -> dict[str, dict[str, Any]]:
     found: dict[str, dict[str, Any]] = {}
     for row in rows:
         value = json.loads(row["value"])
+        # Older summaries could store a model's unit in the passage of a result. Fall back to its original excerpts.
+        if "result" in value and "labels" not in value:
+            value.pop("passage", None)
         if row["finding_id"] in found:  # A row of an earlier job has a place for each value.
             found[row["finding_id"]]["evidence_ids"].append(row["evidence_id"])
             if "passage" not in value:
@@ -305,7 +324,7 @@ def support_of(context: Any, findings: list[str]) -> dict[str, dict[str, Any]]:
         else:
             # A job of an earlier version of the app may have no passage, and then has its places.
             found[row["finding_id"]] = {"finding_id": row["finding_id"], "evidence_ids": [row["evidence_id"]], "ordinal": row["ordinal"], "title": row["title"],
-                                        "page": row["page"], "passage": value.get("passage") or row["excerpt"]}
+                                        "page": row["page"], "passage": value.get("passage") or row["excerpt"], "labels": value.get("labels", [])}
     return found
 
 
@@ -371,7 +390,8 @@ async def combine(context: Any, unit: Unit) -> dict[str, Any]:
             if not said or len(said) > NOTE_LENGTH * 2:
                 wrong.append(f"point {number}: give at most {NOTE_LENGTH} characters in text.")
                 continue
-            if number_ := invented(said, [entries[one]["text"] for one in chosen] + [support[f]["title"] for one in chosen for f in entries[one]["findings"]]):
+            if number_ := invented(said, [support[f]["passage"] for one in chosen for f in entries[one]["findings"]],
+                                    [support[f]["title"] for one in chosen for f in entries[one]["findings"]]):
                 wrong.append(f"point {number}: the number {number_} is not in the notes that it is from.")
                 continue
             used |= set(chosen)
@@ -407,16 +427,16 @@ async def combine(context: Any, unit: Unit) -> dict[str, Any]:
         {"role": "user", "content": "\n".join(note_lines(entries, support))}], read)
 
 
-def labels_of(context: Any) -> list[str]:
-    """The labels of the earlier job that this summary goes on with, as the user defined them. They are the user's words, so a
-    sentence can be checked against them and the passages together. Why a model gave a label is not among them."""
+def labels_of(context: Any, passages: list[dict[str, Any]]) -> list[str]:
+    """Only define labels assigned to results in this check. Definitions explain a category and supply no measurements."""
     wanted = context.request["scope"].get(RESULTS)
-    if not wanted:
+    assigned = {name for passage in passages for name in passage["labels"]}
+    if not wanted or not assigned:
         return []
     with context.assets.catalogue.reading() as db:
         row = db.execute("SELECT request FROM analysis_requests WHERE job_no = ?", (wanted["job"],)).fetchone()
     labels = json.loads(row["request"])["options"].get("labels") if row else None
-    return [f"{each['name']}: {each['means']}" for each in labels or () if each.get("means")]
+    return [f"{each['name']}: {each['means']}" for each in labels or () if each["name"] in assigned and each.get("means")]
 
 
 def focus_of(context: Any) -> str:
@@ -431,7 +451,6 @@ async def draft(context: Any, unit: Unit) -> dict[str, Any]:
     if not entries:
         return {"title": None, "sentences": [], "left_out": 0}
     support = await context.jobs.record(support_of, context, [one for each in entries for one in each["findings"]])
-    labels = await context.jobs.record(labels_of, context)
     asked = [False]
 
     def read(text: str) -> dict[str, Any]:
@@ -455,7 +474,7 @@ async def draft(context: Any, unit: Unit) -> dict[str, Any]:
                     continue
                 findings = list(dict.fromkeys(finding for one in chosen for finding in entries[one]["findings"]))
                 passages = [support[finding] for finding in findings]
-                if number_ := invented(said, [*labels, *(text for each in passages for text in (each["passage"], each["title"]))]):
+                if number_ := invented(said, [each["passage"] for each in passages], [each["title"] for each in passages]):
                     wrong.append(f"{number}: the number {number_} is not in what the documents say there.")
                     found.append({"heading": heading, "text": said, "findings": findings, "invented": number_})
                     continue
@@ -506,7 +525,7 @@ async def check_part(context: Any, unit: Unit) -> dict[str, Any]:
     names = {one["finding_id"]: f"p{number}" for number, one in enumerate(passages, 1)}
     by_name = {name: support[finding] for finding, name in names.items()}
     room = max(300, PASSAGES_LENGTH // len(passages))
-    labels = await context.jobs.record(labels_of, context)
+    labels = await context.jobs.record(labels_of, context, passages)
     asked = [False]
 
     def read(text: str) -> dict[str, Any]:
@@ -524,7 +543,7 @@ async def check_part(context: Any, unit: Unit) -> dict[str, Any]:
                 if verdict == "supported":
                     named_ = each.get("passages") if isinstance(each.get("passages"), list) else []
                     chosen = [by_name[one] for one in dict.fromkeys(str(one).strip().casefold() for one in named_) if one in by_name]
-                    number = invented(batch[name]["text"], [*labels, *(text for one in chosen for text in (one["passage"][:room], one["title"]))])
+                    number = invented(batch[name]["text"], [one["passage"][:room] for one in chosen], [one["title"] for one in chosen])
                     if not chosen or number:
                         reason = f"the number {number} is not in the passages that you name" if chosen else "name the passages that say it"
                         wrong.append(f"{name}: {reason}.")

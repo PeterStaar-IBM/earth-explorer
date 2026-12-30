@@ -31,7 +31,7 @@ SAID_ALREADY = "The document says so already, by another change, so there is not
 CONVERTED_AGAIN = "The document was converted again since, so this may be about something else."
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Edited:
     """What came out of some edits: the version that has them, and why others were not done."""
     asset_id: str
@@ -63,7 +63,8 @@ def written_by_others(db: sqlite3.Connection, asset_id: str, number: int, edit: 
     """Whether what is at the place of an edit in this version was last written by another job, or by no job."""
     row = db.execute(
         "SELECT e.job_no FROM document_edit_changes c JOIN document_edits e USING (asset_id, number) WHERE c.asset_id = ? AND c.kind = ? "
-        "AND c.item_number = ? AND c.number <= ? AND e.origin_number = ? ORDER BY c.number DESC LIMIT 1",
+        "AND c.item_number = ? AND c.number <= ? AND e.origin_number = ? AND EXISTS (SELECT 1 FROM versions v "
+        "WHERE v.asset_id = c.asset_id AND v.number = c.number AND v.state IN ('live', 'trash')) ORDER BY c.number DESC LIMIT 1",
         (asset_id, edit.kind, edit.number, number, origin_of(db, asset_id, number))).fetchone()
     return not row or row["job_no"] != job_no
 
@@ -77,8 +78,23 @@ def saved_before(assets: Any, asset_id: str, edits: list[Edit], job_item: str) -
     with assets.catalogue.reading() as db:
         there = {(row["kind"], row["item_number"]) for row in db.execute(
             "SELECT kind, item_number FROM document_edit_changes WHERE asset_id = ? AND number = ?", (asset_id, number))}
-    done = [each for each in edits if (each.kind, each.number) in there]
-    return Edited(asset_id, number, done, [(each, "It was changed meanwhile.", None) for each in edits if each not in done])
+    result = Edited(asset_id=asset_id, number=number)
+    # The written version records only actual edits. Look at that same version to tell an already
+    # matching value from a refusal, even when another version has since become current.
+    index = None
+    for each in edits:
+        if (each.kind, each.number) in there:
+            result.done.append(each)
+            continue
+        if index is None and saved[1].get("state") != "trash":
+            index = document_index.build(assets.document_path(*saved))
+        element = archive_editor.element_of(index, each.kind, each.number) if index else None
+        value = said(element, each.kind) if element is not None else None
+        if element is not None and same(value, each.after):
+            result.unchanged.append(each)
+        else:
+            result.refused.append((each, "It was changed meanwhile.", value))
+    return result
 
 
 def publish(assets: Any, library: Any, asset_id: str, base: int, edits: list[Edit], made_by: str, job_no: int | None,
@@ -101,7 +117,7 @@ def publish(assets: Any, library: Any, asset_id: str, base: int, edits: list[Edi
             origin = origin_of(db, asset_id, parent)
             other = origin != origin_of(db, asset_id, base)
             others = {(each.kind, each.number) for each in edits if own and written_by_others(db, asset_id, parent, each, job_no)}
-        result = Edited(asset_id)
+        result = Edited(asset_id=asset_id)
         if other:
             result.refused = [(each, CONVERTED_AGAIN, None) for each in edits]
             return result

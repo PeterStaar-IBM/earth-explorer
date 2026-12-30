@@ -350,17 +350,74 @@ class StepsTest(SynthesisTest):
         self.assertIsNone(self.output(number))
         self.assertEqual(self.rows("SELECT count(*) FROM assets WHERE origin_type = 'analysis'"), [(0,)])
 
+    def test_removal_after_reservation_returns_the_call_without_sending_text(self):
+        papers = [self.paper("Alpha", "Fact 7 is good."), self.paper("Beta", "Fact 8 is good.")]
+        collection, note = self.collection(*papers), self.analysis.caller.note
+
+        async def late(jobs, step, kind, **entry):
+            await note(jobs, step, kind, **entry)
+            if kind == "request" and step.ordinal == 3:
+                self.collections.remove(collection, papers[:1])
+
+        with mock.patch.object(self.analysis.caller, "note", late):
+            job = self.begin({"collection_id": collection}, operation="summarize")
+            self.assertEqual(self.jobs.wait(job), "done_with_errors")
+        self.assertEqual(len(self.asked), 2)
+        self.assertEqual(self.rows("SELECT calls FROM analysis_runs WHERE job_no = ?", job), [(2,)])
+        self.assertEqual(self.offer(job, "gap")["documents"], 1)
+
+    def test_removal_before_publication_preserves_the_previous_live_summary(self):
+        papers = [self.paper("Alpha", "Fact 7 is good."), self.paper("Beta", "Fact 8 is good.")]
+        collection, publish = self.collection(*papers), self.assets.publish
+        self.break_for("Beta")
+        job = self.begin({"collection_id": collection}, operation="summarize")
+        self.assertEqual(self.jobs.wait(job), "done_with_errors")
+        self.analysis.write_without(job, self.offer(job, "gap"))
+        self.jobs.wait(job)
+        first = self.output(job)
+        self.failing.clear()
+
+        def late(operation):
+            self.collections.remove(collection, papers[:1])
+            publish(operation)
+
+        with mock.patch.object(self.assets, "publish", late):
+            self.jobs.retry(job, self.offer(job, "retry"))
+            self.assertEqual(self.jobs.wait(job), "done_with_errors")
+        self.assertEqual(self.output(job), first)
+        self.assertEqual(self.rows("SELECT number, state FROM versions WHERE asset_id = ? ORDER BY number", first["id"]),
+                         [(1, "live"), (2, "quarantined")])
+        self.assertEqual(self.offer(job, "gap")["documents"], 1)
+
+    def test_recovery_of_a_staged_summary_rechecks_its_sources(self):
+        papers = [self.paper("Alpha", "Fact 7 is good."), self.paper("Beta", "Fact 8 is good.")]
+        collection = self.collection(*papers)
+        with mock.patch.object(self.assets, "publish", side_effect=AppError("Interrupted before publication.")):
+            job = self.begin({"collection_id": collection}, operation="summarize")
+            self.jobs.wait(job)
+        self.assertEqual(self.rows("SELECT count(*) FROM versions WHERE state = 'pending'"), [(1,)])
+        self.collections.remove(collection, papers[:1])
+        self.assets.recover()
+        self.assertEqual(self.rows("SELECT versions.state FROM versions JOIN assets USING (asset_id) WHERE origin_type = 'analysis'"), [("quarantined",)])
+        self.assertIsNone(self.output(job))
+
     def test_a_table_is_made_without_a_document_that_left(self):
+        self.table_after_removal("reserve")
+
+    def test_a_table_is_rebuilt_if_a_document_left_after_staging(self):
+        self.table_after_removal("publish")
+
+    def table_after_removal(self, boundary):
         papers = [self.paper(name, "x", table=[["Model", "Score"], [name, "96.2"]]) for name in ("Alpha", "Beta")]
         self.parts["You collect rows"] = self.table_rows
-        collection, reserve = self.collection(*papers), self.assets.reserve
+        collection, save = self.collection(*papers), getattr(self.assets, boundary)
 
         def late(*args):
             if papers[1:]:
                 self.collections.remove(collection, [papers.pop(0)])
-            return reserve(*args)
+            return save(*args)
 
-        with mock.patch.object(self.assets, "reserve", late):
+        with mock.patch.object(self.assets, boundary, late):
             number = self.begin({"collection_id": collection}, operation="extract", options={"columns": COLUMNS})
             self.assertEqual(self.jobs.wait(number, seconds=30), "done", self.jobs.items_page(number)["items"])
         _, rows = self.table({"table": self.made(number)["table"]})
@@ -539,6 +596,61 @@ class SummaryTest(SynthesisTest):
         self.assertIn("BetaNet", text)
         self.assertNotIn("AlphaNet", text)
 
+    def test_rejection_after_staging_prevents_publication(self):
+        papers = [self.paper(name, "x", table=[["Model", "Score"], [f"{name}Net", "96.2"]]) for name in ("Alpha", "Beta")]
+        self.parts["You collect rows"] = self.table_rows
+        first = self.do("extract", papers, columns=COLUMNS)
+        row = self.changes(first)[0]["id"]
+        publish = self.assets.publish
+
+        def late(operation):
+            analysis_results.decide(self.catalogue, first, "reject", {"action_id": str(uuid4()), "revision": self.revision(first), "changes": [row]})
+            publish(operation)
+
+        with mock.patch.object(self.assets, "publish", late):
+            job = self.begin({"results": {"job": first}}, operation="summarize")
+            self.assertEqual(self.jobs.wait(job), "done_with_errors")
+        self.assertIsNone(self.output(job))
+        self.assertEqual(self.offer(job, "gap")["documents"], 1)
+        self.assertEqual(self.jobs.items_page(job, "failed")["items"][0]["code"], "withdrawn")
+
+    def test_a_model_unit_cannot_supply_numbers_to_a_summary(self):
+        self.parts["You collect rows"] = lambda messages: {"rows": [{"Reading": {"at": "e2", "quote": "10", "unit": "98.6 percent"}}]}
+        first = self.do("extract", [self.paper("Alpha", "The reading is 10.")], columns=[{"name": "Reading", "type": "number", "unit": "m"}])
+        self.parts["You write a summary"] = lambda messages: {"title": "T", "sections": [{"heading": "One", "sentences": [
+            {"text": "The reading was 98.6 percent.", "from": ["n1"]}, {"text": "The reading is 10.", "from": ["n1"]}]}]}
+        job = self.begin({"results": {"job": first}}, operation="summarize")
+        self.assertEqual(self.jobs.wait(job), "done")
+        self.assertEqual([each["verdict"] for each in self.written(job)], ["insufficient", "supported"])
+        [check] = [messages for messages in self.asked if messages[0]["content"].startswith("You check")]
+        self.assertNotIn("98.6", json.dumps(check))
+        self.assertNotIn("98.6", " ".join(self.text_of(self.output(job))))
+
+    def test_a_document_can_be_called_by_its_title(self):
+        for text, said, wrong in (("Study 13 needs 250 pages.", ["It needs 250 pages."], None), ("It needs 13 pages.", ["It needs 250 pages."], "13"),
+                                  ("Study 14 needs 250 pages.", ["It needs 250 pages."], "14"), ("The well of study 13 is 13 m deep.", ["It is deep."], "13")):
+            self.assertEqual(summarize.invented(text, said, ["Study 13 of reading tables"]), wrong, text)
+        self.assertIsNone(summarize.invented("The 2021 survey found sand.", ["We found sand."], ["2021 survey of rivers"]))
+        self.assertEqual(summarize.invented("It was found in 2021.", ["We found sand."], ["2021 survey of rivers"]), "2021")
+        self.parts["You write a summary"] = lambda messages: {"title": "T", "sections": [{"heading": "One", "sentences": [
+            {"text": "Study 13 says that fact 7 is good.", "from": ["n1"]}]}]}
+        number = self.do("summarize", [self.paper("Study 13 of facts", "Fact 7 is good.")])
+        self.assertEqual([each["reason"] for each in self.written(number) if each["verdict"] != "supported"], [])
+
+    def test_a_label_can_describe_a_date_in_the_passage(self):
+        paper = self.paper("Bridge", "The bridge opened in 1907.")
+        self.parts["You classify"] = lambda messages: {"labels": [
+            {"name": "old", "why": "It opened before 1915.", "at": ["e2"], "quote": "The bridge opened in 1907."}]}
+        first = self.do("classify", [paper], labels=[{"name": "old", "means": "Opened before 1915"}, {"name": "new", "means": "Opened later"}])
+        self.parts["You write a summary"] = lambda messages: {"title": "T", "sections": [{"heading": "One", "sentences": [
+            {"text": "The old bridge opened in 1907.", "from": ["n1"]}, {"text": "The bridge opened in 1915.", "from": ["n1"]}]}]}
+        job = self.begin({"results": {"job": first}}, operation="summarize")
+        self.assertEqual(self.jobs.wait(job), "done")
+        self.assertEqual([each["verdict"] for each in self.written(job)], ["supported", "insufficient"])
+        text = " ".join(self.text_of(self.output(job)))
+        self.assertIn("1907", text)
+        self.assertNotIn("1915", text)
+
     def test_what_a_model_said_of_a_label_is_no_source(self):
         paper = self.paper("Alpha", "We present a new model.")
         self.parts["You classify"] = self.labelled
@@ -558,13 +670,14 @@ class SummaryTest(SynthesisTest):
     def test_what_the_user_said_of_a_label_can_be_used(self):
         self.parts["You classify"] = self.labelled
         first = self.do("classify", [self.paper("Alpha", "We present a new model.")], labels=[
-            {"name": "model", "means": "Introduces a model, after 1915"}, {"name": "other", "means": "Another"}])
+            {"name": "model", "means": "Introduces a model, after 1915"}, {"name": "other", "means": "A score above 98.6 percent"}])
         self.parts["You write a summary"] = lambda messages: {"title": "T", "sections": [{"heading": "One", "sentences": [
-            {"text": "It is a model, after 1915.", "from": ["n1"]}, {"text": "The model scored 98.6 percent.", "from": ["n1"]}]}]}
+            {"text": "It introduces a model.", "from": ["n1"]}, {"text": "The model scored 98.6 percent.", "from": ["n1"]},
+            {"text": "The model scored 1915 points.", "from": ["n1"]}]}]}
         self.asked = []
         number = self.begin({"results": {"job": first}}, operation="summarize", options={})
         self.assertEqual(self.jobs.wait(number), "done", self.jobs.items_page(number)["items"])
-        self.assertEqual([each["verdict"] for each in self.written(number)], ["supported", "insufficient"])
+        self.assertEqual([each["verdict"] for each in self.written(number)], ["supported", "insufficient", "insufficient"])
         [check] = [messages[0]["content"] for messages in self.asked if messages[0]["content"].startswith("You check")]
         self.assertIn("- model: Introduces a model, after 1915", check)
         self.assertNotIn("98.6", check)

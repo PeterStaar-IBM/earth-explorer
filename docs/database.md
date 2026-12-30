@@ -77,7 +77,7 @@ One row for each version.
 | `title` | The title of a document version. Empty for a table version |
 | `folder` | Where its files are now: `assets/<id>/v<n>`, or a folder in `trash/` |
 | `bytes` | The size of its files |
-| `state` | `pending` (written, not yet in its folder), `live`, `trash`, or `quarantined` (its files were missing or changed, and went to the trash) |
+| `state` | `pending` (written and awaiting publication), `live`, `trash`, or `quarantined` (files were missing or changed, or an analysis input was withdrawn before publication) |
 
 ### `files`
 
@@ -101,7 +101,7 @@ Each change of files: a new version, or a move to or from the trash. See [data.m
 | `asset_id`, `number` | The version |
 | `source_folder` | Where the files come from: `staging/<operation_id>` for a new version |
 | `target_folder` | Where they go |
-| `state` | `reserved` → `staged` → `committed`; or `abandoned` (stopped before anything changed) or `quarantined` |
+| `state` | `reserved` → `staged` → `committed`, or `abandoned` (stopped before staging) or `quarantined`. For analysis jobs the store checks the inputs again in the transaction that makes a version live, including during startup recovery. A withdrawn output goes to quarantine and the last live version stays current. |
 | `created`, `updated` | When it started, and its last change |
 | `job_item` | The `operation_id` of the job item that saved this version, or empty. Index `storage_operations_by_job_item` lets one item commit once: saving the item again, such as after a crash, finds its version and saves nothing |
 

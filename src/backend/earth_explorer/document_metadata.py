@@ -250,14 +250,41 @@ class Rehearsed(Exception):
     """Takes back a transaction that was only a try."""
 
 
+def replay(db: sqlite3.Connection, edits: list[dict[str, Any]]) -> list[dict[str, Any] | AppError]:
+    """Apply only the fields that changed in rehearsal. Compare with history as it was at the start of this
+    transaction, so successive changes in this answer can build on each other. A conflict leaves that edit out."""
+    through = db.execute("SELECT coalesce(max(change_no), 0) FROM metadata_changes").fetchone()[0]
+    results = []
+    protected: dict[str, set[str]] = {}
+    for edit in edits:
+        try:
+            asset_id = document_id(db, edit["id"])
+            fields = {each["field"]: each["new"] for each in edit["changes"]}
+            # A later round of the same answer cannot override a conflict in an earlier round.
+            changed = protected.setdefault(asset_id, set())
+            changed.update(field for (field,) in db.execute(
+                "SELECT DISTINCT field FROM metadata_changes WHERE asset_id = ? AND change_no > ? AND change_no <= ?",
+                (asset_id, edit["revision"], through)) if field in fields)
+            if conflicts := changed.intersection(fields):
+                raise AppError(f"Newer changes to {', '.join(sorted(conflicts))} were kept. Check these fields before trying again.")
+            results.append(change_in(db, asset_id, {key: value for key, value in fields.items() if value is not None},
+                                     [key for key, value in fields.items() if value is None]))
+        except AppError as error:
+            results.append(error)
+    return results
+
+
 def rehearse(catalogue: Catalogue, before: list[dict[str, Any]], edits: list[dict[str, Any]]) -> list[dict[str, Any] | AppError]:
     """What each of these edits {document, set, remove} would change, after those before them. Nothing is saved."""
     found: list[dict[str, Any] | AppError] = []
 
     def attempt(db: sqlite3.Connection) -> None:
-        for edit in [*before, *edits]:
+        revision = db.execute("SELECT coalesce(max(change_no), 0) FROM metadata_changes").fetchone()[0]
+        replay(db, before)
+        for edit in edits:
             try:
-                found.append(change_in(db, edit.get("document"), edit.get("set"), edit.get("remove")))
+                change = change_in(db, edit.get("document"), edit.get("set"), edit.get("remove"))
+                found.append({**change, "revision": revision})
             except AppError as error:
                 found.append(error)
         raise Rehearsed
@@ -266,7 +293,7 @@ def rehearse(catalogue: Catalogue, before: list[dict[str, Any]], edits: list[dic
         catalogue.write(attempt)
     except Rehearsed:
         pass
-    return found[len(before):]
+    return found
 
 
 def change_in(db: sqlite3.Connection, wanted: Any, values: Any, remove: Any, set_by: str = "model") -> dict[str, Any]:

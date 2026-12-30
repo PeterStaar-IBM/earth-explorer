@@ -157,6 +157,62 @@ class ClassTest(test_descriptions.DescriptionTest):
         self.assertEqual(len(self.decide(first, "undo", "class:1")["changed"]), 1)
         self.assertEqual((self.classes(paper), self.changes(first)["class:1"]["state"]), (["line_chart"], "saved"))
 
+    def test_replay_of_an_interrupted_decision_with_a_conflict(self):
+        for action in ("accept", "undo"):
+            with self.subTest(action=action):
+                paper = self.paper(action, pictures=2)
+                accepting = action == "accept"
+                job = self.do("classify_pictures", [paper], write="review" if accepting else "save")
+                self.edit(paper, 1 if accepting else 2, Edit("class", 1, None if accepting else "line_chart", "logo"))
+                click = str(uuid4())
+                with mock.patch.object(analysis_results, "close_decision", side_effect=RuntimeError("interrupted")), self.assertRaises(RuntimeError):
+                    self.decide(job, action, "class:1", "class:2", click=click)
+                versions = self.numbers(paper)
+                result = self.decide(job, action, "class:1", "class:2", click=click)
+                changes = self.changes(job)
+                self.assertEqual([each["id"] for each in result["changed"]], [changes["class:1"]["id"]])
+                self.assertEqual(result["done"], [changes["class:2"]["id"]])
+                self.assertEqual(self.numbers(paper), versions)
+                self.assertEqual(self.classes(paper), ["logo", "line_chart" if accepting else None])
+
+    def test_a_results_cursor_belongs_to_one_job(self):
+        with mock.patch.object(analysis_results, "PAGE_ROWS", 2), mock.patch.object(analysis_results, "PAGE_DOCUMENTS", 1):
+            papers = [self.paper("Alpha", pictures=3), self.paper("Beta", pictures=1)]
+            first, second = [self.do("classify_pictures", papers, write="review") for _ in range(2)]
+            page = self.page(first)
+            with self.catalogue.reading() as db:
+                for cursor in (page["documents"][0]["next"], page["next_cursor"]):
+                    self.assertTrue(cursor)
+                    with self.assertRaisesRegex(AppError, "no page"):
+                        analysis_results.page(db, second, None, cursor)
+
+    def test_replay_of_a_partial_accept_preserves_an_already_matching_value(self):
+        paper = self.paper(pictures=2)
+        job = self.do("classify_pictures", [paper], write="review")
+        self.edit(paper, 1, Edit("class", 1, None, "line_chart"))
+        click = str(uuid4())
+        with mock.patch.object(analysis_results, "close_decision", side_effect=RuntimeError("interrupted")), self.assertRaises(RuntimeError):
+            self.decide(job, "accept", "class:1", "class:2", click=click)
+        self.decide(job, "accept", "class:1", "class:2", click=click)
+        self.assertEqual({name: change["state"] for name, change in self.changes(job).items()},
+                         {"class:1": "unchanged", "class:2": "accepted"})
+        self.assertEqual(self.numbers(paper), [1, 2, 3])
+
+    def test_a_picture_edit_withdrawn_after_staging_never_becomes_current(self):
+        paper = self.paper(pictures=1)
+        collection, publish = self.collection(paper), self.assets.publish
+
+        def late(operation):
+            self.collections.remove(collection, [paper])
+            publish(operation)
+
+        with mock.patch.object(self.assets, "publish", late):
+            job = self.begin({"collection_id": collection}, operation="classify_pictures")
+            self.jobs.wait(job)
+        self.assertEqual(self.jobs.items_page(job)["items"][0]["code"], "left_collection")
+        self.assertEqual((self.numbers(paper), self.classes(paper)), ([1], [None]))
+        self.assertEqual(self.rows("SELECT count(*) FROM analysis_receipts WHERE job_no = ?", job), [(0,)])
+
     def test_every_result_of_a_document_can_be_reached(self):
         with mock.patch.object(analysis_results, "PAGE_ROWS", 2):
             papers = [self.paper(pictures=5, tables=0, captions=False), self.paper("other", pictures=1)]

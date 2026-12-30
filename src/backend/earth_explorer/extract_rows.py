@@ -134,9 +134,12 @@ def number_of(index: DocumentIndex, column: dict[str, Any], item: Any, place: di
         return None, printed, f"printed as {printed}"
     elif unit:
         named = given["unit"].strip()[:20] if isinstance(given.get("unit"), str) else ""
-        others = units_above(index, place) or ([named] if named else [])
-        if others and not any(same_unit(other, unit) for other in others):
-            return None, f"{printed} {others[0]}", f"printed as {printed}, in {others[0]}"
+        others = units_above(index, place)
+        if not others and named and not same_unit(named, unit):
+            return None, printed, f"printed as {printed}, the model suggested {named}"
+        if any(not same_unit(other, unit) for other in others):
+            units = " or ".join(dict.fromkeys(others))
+            return None, f"{printed} {units}", f"printed as {printed}, in {units}"
     if column["type"] == "integer":
         if value != int(value):
             raise PlaceNotFound(f"{printed} is not a whole number, as this column needs.")

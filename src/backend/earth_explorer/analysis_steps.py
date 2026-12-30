@@ -74,6 +74,16 @@ def check(db: sqlite3.Connection, job_no: int, ordinal: int) -> None:
         raise SourcesGone(lost, goes_on(db, job_no))
 
 
+def check_publication(db: sqlite3.Connection, operation_id: str) -> None:
+    """Check an analysis item by its durable ID when its pending version becomes live, including after restart.
+    User decisions and other kinds of jobs have no document analysis item."""
+    item = db.execute(
+        "SELECT job_no, ordinal FROM job_items JOIN document_analysis_items USING (job_no, ordinal) WHERE operation_id = ?",
+        (operation_id,)).fetchone()
+    if item:
+        check(db, item["job_no"], item["ordinal"])
+
+
 def withdraw(db: sqlite3.Connection, item: Item, lost: SourcesGone) -> None:
     """Takes documents out of a job that may not be used any more, and what the steps after them made of them. The step
     that noticed it ends after this, and is then blocked, or runs again."""

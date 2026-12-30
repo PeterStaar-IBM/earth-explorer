@@ -887,9 +887,62 @@ class ChatTest(AnalysisTest):
         _, _, ok, _ = asyncio.run(self.box.run(edit[0], json.dumps(edit[1]), lambda event: None, question))
         self.assertEqual((ok, len(question.edits), self.rows("SELECT count(*) FROM metadata_changes")), (True, 1, [(0,)]))
 
+    def test_a_tool_call_at_the_step_limit_discards_the_edit(self):
+        edit = ("edit_document_metadata", {"documents": [{"document": self.document, "set": {"year": 2001}}]})
+        prepare = ("prepare_analysis_job", {"scope": {"documents": [self.document]}, "operation": "measure"})
+        with mock.patch.object(models, "tool_steps", return_value=2):
+            self.answer([edit], [prepare])
+        self.assertTrue(any("stopped" in event for event in self.events))
+        self.assertIn("were not saved", self.written())
+        self.assertFalse(any("library" in event for event in self.events))
+        self.assertEqual(self.rows("SELECT count(*) FROM metadata_changes"), [(0,)])
+
+    def test_cancellation_and_model_failure_discard_edits(self):
+        turn = models.stream_turn
+        edit = ("edit_document_metadata", {"documents": [{"document": self.document, "set": {"year": 2001}}]})
+
+        async def interrupted(*args):
+            if args[-1] == 2:
+                raise failure
+            async for event in turn(*args):
+                yield event
+
+        for failure in (asyncio.CancelledError(), models.ModelError("Disconnected.")):
+            with mock.patch.object(models, "stream_turn", interrupted), self.assertRaises(type(failure)):
+                self.answer([edit])
+            self.assertEqual(self.rows("SELECT count(*) FROM metadata_changes"), [(0,)])
+
+    def test_chat_only_saves_the_changes_it_showed_and_preserves_newer_edits(self):
+        turn = models.stream_turn
+
+        async def meanwhile(*args):
+            if args[-1] == 2:
+                document_metadata.change(self.catalogue, self.document, {"year": 2026, "journal": "My edit"}, set_by="user")
+            async for event in turn(*args):
+                yield event
+
+        edit = ("edit_document_metadata", {"documents": [
+            {"document": self.document, "set": {"title": "New title"}, "remove": ["year"]},
+            {"document": self.document, "set": {"journal": "Proposed"}}]})
+        repeat = ("edit_document_metadata", {"documents": [{"document": self.document, "set": {"journal": "Repeated"}}]})
+        with mock.patch.object(models, "stream_turn", meanwhile):
+            self.answer([edit], [repeat])
+        self.assertEqual(self.rows("SELECT field, value FROM document_metadata ORDER BY field"),
+                         [("journal", '"My edit"'), ("title", '"New title"'), ("year", "2026")])
+        self.assertIn("journal", self.written())
+        self.assertEqual(self.rows("SELECT field FROM metadata_changes WHERE set_by = 'model'"), [("title",)])
+
     def test_an_edit_that_can_not_be_saved_any_more_is_said(self):
         edit = ("edit_document_metadata", {"documents": [{"document": self.document, "set": {"year": 2001}}]})
-        with mock.patch.object(document_metadata, "change", side_effect=AppError("It is in the trash.")):
+        turn = models.stream_turn
+
+        async def meanwhile(*args):
+            if args[-1] == 2:
+                self.assets.move_to_trash(self.document, 1)
+            async for event in turn(*args):
+                yield event
+
+        with mock.patch.object(models, "stream_turn", meanwhile):
             self.answer([edit])
         self.assertIn("could not be saved", self.written())
         self.assertFalse(any("library" in event for event in self.events))
@@ -925,11 +978,14 @@ class ChatTest(AnalysisTest):
                 ({"library": True}, reading, "this job is for the whole library, and you had the collection “Here” open."),
                 ({"documents": [other]}, reading, "this job is for “B”, and you had the collection “Here” open (it is not in it)."),
                 ({"documents": [other]}, document, "this job is for “B”, and you had the document “A” open."),
-                ({"collection_id": there}, document, "this job is for the collection “There”, and you had the document “A” open.")):
+                ({"collection_id": there}, document, "this job is for the collection “There”, and you had the document “A” open."),
+                ({"collection_id": here}, document, "this job is for the collection “Here”, and you had the document “A” open."),
+                ({"library": True}, document, "this job is for the whole library, and you had the document “A” open."),
+                ({"documents": [self.document, other]}, document, "this job is for 2 documents, and you had the document “A” open.")):
             with self.subTest(wanted=wanted):
                 _, line, said = prepare(wanted, on)
                 self.assertEqual((line, said), (f"Not what is on screen: {words}",) * 2)
-        for wanted, on in (({"documents": [self.document]}, reading), ({"collection_id": here}, document), ({"library": True}, document), ({"library": True}, None)):
+        for wanted, on in (({"documents": [self.document]}, reading), ({"documents": [self.document]}, document), ({"library": True}, None)):
             with self.subTest(wanted=wanted):
                 self.assertIsNone(prepare(wanted, on)[2])
         # Nothing that is known: no job.

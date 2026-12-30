@@ -90,8 +90,7 @@ class Question:
     background: bool = False
     # What the app found on screen when the question was asked (screen_context.py): a collection_id or a document.
     subject: Mapping[str, Any] = field(default_factory=dict)
-    # Changes of titles and metadata, {document, set, remove}, which are saved when the answer ends: only then is it
-    # known that it prepares no job.
+    # Rehearsed changes and their metadata revisions. Only a completed answer without a job can save them.
     edits: list[dict[str, Any]] = field(default_factory=list)
     # Changes that were refused because of the job. The model may still say that it made them.
     refused: int = 0
@@ -1985,11 +1984,11 @@ async def edit_document_metadata(box: Toolbox, arguments: dict[str, Any], _notif
         raise ToolError(f"Change at most {document_metadata.MOST_DOCUMENTS} documents at a time.")
 
     if question:
-        done = await asyncio.to_thread(lambda: [edit_result(box, edit, tried) for edit, tried in zip(
-            edits, document_metadata.rehearse(box.assets.catalogue, question.edits, edits), strict=True)])
-        question.edits += [edit for edit, tried in zip(edits, done, strict=True) if tried.get("changes")]
+        tried = await asyncio.to_thread(document_metadata.rehearse, box.assets.catalogue, question.edits, edits)
+        question.edits.extend(result for result in tried if isinstance(result, dict) and result["changes"])
+        done = await asyncio.to_thread(lambda: [edit_result(box, edit, result) for edit, result in zip(edits, tried, strict=True)])
     else:
-        done = await asyncio.to_thread(save_edits, box, edits)
+        done = await asyncio.to_thread(direct_edits, box, edits)
     changed = [item for item in done if item.get("changes")]
     failed = [item for item in done if "error" in item]
     if failed and not changed and len(failed) == len(done):
@@ -1997,8 +1996,8 @@ async def edit_document_metadata(box: Toolbox, arguments: dict[str, Any], _notif
     count = len(changed)
     summary = f"{'Changes' if question else 'Changed'} {count} {'document' if count == 1 else 'documents'}" if count else "Nothing changed"
     note = "Only the title and metadata change, never the content. "
-    note += ("They are saved when this answer ends, and until then the other tools show the old values. They are not saved when "
-             "this answer also prepares a job.") if question else "The library shows them at once."
+    note += ("Other tools show the old values until this answer finishes. Stopping or preparing a job discards the edits. "
+             "Newer edits to the same fields are preserved.") if question else "The library shows them at once."
     return {"documents": done, "note": note}, \
         summary + (" when the answer ends" if question and count else "") + (f", {len(failed)} failed" if failed else "")
 
@@ -2013,6 +2012,12 @@ def edit_result(box: Toolbox, edit: dict[str, Any], outcome: dict[str, Any] | Ap
 
 
 def save_edits(box: Toolbox, edits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Save the rehearsed changes of a finished answer, checking for conflicts in the same transaction."""
+    results = box.assets.catalogue.write(lambda db: document_metadata.replay(db, edits))
+    return [edit_result(box, {"document": edit["id"]}, result) for edit, result in zip(edits, results, strict=True)]
+
+
+def direct_edits(box: Toolbox, edits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Saves changes of titles and metadata, each by itself: one that fails doesn't stop the others."""
     done = []
     for edit in edits:

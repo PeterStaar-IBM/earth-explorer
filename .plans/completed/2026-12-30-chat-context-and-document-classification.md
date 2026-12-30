@@ -9,8 +9,9 @@ When someone asks chat to “classify the documents in this collection”, the v
 | [I. Left-pane context for chat](#part-i-left-pane-context-for-chat) | The screen snapshot introduced in [PR #4](https://github.com/PeterStaar-IBM/earth-explorer/pull/4), its implementation record and the earlier review. Sections 11–12 cover the original R1–R8. |
 | [II. Document classification and routing](#part-ii-document-classification-and-routing) | The proposed taxonomy and workflow. Section 16 records the desktop features implemented in PR #5, the tests and the work still outstanding. |
 | [III. PR #5 review and recommendations](#part-iii-pr-5-review-and-recommendations) | Nine reproduced issues, proposed fixes and regression tests, followed by a suggested order of work. |
+| [IV. Follow-up to the second review](#part-iv-follow-up-to-the-second-review) | Eight additional fixes, regression coverage, verification and remaining limits. |
 
-Parts I and II retain their original section numbers. A reference such as §4.2 belongs to the part in which it appears unless it names another plan. The review in Part III uses **PR5-R1** through **PR5-R9**. The two plans are complete as historical records. All nine findings are fixed: see the [reply](#reply-to-part-iii-all-nine-fixed--30-december-2026).
+Parts I and II retain their original section numbers. A reference such as §4.2 belongs to the part in which it appears unless it names another plan. The review in Part III uses **PR5-R1** through **PR5-R9**. Its [reply](#reply-to-part-iii-all-nine-fixed--30-december-2026) records the first round of fixes. [Part IV](#part-iv-follow-up-to-the-second-review) records the further issues found while verifying that reply.
 
 ## Part I. Left-pane context for chat
 
@@ -1238,3 +1239,48 @@ Two answers of models stay as they are, as nothing wrong was saved. One model ca
 #### Still open
 
 - The follow-up on the classification above: the 45 additions, examples for the 17 precedence rules, and accuracy on representative documents.
+
+## Part IV. Follow-up to the second review
+
+30 December 2026 · Codex · [PR #5](https://github.com/PeterStaar-IBM/earth-explorer/pull/5)
+
+The second review tested the reply against [`50a5c75`](https://github.com/PeterStaar-IBM/earth-explorer/commit/50a5c7512bb58765fd7e5b3bd6784c47fb4971cc). It confirmed the conversion checks in **PR5-R2** and the ability to reach result 201 in **PR5-R9**. It also found eight cases that needed changes. The first run of the new regression cases reproduced failures on that commit. The fixes below were then checked by Claude, with [three corrections](#claudes-check-of-these-fixes).
+
+### Changes and regression coverage
+
+| Finding | Change | What the regression checks |
+| --- | --- | --- |
+| 1 · PR5-R4 · Concurrent metadata changes | [Metadata replay](../../src/backend/earth_explorer/document_metadata.py#L253) keeps only the fields that actually changed during rehearsal. The final transaction checks their history and reports conflicts. | A proposed title change still succeeds. A year entered after rehearsal survives an earlier no-op removal. A later tool round cannot overwrite a conflicting journal edit. |
+| 2 · PR5-R4 · Interrupted answers | [Chat](../../src/backend/earth_explorer/models.py#L1090) discards pending edits when the tool limit stops the answer. Cancellation and model errors also leave the changes unsaved. | A final attempt to prepare a job at the step limit leaves no metadata history or library refresh. The user sees that the edits were discarded. |
+| 3 · PR5-R1 and PR5-R8 · Withdrawal | [Model dispatch](../../src/backend/earth_explorer/analysis_calls.py#L305) rechecks the job, attempt and sources when the transport requests the body. [Publication](../../src/backend/earth_explorer/assets.py#L698) uses the stored operation ID to check eligibility in the transaction that makes a version live, including during recovery. | A blocked send returns its request allowance. Removal or rejection after staging prevents publication. A previous live summary stays current, a table can be rebuilt without the missing source, and a withdrawn picture edit stays out of the document. |
+| 4 · PR5-R3 · Summary evidence | [Summary checks](../../src/backend/earth_explorer/summarize.py#L178) use original passages or cited cells and their headers. Only labels assigned to results in the check supply definitions. Numbers must appear in the source passages. | The checker can use *old* for a bridge opened in 1907 under a cutoff of 1915. It cannot use 1915 as the opening date. An unrelated definition or model-supplied unit cannot establish a score of 98.6 percent. |
+| 5 · PR5-R6 · Units | [Unit recognition](../../src/backend/earth_explorer/printed_units.py) handles extra whitespace, standalone headers, products and rates. [Extraction](../../src/backend/earth_explorer/extract_rows.py#L125) leaves conflicting measurements in Notes and distinguishes a model's suggestion from printed units. | Feet stay out of metre columns, including under a header of `ft`. The parser distinguishes `Pa·s` from `Pa` and `m per second` from `m`. Matching units still fill the cell. |
+| 6 · PR5-R5 · Partial edit recovery | [Edit recovery](../../src/backend/earth_explorer/document_edits.py#L72) uses named fields and the saved version to separate written, unchanged and refused edits. | Repeating the same Accept or Undo after an interruption creates no extra version. A conflict stays a conflict and an already matching class gives the job no right to undo it. |
+| 7 · PR5-R7 · Scope expansion | [Scope comparison](../../src/backend/earth_explorer/analysis_jobs.py#L230) warns when the user has one document open and the proposed job covers a collection, additional documents or the library. | The tool result and overview show the same warning, even when the larger scope contains the open document. Start remains a user decision. |
+| 8 · PR5-R9 · Result cursors | [Result pages](../../src/backend/earth_explorer/analysis_results.py#L329) bind both types of cursor to the issuing job. Within a document the cursor also checks its ordinal, filter and revision. | A cursor from another job is refused even when the ordinals and revisions match. A change to another document in the same job still allows paging. |
+
+The regression cases are in [chat and job tests](../../tests/backend/test_analysis_jobs.py), [classification and review tests](../../tests/backend/test_classify.py), [extraction tests](../../tests/backend/test_classify_extract.py) and [summary and publication tests](../../tests/backend/test_synthesis.py).
+
+### Verification
+
+- All 30 focused tests passed. The complete `node --test` run passed, covering the Python backend, 110 frontend tests and 8 integration tests. Python discovered 530 tests. The case for sending PDFs to Docling Serve when local PDF models are absent was skipped because the models are installed here.
+- A separate run with 201 pictures returned 200 changes on the first page and one on the second. All IDs were distinct. Undo of picture 201 left the first 200 classifications intact.
+- The strict MkDocs build and `git diff --check` passed. The changes use the existing catalogue schema.
+
+### Remaining limits
+
+An in-flight request cannot be recalled. A withdrawn pending version is quarantined, and earlier publications remain available. A broader scope produces a warning and still requires Start. Unit recognition covers common forms and performs no conversions. Older result cursors can be refreshed by reopening Results.
+
+This follow-up used temporary catalogues, synthetic documents and mock model responses. It did not repeat the live-provider trials or an interactive Electron session. The taxonomy additions, precedence examples and representative accuracy evaluation in Part II remain separate work.
+
+### Claude's check of these fixes
+
+30 December 2026. I read every change, and all eight fixes hold. Two rules went further than they should, and one fault came up beside them. The three corrections have tests:
+
+- **5 · Units in headers.** The last word of any header counted as its unit, and so did a letter alone. So correct numbers under `Depth min`, `Station m` or `K`, for potassium, were left empty in a column of ppm. A last word now counts when it is a clear unit, such as in `Depth ft`, or after `/` or `in`. Letters and words such as `min`, `bar` and `day` don't, and neither does the unit of a value, such as in `33 kV`.
+- **5 · Units with a space between them.** `250 m min`, `250 V A` and `1 m A4C` were read as products or lost their unit. After a space only `s`, `h`, `m` and `ft` go on with a unit, or one with a power, so `Pa s`, `MW h` and `g cm-3` still work.
+- **4 · Numbers in titles.** The writer is asked to call documents by their title, but "Study 13 needs 250 pages" was refused, because 13 is only in the title. A number is now accepted as part of a name when the title has it next to the same word. "It needs 13 pages" is still refused.
+
+The unit reader was compared with the one before this follow-up on 134 local documents, read only. It now reads units such as `lbs/hr` and `Pa·s`, which it left out or cut short.
+
+The live trials that were missing above were done with two real models and made-up documents: a source that leaves, a result that is left out, units, 230 rows, classes of pictures and the chat. The requests arrive as before, also with the check at the moment of sending. All app rules held. One model again called a tool that doesn't exist, and changed nothing.

@@ -280,7 +280,7 @@ class ExtractTest(StayTest):
 
     def test_the_unit_in_the_header_of_a_cell(self):
         for unit, header, value, note in (("°C", "T (°F)", None, "250, in °F"), ("m", "Depth, ft", None, "250, in ft"), ("m", "Depth [km]", None, "250, in km"),
-                                          ("°C", "T (°C)", 250, None), ("°C", "T (K) or T (°C)", 250, None), ("m", "Layer(s)", 250, None), ("m", "Depth (max)", 250, None),
+                                          ("°C", "T (°C)", 250, None), ("°C", "T (K) or T (°C)", None, "250, in K or °C"), ("m", "Layer(s)", 250, None), ("m", "Depth (max)", 250, None),
                                           ("m", "(d)", 250, None)):
             with self.subTest(header=header):
                 table = [["Model", header], ["AlphaNet", "250"]]
@@ -290,7 +290,31 @@ class ExtractTest(StayTest):
         table = [["Model", "Depth (ft)"], ["AlphaNet", "250 m"]]
         self.assertEqual(self.row_of([{"name": "Value", "type": "number", "unit": "m"}], table=table, Value=2), ([250], None))
         self.assertEqual(self.row_of([{"name": "Value", "type": "number", "unit": "°C"}], "It was 250 there.", Value={"quote": "250", "unit": "°F"}),
-                         ([None], "Value: printed as 250, in °F."))
+                         ([None], "Value: printed as 250, the model suggested °F."))
+
+    def test_complete_units_and_standalone_headers(self):
+        for printed, unit in (("  ft", "m"), (" m per second", "m"), (" mg per kg", "mg"), (" Pa·s", "Pa"),
+                              (" W·h", "W"), (" MW h", "MW"), (" mg per sample", "mg")):
+            with self.subTest(printed=printed):
+                values, notes = self.row_of([{"name": "Value", "type": "number", "unit": unit}], f"It was 250{printed}.", Value="250")
+                self.assertEqual(values, [None])
+                self.assertIn(" ".join(f"250{printed}".split()), notes)
+        for header in ("ft", "(ft)", "Depth / ft", "Depth ft"):
+            with self.subTest(header=header):
+                values, notes = self.row_of([{"name": "Value", "type": "number", "unit": "m"}],
+                                            table=[["Name", header], ["Alpha", "250"]], Value=2)
+                self.assertEqual(values, [None])
+                self.assertIn("ft", notes)
+        # The last word of a header, or a letter alone, is more often a name. A number before a unit makes it a value.
+        for header in ("Depth min", "min", "Station m", "Phase g", "First day", "K", "V", "L1", "33 kV", "OCR API"):
+            with self.subTest(header=header):
+                self.assertEqual(self.row_of([{"name": "Value", "type": "number", "unit": "ppm"}], table=[["Name", header], ["Alpha", "250"]], Value=2),
+                                 ([250], None))
+        for words, unit in (("250 m A4C", "m"), ("250 m min", "m"), ("250 V A", "V"), ("250% A2+", "%"), ("250 m in all", "m")):
+            self.assertEqual(self.row_of([{"name": "Value", "type": "number", "unit": unit}], f"It was {words}.", Value="250"), ([250], None))
+        for printed, unit in (("m per second", "m/s"), ("mg per kg", "mg/kg"), ("Pa·s", "Pa·s"), ("  ft", "ft")):
+            self.assertEqual(self.row_of([{"name": "Value", "type": "number", "unit": unit}],
+                                         f"It was 250 {printed}.", Value="250"), ([250], None))
 
     def test_units_that_are_the_same(self):
         for one, other in (("PPM", "ppm"), ("m/s", "m s⁻¹"), ("g/cm3", "g cm-3"), ("wt.%", "wt %"), ("ºC", "°C"), ("Meters", "m"), ("ml", "mL"), ("USD", "usd"), ("percent", "%")):

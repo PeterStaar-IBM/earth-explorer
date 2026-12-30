@@ -327,11 +327,14 @@ def described(db: sqlite3.Connection, change: sqlite3.Row, whole: bool) -> dict[
 
 
 def page(db: sqlite3.Connection, job_no: int, state: str | None, cursor: str | None, ordinal: int | None = None) -> dict[str, Any]:
-    """The results of some documents, in their order, or of the one with this ordinal. The cursor belongs to one
-    revision. The next of a document is a cursor too, for the rest of its results."""
+    """Return a page for one job. A document's next cursor also checks its own revision and filter."""
     if state is not None and state not in STATES:
         raise AppError(f"state is one of {', '.join(STATES)}.")
     known, after, start = counts(db, job_no), 0, 0
+    if cursor:
+        job, _, cursor = cursor.partition(":")
+        if job != str(job_no) or not cursor:
+            raise AppError("This is no page of these results.")
     if cursor and (match := re.fullmatch(r"(\d{1,9}):(\d{1,9}):(\d{1,9}):([a-z_]*)", cursor)):
         # Inside a document. It holds as long as nothing of this document changes, also while the job goes on with others.
         if not known or match[4] != (state or "") or ordinal not in (None, int(match[2])):
@@ -364,11 +367,11 @@ def page(db: sqlite3.Connection, job_no: int, state: str | None, cursor: str | N
             "version": row["number"], "title": row["title"], "available": bool(row["here"]), "notes": json.loads(row["notes"]),
             "changes": [described(db, change, False) for change in changes[start:start + PAGE_ROWS]],
             "more": max(0, len(changes) - start - PAGE_ROWS),
-            "next": f"{document_revision(db, job_no, row['ordinal'])}:{row['ordinal']}:{start + PAGE_ROWS}:{state or ''}"
+            "next": f"{job_no}:{document_revision(db, job_no, row['ordinal'])}:{row['ordinal']}:{start + PAGE_ROWS}:{state or ''}"
                     if len(changes) > start + PAGE_ROWS else None})
     more = len(rows) > PAGE_DOCUMENTS
     return {"revision": known["revision"], "counts": known, "documents": documents, "has_more": more,
-            "next_cursor": f"{known['revision']}:{documents[-1]['ordinal']}" if more else None}
+            "next_cursor": f"{job_no}:{known['revision']}:{documents[-1]['ordinal']}" if more else None}
 
 
 def document_revision(db: sqlite3.Connection, job_no: int, ordinal: int) -> int:
@@ -385,24 +388,24 @@ def one(db: sqlite3.Connection, job_no: int, change_id: str) -> dict[str, Any]:
     return {"revision": revision_now(db, job_no), **described(db, row, True)}
 
 
-def result_texts(db: sqlite3.Connection, job_no: int, asset_id: str) -> list[tuple[str, str, str | None, list[sqlite3.Row]]]:
-    """The labels and rows that a job found in a document and that were not left out, for a job that goes on with them: each
-    as a line of text, what of that line the document itself prints, and its places. A label and why it was given are what a
-    model says, and never what the document says. The values of a row are printed in it."""
+def result_texts(db: sqlite3.Connection, job_no: int, asset_id: str) -> list[tuple[str, str, list[str], list[sqlite3.Row]]]:
+    """Return each result's ID, note for the writer, assigned labels and source locations. The note can include
+    generated explanations, units and column names. Only the locations provide evidence."""
     found = []
     changes = db.execute("SELECT * FROM analysis_changes WHERE job_no = ? AND asset_id = ? AND state = 'found'", (job_no, asset_id)).fetchall()
     for change in sorted(changes, key=lambda one: place_of(one["field"])):
-        parts, printed, places = [], [], []
+        parts, labels, places = [], [], []
         for row in db.execute("SELECT finding_id, value FROM analysis_findings WHERE job_no = ? AND ordinal = ? AND field = ? ORDER BY position",
                               (job_no, change["ordinal"], change["field"])).fetchall():
             value = json.loads(row["value"])
             parts.append(f"{value['label']}: {value.get('why') or ''}".strip(" :") if "label" in value else f"{value['column']}: {value['printed']}")
-            if "label" not in value and value.get("note") != OWN_WORDS:
-                printed.append(parts[-1])
-            places += db.execute("SELECT e.* FROM analysis_finding_evidence l JOIN analysis_evidence e USING (evidence_id) "
-                                 "WHERE l.finding_id = ? ORDER BY l.position", (row["finding_id"],)).fetchall()
+            evidence_rows = db.execute("SELECT e.* FROM analysis_finding_evidence l JOIN analysis_evidence e USING (evidence_id) "
+                                       "WHERE l.finding_id = ? ORDER BY l.position", (row["finding_id"],)).fetchall()
+            if "label" in value and evidence_rows:
+                labels.append(value["label"])
+            places.extend(evidence_rows)
         if parts and places:
-            found.append((change["change_id"], "; ".join(parts), "; ".join(printed) if len(printed) == len(parts) else None, places))
+            found.append((change["change_id"], "; ".join(parts), labels, places))
     return found
 
 

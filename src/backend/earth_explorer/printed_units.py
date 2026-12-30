@@ -32,10 +32,16 @@ POWER = re.compile(r"\^?[-−]?[1-4](?!\d|[.,]\d)|⁻?[¹²³⁴]")
 SELDOM = frozenset("ADSHNTJB")
 # And right after a number these are more often something else: the K of "10K questions".
 SELDOM_ATTACHED = SELDOM | frozenset("KCF")
+# A header that is only one of these is more often a name: K, V and W are elements in a table of rocks, and "min" is the lowest.
+NAMES = SELDOM | frozenset("CFKLVW") | {"d", "min", "Min", "MIN", "bar"}
+# And as the last word of a header, where nothing sets it apart, also these: "Station m", "Phase g", "First day".
+LAST_WORDS = re.compile(r"[A-Za-z]|min|bar|API|days?|hours?|years?|seconds?|minutes?", re.IGNORECASE)
+# What follows another unit after a space only, without a power: "Pa s", "MW h", "N m", "mD ft".
+AFTER_A_SPACE = frozenset(("s", "h", "hr", "m", "ft"))
 # Units that have a power in documents. "B2" and "D1" are names.
 WITH_POWER = re.compile(r"[nμmcdk]?m|ft|inch|yd|mi|n?s|min|h|d|yr|k?g|L|mL|K|V|A|mol")
 # What makes a number larger, and is no unit: "5 million", "50k".
-LARGER = re.compile(r"\s?(?:k|K|M|B|G|T|bn|mn|MM)(?![\w/%])|\s?(?:thousand|million|billion|trillion)s?\b")
+LARGER = re.compile(r"\s*(?:k|K|M|B|G|T|bn|mn|MM)(?![\w/%])|\s*(?:thousand|million|billion|trillion)s?\b")
 
 
 def symbol(token: str) -> tuple[str, int] | None:
@@ -87,12 +93,15 @@ def read(text: str) -> tuple[int, dict[str, int]] | None:
             return None
         found[unit[0]] = found.get(unit[0], 0) + sign * size * unit[1]
         end = last
-        if over := re.match(r"\s?/\s?(?=[^\W\d_°])", text[end:]):
+        if over := re.match(r"(?:\s*/\s*|\s+per\s+)(?=[^\W\d_°])", text[end:], re.IGNORECASE):
             end, sign = end + over.end(), -1
-        elif times := re.match(r"\s?[·⋅*.]?\s?(?=[A-Za-zµμ]+(?:\^?[-−][1-4]|⁻[¹²³⁴]))", text[end:]):  # "g cm-3"
-            if not times[0]:
-                return end, found
+        elif times := re.match(r"\s*[·⋅*]\s*(?=[A-Za-zµμΩ])|\.\s*(?=[A-Za-zµμ]+(?:\^?[-−][1-4]|⁻[¹²³⁴]))", text[end:]):
             end, sign = end + times.end(), 1
+        elif (space := re.match(r"\s+", text[end:])) and (following := TOKEN.match(text, end + space.end())) and symbol(following[0]) \
+                and (following[0] in AFTER_A_SPACE or re.match(rf"(?:{POWER.pattern})(?!\w)", text[following.end():])) \
+                and read(text[end + space.end():]):
+            # A product may also use a space, as in "Pa s" and "g cm-3".
+            end, sign = end + space.end(), 1
         else:
             return end, found
 
@@ -112,20 +121,29 @@ def same_unit(one: str, other: str) -> bool:
 
 
 def unit_after(text: str) -> str | None:
-    """The unit that is printed right after a number, or after one space."""
-    space = re.match(r"\s?", text)[0]
+    """The unit after a number, allowing for whitespace introduced during conversion."""
+    space = re.match(r"\s*", text)[0]
     found = read(text[len(space):])
     if not found:
+        # Keep an unfamiliar compound visible. An unrecognized denominator cannot be safely dropped.
+        compound = re.match(r"(%|[A-Za-zµμΩ]+)(?:\s*[/·⋅]\s*|\*|\s+per\s+)[A-Za-zµμΩ]+", text[len(space):], re.IGNORECASE)
+        if compound and symbol(compound[1]):
+            return compound[0]
         return None
     unit = text[len(space):len(space) + found[0]]
     return None if unit in (SELDOM if space else SELDOM_ATTACHED) else unit
 
 
 def units_in_header(text: str) -> list[str]:
-    """The units in a header: in brackets, such as Depth (m), or after its last comma. "Layer(s)" has none, and
-    "(d)" alone is the name of a part."""
+    """A header may be just a unit, or have it after a name, a comma, a slash or in brackets."""
+    text = " ".join(text.split())
+    bare = text.strip("()[] ")
+    if bare and bare not in NAMES and not re.fullmatch(r"[A-Z]\d", bare) and canonical(bare):
+        return [bare]
     given = [match[1] for match in re.finditer(r"[(\[]([^()\[\]]{1,20})[)\]]", text)
              if (text[:match.start()] + text[match.end():]).strip() and not (match[1] == "s" and text[:match.start()][-1:].isalpha())]
     if last := re.search(r",\s*([^,()\[\]]{1,12})$", text):
         given.append(last[1])
+    elif not given and (last := re.search(r"(?<!\d)(\s/\s*|\bin\s+|\s+)([^,()\[\]\s]+)$", text)) and (last[1].strip() or not LAST_WORDS.fullmatch(last[2])):
+        given.append(last[2])
     return [unit.strip() for unit in given if unit.strip() not in SELDOM and canonical(unit)]

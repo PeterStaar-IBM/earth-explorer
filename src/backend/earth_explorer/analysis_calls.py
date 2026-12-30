@@ -13,7 +13,7 @@ import json
 import re
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -186,13 +186,17 @@ class Caller:
 
     # The book of requests
 
-    def reserve(self, db: sqlite3.Connection, step: Step, repair: bool, made: list[int]) -> None:
-        """Takes one of the approved requests, if this attempt may still send one."""
+    def check_send(self, db: sqlite3.Connection, step: Step) -> None:
+        """This attempt still runs and has permission to use all its inputs."""
         row = db.execute("SELECT j.state AS job, i.state AS item, i.generation FROM jobs j JOIN job_items i USING (job_no) "
                          "WHERE i.job_no = ? AND i.ordinal = ?", (step.job_no, step.ordinal)).fetchone()
-        if tuple(row) != ("running", "running", step.generation):
+        if not row or tuple(row) != ("running", "running", step.generation):
             raise ItemFailed("Stopped.", "stopped")
         self.wanted(db, step.job_no, step.ordinal)
+
+    def reserve(self, db: sqlite3.Connection, step: Step, repair: bool, made: list[int]) -> None:
+        """Takes one of the approved requests, if this attempt may still send one."""
+        self.check_send(db, step)
         sent = db.execute(
             "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
             "AND repair = ? AND outcome IS NOT 'limited'",
@@ -298,14 +302,26 @@ class Caller:
             await self.note(jobs, step, "no_answer", call=made[0], outcome=about[0], code=about[1], status=(*about, None)[2],
                             **({"body": without_key(content.decode("utf-8", "replace"), headers)} if content else {}))
 
+        payload = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+        request_headers = {**headers, "Content-Type": "application/json", "Content-Length": str(len(payload))}
         sent = False
+        reason = "stopped"
+
+        async def dispatch() -> AsyncIterator[bytes]:
+            # The connection and session log can take time. Serialize this last decision with withdrawals
+            # when the transport asks for the body. No network I/O takes place in the catalogue transaction.
+            nonlocal sent
+            await jobs.record(jobs.catalogue.write, lambda db: self.check_send(db, step))
+            sent = True
+            yield payload
+
         try:
             await jobs.record(jobs.catalogue.write, lambda db: self.reserve(db, step, repair, made))
             await self.note(jobs, step, "request", call=made[0], repair=repair, server=server.name, body=without_images(body, step.images))
-            step.sent, sent = time.monotonic(), True
+            step.sent = time.monotonic()
             try:
                 async with asyncio.timeout(step.stage.timeout):
-                    status, content, wait = await self.exchange(jobs, server, headers, body)
+                    status, content, wait = await self.exchange(jobs, server, request_headers, dispatch())
             except TimeoutError:
                 await settle("uncertain", "timeout")
                 raise await self.failed(jobs, step, endpoint, "timeout", f"{server.name} took too long to answer.") from None
@@ -341,20 +357,23 @@ class Caller:
             await self.note(jobs, step, "answer", call=made[0], text=said, **({"thinking": thought} if thought else {}),
                             finish_reason=choice.get("finish_reason"), seconds=round(seconds, 2), input_tokens=tokens[0], output_tokens=tokens[1])
             return answer
+        except ItemFailed as failure:
+            reason = failure.code
+            raise
         finally:
             step.sent = None
             if made and not settled:
                 # Stopped: a request that was on its way may still be answered, and paid for.
                 await jobs.record(jobs.catalogue.write, lambda db: self.settle(db, made[0], "uncertain", "stopped")
                                   if sent else self.give_back(db, made[0]))
-                await self.note(jobs, step, "no_answer", call=made[0], outcome="uncertain" if sent else "not_sent", code="stopped", status=None)
+                await self.note(jobs, step, "no_answer", call=made[0], outcome="uncertain" if sent else "not_sent", code=reason, status=None)
 
     @staticmethod
     async def exchange(jobs: Jobs, server: models.Server, headers: dict[str, str],
-                       body: dict[str, Any]) -> tuple[int, bytes, float | None]:
+                       body: AsyncIterator[bytes]) -> tuple[int, bytes, float | None]:
         """Sends one request: the status, the answer and Retry-After. An answer that is too large breaks off."""
         content = bytearray()
-        async with jobs.client.stream("POST", f"{server.url}/chat/completions", headers=headers, json=body,
+        async with jobs.client.stream("POST", f"{server.url}/chat/completions", headers=headers, content=body,
                                       follow_redirects=False, timeout=httpx.Timeout(None, connect=CONNECT_SECONDS)) as response:
             async for part in response.aiter_bytes():
                 content += part
