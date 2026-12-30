@@ -1126,11 +1126,11 @@ async def chat(
             raise ModelError("The model sent an empty reply.")
         history[-1]["content"] = "Done."
         yield {"text": "Done."}
-    if question.edits:
+    if question.edits or question.refused:
         # Now it is known whether the answer prepared a job (tools.Question).
         done = [] if question.background else await asyncio.to_thread(save_edits, toolbox, question.edits)
         failed = [f"{each['document']}: {each['error']}" for each in done if "error" in each]
-        yield {"trace": trace_entry("metadata", saved=len(done) - len(failed), not_saved=len(question.edits) - len(done) + len(failed))}
+        yield {"trace": trace_entry("metadata", saved=len(done) - len(failed), not_saved=len(question.edits) - len(done) + len(failed) + question.refused)}
         if question.background or failed:
             note = "The changes of titles and metadata were not saved, because this answer also asked for a job. Ask for them again to save them." \
                 if question.background else f"Some changes of titles and metadata could not be saved. {'; '.join(failed)}"

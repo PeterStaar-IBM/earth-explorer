@@ -555,6 +555,20 @@ class SummaryTest(SynthesisTest):
         self.assertNotIn("98.6", check)
         self.assertNotIn("98.6", " ".join(self.text_of(self.output(number))))
 
+    def test_what_the_user_said_of_a_label_can_be_used(self):
+        self.parts["You classify"] = self.labelled
+        first = self.do("classify", [self.paper("Alpha", "We present a new model.")], labels=[
+            {"name": "model", "means": "Introduces a model, after 1915"}, {"name": "other", "means": "Another"}])
+        self.parts["You write a summary"] = lambda messages: {"title": "T", "sections": [{"heading": "One", "sentences": [
+            {"text": "It is a model, after 1915.", "from": ["n1"]}, {"text": "The model scored 98.6 percent.", "from": ["n1"]}]}]}
+        self.asked = []
+        number = self.begin({"results": {"job": first}}, operation="summarize", options={})
+        self.assertEqual(self.jobs.wait(number), "done", self.jobs.items_page(number)["items"])
+        self.assertEqual([each["verdict"] for each in self.written(number)], ["supported", "insufficient"])
+        [check] = [messages[0]["content"] for messages in self.asked if messages[0]["content"].startswith("You check")]
+        self.assertIn("- model: Introduces a model, after 1915", check)
+        self.assertNotIn("98.6", check)
+
     @staticmethod
     def labelled(messages):
         handle = re.search(r"(e\d+)\W+We present", messages[1]["content"])[1]

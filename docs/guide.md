@@ -285,7 +285,7 @@ Ask "summarize this collection as a job: how do the papers read tables?", or cho
 
 - **Every sentence cites its documents,** and is compared with the passages by a model. What they don't say, or say otherwise, is left out, and so is a sentence with a number that is not in them. **Sentences and their sources**, in the job, shows all of them, with the exact places, and why some were left out. The check can be wrong too.
 - **Reading and writing can use different models:** choose them for the task in `/model`, such as a small one to read and a large one to write.
-- **From an earlier job:** choose **What an earlier job found** and its number, to write about its labels or rows without reading the documents again. Sentences are compared with the words of the documents that these point to, never with the reasons that a model gave for a label. A document whose result you leave out while the summary is written counts as one that can't be read.
+- **From an earlier job:** choose **What an earlier job found** and its number, to write about its labels or rows without reading the documents again. Sentences are compared with the words of the documents that these point to, never with the reasons that a model gave for a label. What you wrote about a label counts too: with *old: opened before 1915*, a summary can say that a bridge of 1907 is old. A document whose result you leave out while the summary is written counts as one that can't be read.
 - Documents that a job wrote are left out of later jobs on a collection or the library, unless you name them.
 
 ### When a document can't be read

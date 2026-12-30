@@ -851,6 +851,8 @@ class ChatTest(AnalysisTest):
         self.assertEqual([result["ok"] for result in results], [False, True, False])
         self.assertIn("waits for the user's Start", results[0]["content"])
         self.assertEqual(self.rows("SELECT count(*) FROM metadata_changes"), [(0,)])
+        # A model may say that it made the change all the same, so the app says that it did not.
+        self.assertIn("were not saved, because this answer also asked for a job", self.written())
         # The next question can.
         self.assertTrue(self.answer([edit])[0]["ok"])
         self.assertEqual(self.rows("SELECT count(*) FROM metadata_changes"), [(1,)])

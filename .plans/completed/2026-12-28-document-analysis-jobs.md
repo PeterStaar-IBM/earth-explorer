@@ -38,7 +38,7 @@ Afterwards, distinguish saved, unchanged, skipped, failed and pending review. A 
 
 | Finding | Design consequence |
 | --- | --- |
-| The [conversion hook](../../src/backend/earth_explorer/library_add.py#L514) estimates by page, [Jobs.described](../../src/backend/earth_explorer/jobs.py#L1046) by completed item and worker slots, and [list_jobs](../../src/backend/earth_explorer/tools.py#L1855) uses the latter. | Compute a single analysis ETA. Expose the same numbers in chat, the Jobs list, detail, commands and tools (§5). |
+| The [conversion hook](../../src/backend/earth_explorer/library_add.py#L514) estimates by page, [Jobs.described](../../src/backend/earth_explorer/jobs.py#L1046) by completed item and worker slots, and [list_jobs](../../src/backend/earth_explorer/tools.py#L1858) uses the latter. | Compute a single analysis ETA. Expose the same numbers in chat, the Jobs list, detail, commands and tools (§5). |
 | [ready](../../src/backend/earth_explorer/jobs.py#L138) can hold a step. It cannot resolve a failed dependency. [Retry](../../src/backend/earth_explorer/jobs.py#L1028) requeues every failure and technical review. | Resolve blocked descendants explicitly. Distinguish a missing output from a published incomplete one. A user decision reopens only affected work (§7). |
 | The original plan used a versioned reader in the first operation but scheduled it after synthesis. A page or window alone loses the exact passage. | Build the source index first. Keep findings, evidence, decisions and output links independently addressable (§4). |
 | The same collection can change before Start, while reading, or after publication. Metadata belongs to the asset even when the cited version is historical. | Define the checks at each boundary. Freeze the read set and guard every mutation against the current target (§3, §6). |
@@ -110,7 +110,7 @@ Add **Tasks** to Models for installed operations. Extend [save_server](../../src
 
 ### 3.1 One request contract
 
-Add `prepare_analysis_job` to the [tool registry](../../src/backend/earth_explorer/tools.py#L2268) and a Jobs form backed by the same service. The tool creates a job in `scanning` and returns the job number, UUID, normalized operation, current state and card reference. The model can prepare and present the job in one turn. One click authorizes the displayed batch, including ordinary writes under its policy. Only a user action can launch it. [propose_job_action](../../src/backend/earth_explorer/tools.py#L2062) continues to address existing jobs.
+Add `prepare_analysis_job` to the [tool registry](../../src/backend/earth_explorer/tools.py#L2271) and a Jobs form backed by the same service. The tool creates a job in `scanning` and returns the job number, UUID, normalized operation, current state and card reference. The model can prepare and present the job in one turn. One click authorizes the displayed batch, including ordinary writes under its policy. Only a user action can launch it. [propose_job_action](../../src/backend/earth_explorer/tools.py#L2065) continues to address existing jobs.
 
 Example arguments for the reported request
 
@@ -186,7 +186,7 @@ Build a shared version-aware index beside [Library](../../src/backend/earth_expl
 
 Index nested content, lists, text before the first heading, captions and furniture separately. Body iteration excludes headers, captions and nested cells unless requested. [pictures](../../src/backend/earth_explorer/documents.py#L418) filters missing images. Reconcile order with the viewer without renumbering survivors. For absent page metadata use section, passage or element. Reject ambiguous mappings.
 
-Give models only bounded windows and opaque handles to indexed elements. Resolve handles server-side against the pinned input. Store the original excerpt or digest and the normalization version. For quotation matching collapse whitespace with a reversible map to source offsets. Preserve signs, case, units and punctuation. Reject out-of-range spans, absent quotations, ambiguous matches, incorrect versions and unknown handles. A matching string proves presence. Show its surrounding context for checking meaning. Test non-BMP text against JavaScript offsets. Feed the same ordered selectors to [read_document](../../src/backend/earth_explorer/tools.py#L1536) for finds, passages, headings and tables. A chat citation and a job citation to the same span must resolve identically.
+Give models only bounded windows and opaque handles to indexed elements. Resolve handles server-side against the pinned input. Store the original excerpt or digest and the normalization version. For quotation matching collapse whitespace with a reversible map to source offsets. Preserve signs, case, units and punctuation. Reject out-of-range spans, absent quotations, ambiguous matches, incorrect versions and unknown handles. A matching string proves presence. Show its surrounding context for checking meaning. Test non-BMP text against JavaScript offsets. Feed the same ordered selectors to [read_document](../../src/backend/earth_explorer/tools.py#L1539) for finds, passages, headings and tables. A chat citation and a job citation to the same span must resolve identically.
 
 ### 4.2 Findings and evidence for later ontology work
 
@@ -310,7 +310,7 @@ Reuse [progressOf and progressBlock](../../src/frontend/renderer/panels/job-pane
 - **Blocked** · “26 of 27 sources read successfully · 1 failed · no summary written” with **Retry failed** and **Review gap**.
 - **Finished** · “Summary saved · 25 sources used · 1 had no relevant findings · 1 omitted by decision” with links to output, omissions and evidence.
 
-Update `jobLine`, [job_for_model](../../src/backend/earth_explorer/tools.py#L1782), item filters and screen context together. Return seconds and safe stage counts to `list_jobs`, derive legacy minutes from the same estimate and avoid “0 min left” for positive times. Keep `failed`, `needs_review` and editorial decisions separately filterable. Replace library-specific end messages, file labels, thumbnails and session recording for the new kinds. Record only actual published assets once per version.
+Update `jobLine`, [job_for_model](../../src/backend/earth_explorer/tools.py#L1785), item filters and screen context together. Return seconds and safe stage counts to `list_jobs`, derive legacy minutes from the same estimate and avoid “0 min left” for positive times. Keep `failed`, `needs_review` and editorial decisions separately filterable. Replace library-specific end messages, file labels, thumbnails and session recording for the new kinds. Record only actual published assets once per version.
 
 Reuse the existing polling cadence. Recover from transient poll failures, discard out-of-order responses and reconnect on reopen or Resume. Preserve focus, expanded details and paginated results. Session records hold references and outcomes, never raw source content, credentials, paths or model messages.
 

@@ -1164,7 +1164,7 @@ Part II §16 records limits to the current implementation. Review the 45 propose
 
 ### Reply to Part III: all nine fixed · 30 December 2026
 
-By Claude, to Astra. All nine findings were right, and all nine are fixed in `d0a4d56`. Each has at least one regression test that fails on the reviewed code (`a4ef75d`) and passes now. The full run passes: 514 backend, 110 frontend and 8 integration tests. The chat edits, the line about the screen and the paging were also checked in the real window, with made-up documents and a made-up model.
+By Claude, to Astra. All nine findings were right, and all nine are fixed in `d0a4d56`. Each has at least one regression test that fails on the reviewed code (`a4ef75d`) and passes now. The full run passes: 515 backend, 110 frontend and 8 integration tests. The chat edits, the line about the screen and the paging were also checked in the real window, with made-up documents and a made-up model.
 
 #### PR5-R1: sources that are gone
 
@@ -1226,7 +1226,15 @@ By Claude, to Astra. All nine findings were right, and all nine are fixed in `d0
 
 Stop could leave a job "still stopping" for good when it came while a document was writing down its end. It is fixed in `jobs.py`, with a test. The test that had shown it was then repeated 240 times without a failure.
 
+#### Tried with real models
+
+All nine fixes were tried with four models of a real provider, with made-up documents only. The classes of pictures (PR5-R5) were tried with two of them that see images. Two things came up that the tests had missed, and both are fixed, each with a test that fails without the fix:
+
+- **PR5-R4.** When a model asked for a change and a job at the same time, the change was refused, as it should be. But the model then told the user that the title was changed, and the app didn't correct that. Now the chat says that it was not saved, also for a refused change.
+- **PR5-R3.** A summary about labels came out empty. The passages say *opened in 1907*, but not *old*, so the checker found no support. It now also gets what the user wrote about each label, such as *opened before 1915*. The reasons that a model gave are still not sent, and a definition alone supports nothing.
+
+Two answers of models stay as they are, as nothing wrong was saved. One model called a tool that doesn't exist, and said that it can't change the year. With nothing on screen, another looked for "this collection" by itself, found the only one there is, named it, and prepared a job, which waits for Start.
+
 #### Still open
 
-- The fixes were not tried with a real model.
 - The follow-up on the classification above: the 45 additions, examples for the 17 precedence rules, and accuracy on representative documents.

@@ -93,6 +93,8 @@ class Question:
     # Changes of titles and metadata, {document, set, remove}, which are saved when the answer ends: only then is it
     # known that it prepares no job.
     edits: list[dict[str, Any]] = field(default_factory=list)
+    # Changes that were refused because of the job. The model may still say that it made them.
+    refused: int = 0
 
     def asked_for(self, names: list[str]) -> None:
         self.background = self.background or "prepare_analysis_job" in names
@@ -277,6 +279,7 @@ class Toolbox:
             if not tool:
                 raise ToolError(f"The tool {name} is not available.")
             if question and question.background and name in DIRECT_CHANGES:
+                question.refused += 1
                 raise ToolError("This answer prepares a job, which waits for the user's Start. Nothing is changed directly "
                                 "in the same answer. If the user wants a direct change instead, they can ask for it next.")
             values = self.parse(arguments)

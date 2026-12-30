@@ -92,6 +92,11 @@ Answer with JSON only, with every sentence once:
 {{"checks": [{{"sentence": "s1", "verdict": "supported", "passages": ["p2", "p5"]}},
 {{"sentence": "s2", "verdict": "insufficient", "why": "in a few words"}}]}}"""
 
+LABELS_PROMPT = """
+
+The user defined the labels below. A sentence may say that a document, or its subject, has a label, or why, when the passages
+say what its definition asks for. A definition says nothing about a document by itself."""
+
 
 def values_in(text: str) -> list[set[float]]:
     """Every number in a text, with all that it can mean."""
@@ -402,6 +407,18 @@ async def combine(context: Any, unit: Unit) -> dict[str, Any]:
         {"role": "user", "content": "\n".join(note_lines(entries, support))}], read)
 
 
+def labels_of(context: Any) -> list[str]:
+    """The labels of the earlier job that this summary goes on with, as the user defined them. They are the user's words, so a
+    sentence can be checked against them and the passages together. Why a model gave a label is not among them."""
+    wanted = context.request["scope"].get(RESULTS)
+    if not wanted:
+        return []
+    with context.assets.catalogue.reading() as db:
+        row = db.execute("SELECT request FROM analysis_requests WHERE job_no = ?", (wanted["job"],)).fetchone()
+    labels = json.loads(row["request"])["options"].get("labels") if row else None
+    return [f"{each['name']}: {each['means']}" for each in labels or () if each.get("means")]
+
+
 def focus_of(context: Any) -> str:
     wanted = context.request["options"]["instruction"]
     return f"\n\nWhat the user asks for, which decides what matters: {wanted}" if wanted else ""
@@ -414,6 +431,7 @@ async def draft(context: Any, unit: Unit) -> dict[str, Any]:
     if not entries:
         return {"title": None, "sentences": [], "left_out": 0}
     support = await context.jobs.record(support_of, context, [one for each in entries for one in each["findings"]])
+    labels = await context.jobs.record(labels_of, context)
     asked = [False]
 
     def read(text: str) -> dict[str, Any]:
@@ -437,7 +455,7 @@ async def draft(context: Any, unit: Unit) -> dict[str, Any]:
                     continue
                 findings = list(dict.fromkeys(finding for one in chosen for finding in entries[one]["findings"]))
                 passages = [support[finding] for finding in findings]
-                if number_ := invented(said, [text for each in passages for text in (each["passage"], each["title"])]):
+                if number_ := invented(said, [*labels, *(text for each in passages for text in (each["passage"], each["title"]))]):
                     wrong.append(f"{number}: the number {number_} is not in what the documents say there.")
                     found.append({"heading": heading, "text": said, "findings": findings, "invented": number_})
                     continue
@@ -488,6 +506,7 @@ async def check_part(context: Any, unit: Unit) -> dict[str, Any]:
     names = {one["finding_id"]: f"p{number}" for number, one in enumerate(passages, 1)}
     by_name = {name: support[finding] for finding, name in names.items()}
     room = max(300, PASSAGES_LENGTH // len(passages))
+    labels = await context.jobs.record(labels_of, context)
     asked = [False]
 
     def read(text: str) -> dict[str, Any]:
@@ -505,7 +524,7 @@ async def check_part(context: Any, unit: Unit) -> dict[str, Any]:
                 if verdict == "supported":
                     named_ = each.get("passages") if isinstance(each.get("passages"), list) else []
                     chosen = [by_name[one] for one in dict.fromkeys(str(one).strip().casefold() for one in named_) if one in by_name]
-                    number = invented(batch[name]["text"], [text for one in chosen for text in (one["passage"][:room], one["title"])])
+                    number = invented(batch[name]["text"], [*labels, *(text for one in chosen for text in (one["passage"][:room], one["title"]))])
                     if not chosen or number:
                         reason = f"the number {number} is not in the passages that you name" if chosen else "name the passages that say it"
                         wrong.append(f"{name}: {reason}.")
@@ -528,7 +547,8 @@ async def check_part(context: Any, unit: Unit) -> dict[str, Any]:
         shown.append(f"{names[one['finding_id']]}: {one['passage'][:room]}")
     shown += ["", "The sentences:"]
     shown += [f"{name} [{', '.join(names[one['finding_id']] for one in given[name])}]: {each['text']}" for name, each in batch.items()]
-    return await context.ask([{"role": "system", "content": CHECK_PROMPT}, {"role": "user", "content": "\n".join(shown)}], read)
+    defined = "\n- ".join((LABELS_PROMPT, *labels)) if labels else ""
+    return await context.ask([{"role": "system", "content": CHECK_PROMPT + defined}, {"role": "user", "content": "\n".join(shown)}], read)
 
 
 async def run(context: Any, unit: Unit) -> Any:
