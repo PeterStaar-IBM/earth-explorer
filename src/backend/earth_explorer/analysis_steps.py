@@ -3,13 +3,15 @@ jobs, §7.1 and §7.4): when a step can run, what happens when a document could 
 
 A step waits until all that it needs has ended. When something that it needs failed, it is blocked (needs_review), and
 the job ends without writing anything. The user then retries, or lets it write without the documents that failed. A
-document that a later Retry does read makes the steps after it run again, and only those.
+document that a later Retry does read makes the steps after it run again, and only those. An operation with gaps, such
+as one that only puts rows in a table, goes on without what failed by itself.
 """
 
 import json
 import sqlite3
 from uuid import uuid4
 
+from earth_explorer.analysis_operations import OPERATIONS
 from earth_explorer.store.database import now
 
 BLOCKED = "blocked"
@@ -38,6 +40,12 @@ def after(db: sqlite3.Connection, job_no: int, ordinals: list[int]) -> list[int]
         SELECT ordinal FROM later ORDER BY ordinal""", (job_no, json.dumps(ordinals), job_no))]
 
 
+def goes_on(db: sqlite3.Connection, job_no: int) -> bool:
+    """Whether the operation writes without what failed, with no decision of the user (Operation.gaps)."""
+    operation = OPERATIONS.get(db.execute("SELECT operation FROM analysis_requests WHERE job_no = ?", (job_no,)).fetchone()[0])
+    return bool(operation and operation.gaps)
+
+
 def settle(db: sqlite3.Connection, job_no: int) -> None:
     """When an item ended or a job goes on, in the same transaction: steps that can't run are blocked, so that no job
     waits for ever; and steps after a document that was read after all run again."""
@@ -56,6 +64,16 @@ def settle(db: sqlite3.Connection, job_no: int) -> None:
                        "WHERE job_no = ? AND ordinal = ?", ("waiting" if running else "stopped", str(uuid4()), now(), job_no, ordinal))
             db.execute("UPDATE analysis_units SET state = 'waiting', result = NULL, code = NULL, reason = NULL, updated = ? "
                        "WHERE job_no = ? AND ordinal = ?", (now(), job_no, ordinal))
+    if goes_on(db, job_no):
+        reads = dict(db.execute("SELECT i.state, count(*) FROM job_items i JOIN document_analysis_items d USING (job_no, ordinal) "
+                                "WHERE i.job_no = ? AND d.part = 'read' GROUP BY i.state", (job_no,)))
+        if set(reads) - {"done", "failed", "skipped"}:
+            return  # What failed is looked at when all documents have ended.
+        if reads.get("done"):
+            db.execute("INSERT INTO analysis_gaps (job_no, ordinal, run_revision, reason, accepted) "
+                       "SELECT i.job_no, i.ordinal, (SELECT max(run_revision) FROM analysis_runs r WHERE r.job_no = i.job_no), i.reason, ? "
+                       "FROM job_items i JOIN document_analysis_items d USING (job_no, ordinal) "
+                       f"WHERE i.job_no = ? AND d.part = 'read' AND i.state = 'failed' AND NOT {ACCEPTED}", (now(), job_no))
     # A step comes after all that it needs, so one pass is enough.
     for (ordinal,) in db.execute(
             "SELECT DISTINCT s.ordinal FROM analysis_step_inputs s JOIN job_items i USING (job_no, ordinal) "

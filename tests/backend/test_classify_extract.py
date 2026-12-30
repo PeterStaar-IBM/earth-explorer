@@ -1,13 +1,14 @@
 """Labels and rows from documents: what stays in the job, the check of every printed value against the document, and
-the table that one click saves (classify_documents.py, extract_rows.py, document_windows.py, analysis_tables.py). The
+the table that the job makes of them (classify_documents.py, extract_rows.py, document_windows.py, analysis_tables.py). The
 model is made up."""
 
 import json
 import unittest
+from dataclasses import replace
 from unittest import mock
 from uuid import uuid4
 
-from earth_explorer import analysis_operations, analysis_results, analysis_tables, classify_documents, document_index, document_windows, extract_rows
+from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, document_index, document_windows, extract_rows
 from earth_explorer.assets import AssetStore
 from earth_explorer.printed_numbers import numbers
 from earth_explorer.settings import AppError
@@ -91,6 +92,22 @@ class StayTest(AnalysisTest):
     def save(self, number, **more):
         return analysis_tables.save(self.assets, number, {"action_id": str(uuid4()), "revision": self.revision(number), **more})
 
+    def before(self):
+        """The operations as they were when a job made no table by itself."""
+        for each in (classify_documents, extract_rows):
+            analysis_operations.install(replace(each.OPERATION, steps=None, gaps=False))
+
+    def made(self, number):
+        with self.catalogue.reading() as db:
+            made = analysis_outputs.latest(db, number)
+        return made and {**made, "table": made.get("reference")}
+
+    def decide(self, number, action, *changes):
+        click = str(uuid4())
+        analysis_results.decide(self.catalogue, number, action, {"action_id": click, "revision": self.revision(number), "changes": list(changes)})
+        for _ in range(2):  # A click that is sent twice.
+            analysis_outputs.update_table(self.assets, number, click)
+
     def table(self, saved):
         asset, version = self.assets.resolve(saved["table"])
         page = self.assets.page(saved["table"], 0, 100, None, False)
@@ -113,20 +130,22 @@ class ClassifyTest(StayTest):
             return {"labels": [{"name": "Model", "why": "It presents one.", "at": ["e2"], "quote": "a new model"}]}
 
         self.said = [answer]
-        number = self.do("classify", papers, labels=LABELS)
+        number = self.do("classify", papers, labels=LABELS, title="Kinds")
         first, second = self.changes(number)
         self.assertEqual((first["state"], first["after"], first["found"][0]["evidence"][0]["excerpt"]), ("found", ["model"], "a new model"))
         self.assertEqual((second["after"], second["reason"], second["found"]), (["unclear"], "It says nothing.", []))
         with self.catalogue.reading() as db:
             items = self.analysis.describe_items(db, number, [1, 2])
         self.assertEqual([items[each]["labels"] for each in (1, 2)], [["model"], ["unclear"]])
-        self.assertTrue(self.jobs.read(number)["progress"]["can_save"])
-        names, rows = self.table(self.save(number, title="Kinds"))
+        made = self.made(number)
+        self.assertEqual((made["title"], made["outcome"], made["notes"]), ("Kinds", "published", {"used": 2, "none": 0, "failed": 0, "excluded": 0, "rows": 2}))
+        names, rows = self.table(made)
         self.assertEqual(names, ["Document", "Label", "Why", "Words", "Page", "Document ID", "Result ID"])
         self.assertEqual([row[:5] for row in rows], [["Alpha", "model", "It presents one.", "a new model", 1],
                                                      ["Beta", "unclear", "It says nothing.", None, None]])
         self.assertEqual(rows[0][6], first["id"])
-        self.assertEqual(self.jobs.read(number)["progress"]["results"]["tables"][0]["title"], "Kinds")
+        progress = self.jobs.read(number)["progress"]
+        self.assertEqual((progress["makes"], progress["can_save"], progress["results"]["tables"]), (True, False, []))
         # Source documents and metadata are as they were.
         self.assertEqual([row for row in self.rows("SELECT asset_id, number FROM versions ORDER BY 1, 2") if row in before[0]], before[0])
         self.assertEqual(self.unchanged()[1:], before[1:])
@@ -244,11 +263,66 @@ class ExtractTest(StayTest):
         with self.assertRaisesRegex(AppError, "Nothing was found"):
             self.save(number)
 
-    def test_one_click_saves_one_table(self):
+    def test_a_row_that_is_left_out_makes_a_new_version_of_the_table(self):
+        self.said = [self.answer(self.cells(2), self.cells(3))]
+        number = self.do("extract", [self.paper("Alpha", "x", table=self.TABLE)], columns=COLUMNS)
+        first, rows = self.made(number), self.changes(number)
+        self.assertEqual((first["title"], first["version"], len(self.table(first)[1])), ("Extract a table · Alpha", 1, 2))
+        self.decide(number, "reject", rows[1]["id"])
+        second = self.made(number)
+        self.assertEqual((second["id"], second["version"], second["notes"]["rows"]), (first["id"], 2, 1))
+        self.assertEqual([row[1] for row in self.table(second)[1]], ["AlphaNet"])
+        # Also when no row is left, and when they come back.
+        self.decide(number, "reject", rows[0]["id"])
+        self.assertEqual((self.made(number)["version"], self.table(self.made(number))[1]), (3, []))
+        self.decide(number, "reopen", rows[0]["id"], rows[1]["id"])
+        fourth = self.made(number)
+        self.assertEqual((fourth["id"], fourth["version"], len(self.table(fourth)[1])), (first["id"], 4, 2))
+        # A table that somebody changed stays as it is.
+        self.assets.save_edit(fourth["table"], ["Model"], [["Mine"]])
+        self.decide(number, "reject", rows[1]["id"])
+        other = self.made(number)
+        self.assertNotEqual(other["id"], first["id"])
+        self.assertEqual((other["version"], self.table({"table": f"{first['id'][:8]}_v5"})[1]), (1, [["Mine"]]))
+
+    def test_the_table_is_made_without_what_failed_and_again_after_retry(self):
+        good, bad = [self.answer(self.cells(row)) for row in (2, 3)], {"broken": True}
+
+        def answer(messages):
+            text = messages[1]["content"]
+            return {"rows": "no"} if bad["broken"] and "SECOND" in text else good["SECOND" in text](messages)
+
+        self.said = [answer]
+        papers = [self.paper("Alpha", "SECOND", table=self.TABLE), self.paper("Beta", "x", table=self.TABLE)]
+        number = self.do("extract", papers, "done_with_errors", columns=COLUMNS)
+        first, job = self.made(number), self.jobs.read(number)
+        self.assertEqual((first["outcome"], first["notes"]["failed"], len(self.table(first)[1])), ("published_with_gaps", 1, 1))
+        self.assertEqual((job["progress"]["gap"], job["counts"]), (None, {"done": 2, "failed": 1}))
+        self.assertIn("Retry adds them", " ".join(job["overview"]["lines"]))
+        # It fails once more: the table stays. Then it is read, and the same table gets its rows.
+        self.jobs.retry(number, job["retry"])
+        self.jobs.wait(number)
+        self.assertEqual(self.made(number)["version"], 1)
+        bad["broken"] = False
+        self.jobs.retry(number, self.jobs.read(number)["retry"])
+        self.assertEqual(self.jobs.wait(number), "done")
+        second = self.made(number)
+        self.assertEqual((second["id"], second["version"], second["outcome"], len(self.table(second)[1])), (first["id"], 2, "published", 2))
+
+    def test_no_table_when_no_document_could_be_read(self):
+        self.said = [{"rows": "no"}]
+        number = self.do("extract", [self.paper("Alpha", "x"), self.paper("Beta", "y")], "failed", columns=COLUMNS)
+        progress = self.jobs.read(number)["progress"]
+        self.assertEqual((self.made(number), progress["gap"], progress["can_save"]), (None, None, False))
+
+    def test_one_click_makes_the_table_of_a_job_that_made_none(self):
+        self.before()
         papers = [self.paper("Alpha", "x", table=self.TABLE), self.paper("Beta", "Nothing here.")]
         full = self.answer(self.cells(2), self.cells(3))
         self.said = [lambda messages: full(messages) if " table" in messages[1]["content"] else {"rows": []}]
         number = self.do("extract", papers, columns=COLUMNS)
+        progress = self.jobs.read(number)["progress"]
+        self.assertEqual((progress["makes"], progress["can_save"]), (False, True))
         rows = self.changes(number)
         # A row can be left out, and taken in again.
         wanted = {"action_id": str(uuid4()), "revision": self.revision(number), "changes": [rows[1]["id"]]}
@@ -265,11 +339,17 @@ class ExtractTest(StayTest):
         self.assertEqual(self.rows("SELECT origin_type, license FROM assets WHERE kind = 'table'"), [("analysis", "CC-BY")])
         analysis_results.decide(self.catalogue, number, "reopen", {**wanted, "action_id": str(uuid4()), "revision": self.revision(number)})
         self.assertEqual(self.changes(number)[1]["state"], "found")
+        # What is left out later is also left out of the table that a click made.
+        self.decide(number, "reject", rows[0]["id"])
+        [table] = self.jobs.read(number)["progress"]["results"]["tables"]
+        self.assertEqual((table["id"], table["table"][-2:], [row[1] for row in self.table(table)[1]]), (first["id"], "v2", ["BetaNet"]))
+        self.assertIsNone(self.made(number))
+        self.decide(number, "reopen", rows[0]["id"])
         self.assertEqual(len(self.table(self.save(number))[1]), 2)
         with self.assertRaisesRegex(AppError, "already saved something else"):
             self.save(self.do("extract", papers[1:], columns=COLUMNS), action_id=click)
         # It can be changed as any table, and is still there after a restart.
-        edited = self.assets.save_edit(first["table"], ["Model"], [["Mine"]])
+        edited = self.assets.save_edit(self.jobs.read(number)["progress"]["results"]["tables"][-1]["table"], ["Model"], [["Mine"]])
         self.assertEqual(AssetStore(self.catalogue).resolve(edited["reference"])[0]["origin"]["type"], "analysis")
 
     def test_a_job_of_metadata_has_no_table(self):

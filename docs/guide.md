@@ -68,7 +68,7 @@ Type `/model` again after changing the file.
 
 Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved as a table. Type `/assets` to see the tables, 50 at a time and the latest first: one row each, as in the Library, with its rows, columns, size and source, and its collections. **Show more** shows the next 50; if a table was saved in the meantime, **Refresh** shows it at the top.
 
-- **Click a row** to open the table, also from the chat. Click a column to sort by it. **Details**, above its rows, shows its whole ID, license, rows, columns and how it was made, its versions, the sessions that use it and its collections. The ⋯ menu of a row has Show on the globe, Add to a collection…, the versions, the sessions, Copy the ID, and Move to the trash….
+- **Click a row** to open the table, also from the chat. Click a column to sort by it. **Details**, above its rows, shows its whole ID, license, rows, columns and how it was made, its versions, the sessions that use it and its collections. The ⋯ menu of a row has Add to a collection…, the versions, the sessions, Copy the ID, and Move to the trash….
 - **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table of properties with name, date, address, coordinate, price, type: apartment|house|ground and url". A table with the columns `latitude` and `longitude`, or a `coordinate` column, can be shown on the globe.
 - **Make your own tables with New table,** then add columns and rows. Columns can hold text, numbers, whole numbers, yes or no, dates, dates with a time, links, coordinates such as `46.54, 10.13`, or a choice of fixed options such as `rent, buy`. Values that don't fit are refused when you save, with the row and the column.
 - **Edit** changes the cells, adds and deletes rows, and renames, adds, deletes or changes columns. **Save** makes a new version; **Cancel** throws the changes away. In the app you can edit tables of up to 5,000 rows; in the chat ("raise the price of Casa Rossa to 450,000", "delete the rentals") up to 50,000.
@@ -79,7 +79,8 @@ Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved
 - **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
 - **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
 - **Move to the trash** moves a version to `.local/trash/` (Versions… in the ⋯ menu), or all of them (Move to the trash… in the ⋯ menu). The app never empties this folder. To put a version back, see [data.md](data.md#the-trash).
-- **Any session can use a table:** click **Show on the globe**.
+- **Refresh,** above an open table, shows its latest version, such as after you asked the chat to change it ("remove the reference numbers from the model names in this table"). The versions from before stay.
+- **Ask the chat to show a table on the globe.** It looks for the locations in it, and says so when there are none.
 - **If a new search fails,** the model gets the older results, and is told so.
 
 Each version of a table is a folder in `.local/assets/<id>/v<n>/` with a `data.parquet`, and `areas.json.gz` for the shapes of the areas of a search. Python, R and DuckDB can read Parquet files. Each search result has its position, area and link. OpenStreetMap results also have all their tags, with a column for each common one. What is known of each table, such as its title, its columns and the search that made it, is in the catalogue (see [database.md](database.md)).
@@ -181,7 +182,8 @@ Open a collection and ask "extract the metadata and references of this collectio
 - **Undo** gives back the value from before. If somebody changed the field meanwhile, it stays as it is. What you undo or reject, a later job doesn't fill in again; **Review again** takes that back.
 - **To choose:** only some fields, or only the references. If you want to check everything first, say so in the chat, or choose **only after your review** in Jobs: then nothing is saved until you open the line "5 results wait for your review" above the documents, select results, and click **Accept** or **Reject**.
 - What is longer than a field can hold, such as an abstract of more than 2,000 characters, is shown and never cut.
-- **Session**, under each document of the job, shows everything that the model was asked about it and answered, also answers that could not be used. Each has its own UUID and a file on your computer; see [Session logs](sessions.md#sessions-of-jobs).
+- **Sessions**, under the job in the chat, has every document with its state. Open one to follow what the model is asked and answers while it works, or to read it later.
+- **Session**, under each document of the job in Jobs, shows everything that the model was asked about it and answered, also answers that could not be used. Each has its own UUID and a file on your computer; see [Session logs](sessions.md#sessions-of-jobs).
 - The documents themselves don't change, and get no new version.
 
 ### Classify documents
@@ -212,11 +214,13 @@ After the name come the type when it isn't text (number, whole number or yes/no)
 - **A number is never converted or rounded.** What is printed as a limit, a range or in another unit, such as `<5`, `3–5` or `250 °F` in a column of °C, is no number: the cell stays empty, and **Notes** has what is printed.
 - **A job can miss a row.** Compare with the document where every row counts.
 
-### Save the labels or rows as a table
+### The table of labels or rows
 
-Labels and rows stay in the job, and nothing in the library changes. When the job has ended, **Save as table** above its documents makes a table in Assets, with the name of the job. You can filter, change, chart and export it as any other.
+When the documents are read, the job makes one new table in Assets by itself. The chat says so, with **Open table**. You can filter, change, chart and export it as any other. **Name of the table** in the form gives it a name; else it has that of the job.
 
-- **Leave out** under a result keeps it out of the table, and **Take in again** brings it back. Save again for a new table: the one from before stays as it was.
+- **Leave out** under a result takes it out of the table, and **Take in again** brings it back. Each makes a new version of the table. When you or the chat changed the table meanwhile, it stays as it is, and the job makes another one.
+- **A document that can't be read** is left out, and the chat says how many there are. **Retry** reads them again, and adds their rows to the table.
+- **A job that was stopped** makes no table. **Make the table** above its documents makes one of what was read.
 - **Each row can be traced back:** it has the document with its version, the page and the ID of its result.
 
 ### Gather values about one thing

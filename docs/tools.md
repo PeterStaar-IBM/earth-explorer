@@ -10,12 +10,12 @@ Type `/tools` to see what a model can do:
 | `show_place` | Moves the globe to a place |
 | `find_features` | Finds things on the map, such as airports or oil wells, in areas or within a distance of a place |
 | `search_wikidata` | Finds things with an article, such as oil fields or volcanoes |
-| `show_markers` | Shows results on the globe, with a list beside it |
+| `show_markers` | Shows the rows of tables on the globe, with a list beside it, or says that they have no locations |
 | `measure_distance` | Calculates the distance between places, in a straight line |
 | `draw_circle` | Draws a circle with a radius around a place |
 | `create_table` | Makes a new table from values that you give |
 | `edit_table` | Adds, changes and deletes rows and columns of a table |
-| `query_tables` | Filters, calculates and combines tables, and can save the result |
+| `query_tables` | Filters, calculates and combines tables, and can save the result, as a new table or as the next version of one |
 | `make_chart` | Draws a histogram, bar, line or scatter chart of a table |
 | `query_wikidata` | Runs a SPARQL query on Wikidata and saves the rows as a table, or looks up ids of items and properties |
 | `search_web` | Searches the web |

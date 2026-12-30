@@ -12,7 +12,7 @@ import json
 import re
 from typing import Any
 
-from earth_explorer import editing, extract_metadata
+from earth_explorer import analysis_outputs, editing, extract_metadata
 from earth_explorer.analysis_calls import Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.analysis_results import ROW, ROWS, Found, Kept, keep
@@ -181,6 +181,8 @@ def value_of(index: DocumentIndex, column: dict[str, Any], item: Any, place: dic
 
 
 async def run(context: Any, unit: Unit) -> dict[str, Any]:
+    if unit.stage == analysis_outputs.JOIN.name:
+        return {}  # The table is made in finish.
     options = context.request["options"]
     return await collect(context, unit, options["columns"], options["instruction"])
 
@@ -263,6 +265,13 @@ def signature(row: dict[str, Any]) -> frozenset[tuple[str, str]]:
 
 
 def finish(context: Any, results: list[dict[str, Any]]) -> None:
+    if context.part == "write":
+        analysis_outputs.publish_table(context)
+    else:
+        keep_rows(context, results)
+
+
+def keep_rows(context: Any, results: list[dict[str, Any]]) -> None:
     rows: list[tuple[int, dict[str, Any], frozenset[tuple[str, str]]]] = []
     for position, result in enumerate(results, 1):
         for row in result["rows"]:
@@ -324,13 +333,15 @@ def remarks(request: dict[str, Any], baselines: list[dict[str, Any]]) -> list[st
 OPERATION = Operation(
     NAME, "Extract a table", "Reads the whole text and the tables of each document, and collects rows with the columns that the user "
     "chooses, such as the model, dataset and score of each experiment, each value with its place in the document", 1,
-    (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300),),
+    (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300),
+     analysis_outputs.JOIN),
     units, run, finish,
-    writes="The rows stay in the job, where you can save them as a table. Nothing in the library changes.",
+    writes="Makes one new table in Assets. The documents don't change.",
     remarks=remarks,
     options={
         "columns": Option("columns", "Columns", hint="1 to 30 columns: what one row is follows from them. Suggest them when the user gave none"),
         "instruction": Option("text", "Which rows", hint="which rows to collect, and which not, in the user's words"),
+        "title": Option("text", "Name of the table", longest=200),
     },
-    check=check, table=table,
+    check=check, table=table, steps=analysis_outputs.table_step, gaps=True,
 )

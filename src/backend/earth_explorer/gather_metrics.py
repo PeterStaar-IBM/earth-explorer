@@ -13,7 +13,7 @@ import unicodedata
 from typing import Any
 
 from earth_explorer import analysis_outputs, evidence, extract_metadata, extract_rows
-from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, StepItem, Unit
+from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.document_index import DocumentIndex
 from earth_explorer.document_windows import readable
 from earth_explorer.settings import AppError
@@ -78,7 +78,7 @@ def columns_of(options: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def run(context: Any, unit: Unit) -> Any:
-    if unit.stage == "join":
+    if unit.stage == analysis_outputs.JOIN.name:
         return {}  # The rows are joined and saved at once, in finish.
     options = context.request["options"]
     subject = ", also called ".join(names_of(options))
@@ -110,11 +110,7 @@ def finish(context: Any, results: list[Any]) -> None:
     if context.part == "write":
         analysis_outputs.publish_table(context)
     else:
-        extract_rows.finish(context, results)
-
-
-def steps(readers: list[tuple[int, list[Unit]]], first: int, request: dict[str, Any]) -> list[StepItem]:
-    return [StepItem("write", "Make the table", tuple(ordinal for ordinal, _ in readers), (Unit("join", "join", "all rows"),))]
+        extract_rows.keep_rows(context, results)
 
 
 def alike(text: Any) -> str:
@@ -185,7 +181,7 @@ OPERATION = Operation(
     NAME, "Gather values", "Finds the documents that name something, such as a model, reads them in full, and makes one new table of every "
     "value that they report for it, each with its place in the document", 1,
     (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300),
-     Stage("join", "Making the table", ("table", "tables"), None, seconds=1.0)),
+     analysis_outputs.JOIN),
     units, run, finish,
     writes="Makes one new table in Assets. The documents don't change.",
     remarks=lambda request, baselines: [
@@ -197,7 +193,7 @@ OPERATION = Operation(
         "everywhere": Option("flag", "Also documents without the name", False, hint="reads every document, also those where no name was found"),
         "title": Option("text", "Name of the table", longest=200),
     },
-    check=check, table=table, steps=steps,
+    check=check, table=table, steps=analysis_outputs.table_step,
     skips={NO_MATCH: "none of the names is in the text or the tables. Pictures and lists of references were not searched. Choose "
                      "“Also documents without the name” to read them too."},
 )

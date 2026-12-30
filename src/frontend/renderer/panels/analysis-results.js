@@ -238,7 +238,7 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
         ...change.found.flatMap(({ evidence }) => evidence).map((one) => placeOf(one, under))), under);
     }
 
-    // Leaves a label or a row out of what can be saved as a table, or takes it in again.
+    // Leaves a label or a row out of the table of the job, or takes it in again. The table gets a new version.
     function leaveOut(change) {
       const action = change.state === "found" ? ["reject", "Leave out"] : change.state === "rejected" ? ["reopen", "Take in again"] : null;
       return action && job.state !== "running" ? button(action[1], "text-button", () => decide(action[0], [change.id])) : "";

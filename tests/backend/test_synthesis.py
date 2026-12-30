@@ -106,6 +106,7 @@ class SynthesisTest(StayTest):
 
 class MigrationTest(SynthesisTest):
     def test_migration_23_keeps_the_documents_and_their_steps(self):
+        self.before()
         number = self.do("extract", [self.paper("Alpha", "x"), self.paper("Beta", "y")], columns=COLUMNS)
         items = self.rows("SELECT job_no, ordinal, position, coverage FROM document_analysis_items ORDER BY ordinal")
         units = self.rows("SELECT * FROM analysis_units ORDER BY ordinal, position")
@@ -468,12 +469,11 @@ class GatherTest(SynthesisTest):
         self.assertIn("Value: printed as <97.", shown[3][4])
         self.assertEqual(shown[4][2:], (35, "35ms", None))
         self.assertEqual(self.unchanged()[1:], before[1:])
-        # The rows can be left out one by one, and saved as another table.
-        self.assertTrue(self.jobs.read(number)["progress"]["can_save"])
+        # A row can be left out of it.
+        self.assertFalse(self.jobs.read(number)["progress"]["can_save"])
         self.assertEqual(self.jobs.read(number)["progress"]["results"]["tables"], [])
-        saved = self.save(number)
-        self.assertNotEqual(saved["id"], output["id"])
-        self.assertEqual([each["table"] for each in self.jobs.read(number)["progress"]["results"]["tables"]], [saved["table"]])
+        self.decide(number, "reject", next(change["id"] for change in self.changes(number) if change["state"] == "found"))
+        self.assertEqual((self.output(number)["id"], self.output(number)["version"], self.output(number)["notes"]["rows"]), (output["id"], 2, 4))
 
     def test_words_without_a_place_and_units(self):
         self.parts["You collect rows"] = lambda messages: {"rows": [

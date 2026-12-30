@@ -344,5 +344,5 @@ test("every caller of more() does nothing with null", () => {
   }
   assert.deepEqual([...new Set(callers)].sort(),
     ["asset-panel.js", "collection-panel.js", "job-panel.js", "library-panel.js", "session-panel.js"]);
-  assert.equal(callers.length, 7);
+  assert.equal(callers.length, 8);
 });

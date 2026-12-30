@@ -867,10 +867,11 @@ class AnalysisJobs:
             "stages": stages, "current": [], "active": 0, "limit": None,
             "failed": sum(each.get("failed", 0) for each in counts.values()), "blocked": blocked,
             "pending_review": results["documents_to_review"] if results else 0, "results": results,
-            # Whether what was found can be saved as a table (analysis_tables.py).
-            "can_save": bool(operation and operation.table and results and results["states"].get("found")),
+            # Whether a click can make a table of what was found: only when the job made none, such as after Stop.
+            "can_save": bool(operation and operation.table and results and results["states"].get("found")
+                             and not made and not blocked and not results["tables"]),
             # For a job that makes one document or table: what it made, and whether it can go on without what failed.
-            "makes": bool(operation and operation.steps), "output": made, "gap": self.gap_offer(db, job_no) if blocked else None,
+            "makes": bool(operation and operation.steps and analysis_steps.has_steps(db, job_no)), "output": made, "gap": self.gap_offer(db, job_no) if blocked else None,
             "calls": {"sent": run["calls"], "most": run["max_calls"]} if run else None,
             "seconds_left": None, "eta_basis": None, "wait_reason": None,
         }
@@ -961,7 +962,8 @@ class AnalysisJobs:
                 baselines.append(baseline)
             lines += operation.remarks(request, baselines)
             lines.append(f"{operation.writes_for(request) if operation.writes_for else operation.writes} "
-                         + ("When a document can't be read, nothing is written until you decide." if operation.steps else
+                         + ("Documents that can't be read are left out, and Retry adds them." if operation.gaps else
+                            "When a document can't be read, nothing is written until you decide." if operation.steps else
                             "A document of which a step fails is left as it is."))
         if request.get("repeated"):
             lines.append(f"{plural(request['repeated'], 'document')} named twice, read once.")

@@ -427,7 +427,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       ];
     }
 
-    // Whether the results of a job stay in it, such as labels and rows, until they are saved as a table.
+    // Whether the results of a job stay in it, such as labels and rows, next to the table or document that it makes.
     const keeps = (job) => job.progress?.makes || ["classify", "extract"].includes(job.overview?.operation);
 
     // What the job made of its documents, with the sentences and their places folded under it; or what it waits for.
@@ -446,15 +446,15 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       ];
     }
 
-    // Save as table, and the tables that were saved before. One click makes one table, also when it is sent twice.
+    // For a job that made no table by itself, as it was stopped or is from before jobs did: a button that makes it, and
+    // the tables that were made that way. One click makes one table, also when it is sent twice.
     function tableLine(job) {
       const { can_save: canSave, results } = job.progress ?? {};
       if (ACTIVE.has(job.state) || !keeps(job) || (!canSave && !results?.tables?.length)) {
         return null;
       }
       const actionId = crypto.randomUUID();
-      // A job that made its table saves another one, such as without the rows that were left out.
-      const save = button(job.progress.makes ? "Save as another table" : "Save as table", job.progress.makes ? "secondary" : "", async () => {
+      const save = button("Make the table", "secondary", async () => {
         save.disabled = true;
         try {
           const { saved } = await call("changeJob", "save_table", job.number, null, null, null, null, { action_id: actionId, revision: results.revision });
@@ -466,7 +466,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           save.disabled = false;
         }
       });
-      return create("div", "job-tables", ...(canSave ? [save] : []), ...(results?.tables?.length ? [create("span", "model-detail", "Saved: "),
+      return create("div", "job-tables", ...(canSave ? [save] : []), ...(results?.tables?.length ? [create("span", "model-detail", "Made: "),
         ...results.tables.map(({ table, title }) => button(title, "text-button", () => onOpenTable(table)))] : []));
     }
 

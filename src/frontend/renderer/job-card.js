@@ -81,7 +81,11 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
     if (job.progress.makes) {
       const { output } = job.progress;
       const text = madeText(job.progress);
-      return `${job.title}: ${output?.title ? `made “${output.title}” ${text}.` : text || `it could not be finished. /jobs show ${job.number} says why.`}`;
+      if (output?.title) {
+        return output.kind === "table" ? `The table “${output.title}” is ready: ${plural(output.notes.rows ?? 0, ["row", "rows"])} ${text}.`
+          : `The document “${output.title}” is ready, ${text}.`;
+      }
+      return `${job.title}: ${text || `it could not be finished. /jobs show ${job.number} says why.`}`;
     }
     const left = total - done - failed - review;
     const pending = job.progress.results?.states.pending ?? 0;
@@ -169,17 +173,28 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
       : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
   }
 
+  // The table or document that a job made, to open it: also a table that was saved with a click.
+  function madeBy({ progress }) {
+    const { output, results } = progress ?? {};
+    const [table] = results?.tables ?? [];
+    return output?.available ? output : !output && table ? { kind: "table", reference: table.table } : null;
+  }
+
   const STATES = { scanning: "scanning", waiting_for_start: "waits for Start", running: "running" };
 
+  // onOpen(reference, kind): opens the table or document that the job made.
   // onEnd(job): once, when the job has ended, such as to show its documents in a view that is open.
   // onLibrary: shows the Library, from the link at the end of a job that added documents.
   // restored: a card of a saved session. A job that ended before says so again, without a new entry in the session.
-  function createJobCard({ bubble, call, number, record, onShow, onLibrary = null, onEnd = () => {}, restored = false }) {
+  function createJobCard({ bubble, call, number, record, onShow, onOpen = null, onLibrary = null, onEnd = () => {}, restored = false }) {
     bubble.classList.add("job-card");
+    // The job as it is now, and how it ended. They are drawn again; the sessions under them stay, with what is open.
+    const head = create("div", "job-card-head");
+    const end = create("div", "job-card-end");
+    let sessions = null;
+    bubble.append(head, end);
     let timer = null;
     let finished = false;
-    // The result line and the links, once the job has ended.
-    let ending = [];
     // An answer that comes after a later one is not drawn.
     let latest = 0;
     let quiet = restored;
@@ -190,13 +205,17 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
     }
 
     async function act(action, job) {
+      let problem = null;
       try {
         await call("changeJob", action, number, job.revision);
       } catch (error) {
-        // Such as an overview that changed in the Jobs view: it is shown again.
-        bubble.append(create("p", "form-error", error.message));
+        problem = error.message;
       }
       await update();
+      if (problem) {
+        // Such as an overview that changed in the Jobs view: it is shown again.
+        head.append(create("p", "form-error", problem));
+      }
     }
 
     // action: retry, or write_without. approval: what its button says.
@@ -204,7 +223,7 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
       try {
         await call("changeJob", action, number, job.revision, null, null, approval);
       } catch (error) {
-        bubble.append(create("p", "form-error", error.message));
+        end.append(create("p", "form-error", error.message));
         return;
       }
       await follow();
@@ -214,7 +233,7 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
     function follow() {
       finished = false;
       quiet = false;
-      ending = [];
+      end.replaceChildren();
       return update();
     }
 
@@ -245,17 +264,18 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
       const failed = job.state === "failed" || (job.counts?.failed ?? 0) + (job.counts?.needs_review ?? 0) > 0;
       // Documents that the job saved or found: the Library shows them.
       const added = !job.look_first && (job.counts?.done ?? 0) > 0;
-      ending = [
+      const made = madeBy(job);
+      end.replaceChildren(
         create("p", `job-end${failed ? " failed" : job.state === "done" ? " ok" : ""}`,
           create("span", "job-mark", failed ? "!" : job.state === "done" ? "✓" : "–"), " ", text),
+        ...(made && onOpen ? [create("div", "form-actions", button(made.kind === "table" ? "Open table" : "Open document", "", () => onOpen(made.reference, made.kind)))] : []),
         create("div", "job-card-links",
           ...(added && onLibrary ? [button("Show in Library", "text-button", () => onLibrary())] : []),
           button(job.progress?.results ? "Show the results" : "Details", "text-button", () => onShow(number)),
           // The button says what the click approves, and the click sends exactly that.
           ...(job.retry ? [button(retryLabel(job.retry), "text-button", () => goOn(job, "retry", job.retry))] : []),
           ...(job.progress?.gap ? [button(gapLabel(job.progress.gap), "text-button", () => goOn(job, "write_without", job.progress.gap))] : [])),
-      ];
-      bubble.append(...ending);
+      );
       if (quiet) {
         return;
       }
@@ -290,7 +310,15 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
           create("div", "form-actions", button("Show", "text-button", () => onShow(number)),
             button("Stop", "text-button", () => act("stop", job))));
       }
-      bubble.replaceChildren(...parts, ...ending);
+      head.replaceChildren(...parts);
+      // What the model is asked and answers about each document, from the start on.
+      if (job.started && job.progress?.unit === "steps") {
+        if (!sessions) {
+          sessions = createSessionList({ call, number });
+          bubble.append(sessions.element);
+        }
+        sessions.show(job);
+      }
     }
 
     async function update() {
@@ -301,7 +329,7 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
         job = await call("job", number);
       } catch (error) {
         if (current === latest) {
-          bubble.replaceChildren(create("p", "form-error", error.message));
+          head.replaceChildren(create("p", "form-error", error.message));
           if (!/^There is no job/.test(error.message)) {
             schedule(AGAIN_MS);
           }

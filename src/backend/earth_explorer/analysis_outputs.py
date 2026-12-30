@@ -3,21 +3,32 @@
 The step that writes has an operation ID, which the version in the library keeps (storage_operations.job_item): when the
 app stops while it saves, the next start finds the version and makes no other one. When a document is read after all by
 a later Retry, the job writes a new version of the same table or document, unless somebody changed it meanwhile: then
-it makes a new one, and leaves theirs as it is.
+it makes a new one, and leaves theirs as it is. The same holds for a row or label that the user leaves out or takes in
+again when the job has ended (update_table).
 """
 
 import json
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
 from earth_explorer import analysis_results, analysis_tables, document_index
+from earth_explorer.analysis_operations import OPERATIONS, Stage, StepItem, Unit
 from earth_explorer.assets import insert
 from earth_explorer.editing import MAX_EDIT_ROWS, checked_columns, checked_rows
 from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
+
+
+# The last step of an operation whose results become one table. It asks no model: publish_table does all of it.
+JOIN = Stage("join", "Making the table", ("table", "tables"), None, seconds=1.0)
+
+
+def table_step(readers: list[tuple[int, list[Unit]]], first: int, request: dict[str, Any]) -> list[StepItem]:
+    return [StepItem("write", "Make the table", tuple(ordinal for ordinal, _ in readers), (Unit("join", "join", "all rows"),))]
 
 
 def latest(db: sqlite3.Connection, job_no: int) -> dict[str, Any] | None:
@@ -80,6 +91,15 @@ def replaced(context: Any, db: sqlite3.Connection) -> str | None:
     return before["id"] if current == before["version"] else None
 
 
+def table_of(db: sqlite3.Connection, job_no: int) -> tuple[str, bool] | None:
+    """The table that a job made last, also after a click, and whether it is as the job left it."""
+    row = db.execute(
+        "SELECT v.asset_id, v.number = a.current_number AS same FROM analysis_artifact_sources s JOIN versions v USING (asset_id, number) "
+        "JOIN assets a USING (asset_id) WHERE s.job_no = ? AND a.kind = 'table' AND a.state = 'live' AND v.state = 'live' "
+        "ORDER BY v.created DESC, v.number DESC LIMIT 1", (job_no,)).fetchone()
+    return (row["asset_id"], bool(row["same"])) if row else None
+
+
 def outcome_of(sources: list[dict[str, Any]]) -> str:
     return "published_with_gaps" if any(each["disposition"] == "failed" for each in sources) else "published"
 
@@ -91,8 +111,26 @@ def title_of(context: Any) -> str:
     return (context.request["options"].get("title") or job["title"]).strip()[:200]
 
 
-def publish_table(context: Any) -> None:
-    """The rows of all documents as one table. Called in the guarded step of the item (Jobs.side_effect)."""
+def update_table(assets: Any, job_no: int, action_id: str) -> bool:
+    """After the user left out some results, or took them in again: a new version of the table that the job made. Returns
+    whether there is one. action_id: the click, which saves once."""
+    with assets.lock:
+        with assets.catalogue.reading() as db:
+            row = db.execute("SELECT operation, request FROM analysis_requests WHERE job_no = ?", (job_no,)).fetchone()
+            operation = OPERATIONS.get(row["operation"]) if row else None
+            if not operation or not operation.table or not table_of(db, job_no):
+                return False
+            made = db.execute("SELECT ordinal, run_revision FROM analysis_outputs WHERE job_no = ? ORDER BY rowid DESC LIMIT 1", (job_no,)).fetchone()
+        # A table that was saved with a click has no step, and is in no list of what the job made.
+        publish_table(SimpleNamespace(
+            assets=assets, operation=operation, request=json.loads(row["request"]), run_revision=made["run_revision"] if made else None,
+            item=SimpleNamespace(job_no=job_no, ordinal=made["ordinal"] if made else None, operation_id=action_id)), again=True)
+        return True
+
+
+def publish_table(context: Any, again: bool = False) -> None:
+    """The rows of all documents as one table. Called in the guarded step of the item (Jobs.side_effect). again: after a
+    decision of the user, when some documents may be in the trash and no row may be left."""
     assets, item = context.assets, context.item
     with assets.lock:
         saved = assets.saved_by(item.operation_id)
@@ -103,11 +141,12 @@ def publish_table(context: Any) -> None:
             used: dict[int, int] = {}
             for each in results:
                 used[each["ordinal"]] = used.get(each["ordinal"], 0) + 1
-            still_here(db, item.job_no, set(used))
+            if not again:
+                still_here(db, item.job_no, set(used))
             sources = sources_of(db, item.job_no, analysis_results.revision_now(db, item.job_no), used)
-            existing, licenses = replaced(context, db), analysis_tables.licenses_of(db, item.job_no)
+            before, licenses = table_of(db, item.job_no), analysis_tables.licenses_of(db, item.job_no)
         notes = counts_of(sources)
-        if not results:
+        if not results and not again:
             assets.catalogue.write(lambda db: record(db, context, "no_results", None, None, notes))
             return
         if not saved:
@@ -116,9 +155,11 @@ def publish_table(context: Any) -> None:
                 raise AppError(f"These are {len(rows):,} rows. A table can have at most {MAX_EDIT_ROWS:,}: ask for fewer documents.")
             columns = checked_columns(columns)
             saved = assets.add_table(title_of(context), columns, checked_rows(columns, rows), {"type": "analysis"}, licenses,
-                                     replaces=existing, job_item=item.operation_id, sources=sources)
+                                     replaces=before[0] if before and before[1] else None, job_item=item.operation_id, sources=sources)
         asset, version = saved
-        assets.catalogue.write(lambda db: record(db, context, outcome_of(sources), asset["id"], version["number"], {**notes, "rows": len(results)}))
+        if item.ordinal is not None:
+            assets.catalogue.write(lambda db: record(db, context, outcome_of(sources), asset["id"], version["number"],
+                                                     {**notes, "rows": version["rows"]}))
 
 
 def publish_document(

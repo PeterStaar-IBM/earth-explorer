@@ -949,7 +949,9 @@ async def show_markers(box: Toolbox, arguments: dict[str, Any], notify: Notify) 
     markers = await box.markers(wanted)
     shown = sum(item["lat"] is not None for entry in markers["sets"] for item in entry["items"])
     if not shown:
-        raise ToolError("None of these results has a location. A table needs the columns latitude and longitude.")
+        raise ToolError("There are no locations to show: a table needs the columns latitude and longitude, or a coordinate column, "
+                        "with values in them. Tell the user. If a column has addresses or names of places, offer to look them up "
+                        "with search_places.")
     notify({"markers": {"keep": arguments.get("keep_existing") is True, **markers}})
     return {"markers_shown": shown}, f"{shown:,} {'marker' if shown == 1 else 'markers'} on the globe"
 
@@ -1075,7 +1077,10 @@ async def query_tables(box: Toolbox, arguments: dict[str, Any], _notify: Notify)
             title or "", recipe, [asset["license"] for asset, _ in found if asset["license"]],
             partial(shutil.move, path / "data.parquet"), arguments.get("replaces"),
         )
-    return {**describe_table_for_model(asset, version), **content}, f"“{asset['title']}” saved, {count_rows(total)}"
+    if version["number"] > 1:
+        content["saved"] = f"Version {version['number']} of the same table. If the user has it open, Refresh above it shows this version."
+    return {**describe_table_for_model(asset, version), **content}, \
+        f"“{asset['title']}” saved{f' as version {version["number"]}' if version['number'] > 1 else ''}, {count_rows(total)}"
 
 
 async def chart(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
@@ -2180,7 +2185,8 @@ AREA = {
 POINT = "A name such as 'Lyon, France', the id of a place, or coordinates such as '46.54, 10.14'."
 REPLACES = {
     "type": "string",
-    "description": "The asset_id of a table that was made in a chat, to save a new version of it, such as with more rows",
+    "description": "The asset_id of a table that is there, to save the result as its next version. Use this whenever the user asks "
+    "to change a table, such as to clean, filter or sort it. Not for the results of a search",
 }
 COLUMNS = {
     "type": "array", "description": "The columns, each with a name and a type. A choice also needs options",
@@ -2251,12 +2257,14 @@ TOOLS = {tool.name: tool for tool in (
     ),
     Tool(
         "show_markers", "Show markers", "Puts search results on the globe, as dots or as hexagons when there are many.",
-        "Show the results of find_features or search_wikidata on the globe, together with the outline of the "
+        "Show the rows of saved tables on the globe: results of find_features or search_wikidata, or any other table with "
+        "latitude and longitude or a coordinate column. When the user wants to see a table on the globe, call this: it "
+        "looks for the locations, and says so when there are none. With the results of a search comes the outline of the "
         "area if there is only one. Many results are grouped into hexagons until the user zooms in. Replaces earlier markers. To compare searches, pass several in one call.",
         {
             "assets": {
                 "type": "array", "items": {"type": "string"},
-                "description": "One or more asset_id values from earlier searches",
+                "description": "One or more asset_id values of tables",
             },
             "keep_existing": {"type": "boolean", "description": "True to keep the markers that are already shown"},
         },
@@ -2327,7 +2335,9 @@ TOOLS = {tool.name: tool for tool in (
         "called t1, t2 and so on, in the order of assets. Quote column names with special characters, such as "
         '"addr:city". distance_km(lat1, lon1, lat2, lon2) gives the distance in km. A coordinate column has '
         "coordinate.latitude and coordinate.longitude. Returns the first "
-        f"{MAX_PREVIEW_ROWS} rows. With save_as, the result becomes a new table. Keep latitude, longitude, name and "
+        f"{MAX_PREVIEW_ROWS} rows. With replaces, the result becomes the next version of a table "
+        "that is there: use this when the user asks to change it, in one statement if you can, and keep its other columns "
+        "with their names. With save_as, the result becomes a new table: only when the user wants another one. Keep latitude, longitude, name and "
         "url in it, so that show_markers can show it.",
         {
             "assets": {"type": "array", "items": {"type": "string"}, "description": "The asset_id of each table"},
@@ -2336,7 +2346,7 @@ TOOLS = {tool.name: tool for tool in (
                 "description": "Such as: SELECT name, latitude, longitude, url, round(distance_km(latitude, longitude, "
                 "46.54, 10.14), 1) AS distance_km FROM t1 WHERE distance_km <= 50 ORDER BY distance_km",
             },
-            "save_as": {"type": "string", "description": "A name, to save the result as a new table"},
+            "save_as": {"type": "string", "description": "A name, to save the result as a new table, next to the old one"},
             "replaces": REPLACES,
         },
         ("assets", "sql"), (), query_tables,

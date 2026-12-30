@@ -611,6 +611,8 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
         request.app.state.analysis.write_without(number, payload.get("approval"))
     elif action in analysis_results.ACTIONS:
         decided = analysis_results.decide(jobs.catalogue, number, action, payload.get("review"))
+        # A row that was left out is not in the table that the job made either.
+        analysis_outputs.update_table(request.app.state.assets, number, payload["review"]["action_id"])
         return {"result": {**jobs.read(number), "review": decided}}
     elif action == "save_table":
         table = analysis_tables.save(request.app.state.assets, number, payload.get("review"))

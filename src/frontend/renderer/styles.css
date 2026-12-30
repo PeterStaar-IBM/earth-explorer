@@ -2597,6 +2597,46 @@ code.row-id {
   margin: 0.2rem 0 0.1rem;
 }
 
+.job-sessions {
+  margin-top: 0.5rem;
+  font-size: 0.9rem;
+}
+
+.job-sessions > summary {
+  width: fit-content;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.job-sessions-list {
+  max-height: 32rem;
+  overflow-y: auto;
+  margin: 0.3rem 0;
+}
+
+.job-session-row > summary {
+  padding: 0.2rem 0;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.job-session-row .job-mark {
+  color: var(--state);
+}
+
+.job-session-box {
+  max-height: 22rem;
+  overflow-y: auto;
+  margin: 0.2rem 0 0.6rem;
+  border-left: 2px solid var(--border);
+  padding-left: 0.7rem;
+}
+
+.job-session-box pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .job-card .job-end {
   margin-top: 0.45rem;
 }

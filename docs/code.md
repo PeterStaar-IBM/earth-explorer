@@ -57,7 +57,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/document_windows.py` | The text of a document in windows for a model, and the check of the places that an answer names |
 | `src/backend/earth_explorer/printed_numbers.py` | What a printed number says, such as 1,234.5 or 1.2 × 10⁻³, and whether it is a limit or a range |
 | `src/backend/earth_explorer/analysis_results.py` | What an analysis found and saved, and what the user decides about it: accept, reject, undo |
-| `src/backend/earth_explorer/analysis_tables.py` | Saves the labels or rows of a job as a table |
+| `src/backend/earth_explorer/analysis_tables.py` | The rows of the table that a job makes, and the click that makes it for a job that made none |
 | `src/backend/earth_explorer/analysis_jobs.py` | The jobs that ask a model about documents: the request and the versions that it means, the scan, the overview, the checks at Start, Resume and Retry, the steps of a document, and the progress |
 | `src/backend/earth_explorer/analysis_calls.py` | Their requests to a model: within what was approved, written down before they are sent, asked again when that helps, and the reasons to stop a job |
 | `src/backend/earth_explorer/analysis_progress.py` | How long the rest of such a job takes, from the times of its steps and how many run at once |
@@ -144,7 +144,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/panels/asset-panel.js` | The Assets view: one row for each table with a ⋯ menu, as in the Library, and the page of a table with its Details |
 | `src/frontend/renderer/panels/analysis-form.js` | The form in Jobs that prepares an analysis, shown when this version has one |
 | `src/frontend/renderer/panels/analysis-results.js` | The results of an analysis in Jobs: values before and after, their places in the document, Accept, Reject and Undo |
-| `src/frontend/renderer/panels/job-session.js` | The session of a document in Jobs: the requests, the answers and what became of them |
+| `src/frontend/renderer/panels/job-session.js` | The session of a document of a job: the requests, the answers and what became of them; and the list of them under a job in the chat |
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
 | `src/frontend/renderer/panels/job-panel.js` | The Jobs view: the list, one job with its progress in pages or files and its files as rows of the Library, and Start, Stop, Resume and Retry |
 | `src/frontend/renderer/panels/collection-panel.js` | The Collections view, and the collections and **Add to collection…** of each card |

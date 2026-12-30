@@ -265,13 +265,16 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
     ["query_tables", { assets: [typed.asset_id], sql: "SELECT * FROM read_text('/etc/hosts')" }],
     ["query_tables", { assets: [typed.asset_id], sql: "DROP TABLE t1" }],
     ["query_tables", { assets: [nearby.asset_id], sql: "SELECT * FROM t1", replaces: nearby.asset_id }],
+    ["show_markers", { assets: [typed.asset_id] }],
     ["list_assets", {}],
     ["list_jobs", {}],
     ["list_collections", {}],
     ["list_assets", { collection: "Nowhere" }],
     ["list_jobs", { job: 999 }],
   ] }]);
-  const [deep, counted, more, misspelled, outside, drop, search2, list, jobs, collections, noCollection, noJob] = derived.results;
+  const [deep, counted, more, misspelled, outside, drop, search2, nowhere, list, jobs, collections, noCollection, noJob] = derived.results;
+  assert.match(nowhere.error, /no locations to show/);
+  assert.match(more.saved, /Version 2 of the same table/);
   // No job and no collection yet.
   assert.deepEqual(jobs.jobs, []);
   assert.deepEqual(collections.collections, []);

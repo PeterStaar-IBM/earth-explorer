@@ -227,11 +227,14 @@ class Operation:
     check: Callable[[dict[str, Any]], None] = lambda options: None
     scopes: tuple[str, ...] = SCOPES
     options: dict[str, Option] = field(default_factory=dict)
-    # For results that stay in the job: the columns and rows of the table that they can be saved as (analysis_tables.py).
+    # For results that become a table: its columns and rows.
     table: Callable[[dict[str, Any], list[dict[str, Any]]], tuple[list[dict[str, Any]], list[list[Any]]]] | None = None
     # For an operation that makes one new document or table: its steps after the documents, from the ordinal and the
     # steps of each document that is read and the ordinal of the first step. The last one writes.
     steps: Callable[[list[tuple[int, list[Unit]]], int, dict[str, Any]], list[StepItem]] | None = None
+    # Whether the last step goes on without the documents that failed, and writes again when a Retry reads them. If not,
+    # the user decides.
+    gaps: bool = False
     # What the overview says of documents that units left out, by the code of Skip.
     skips: dict[str, str] = field(default_factory=dict)
     # The kind of element that parts can choose, such as picture.

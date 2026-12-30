@@ -629,11 +629,6 @@ async function boot() {
     session.changeMap({ markers });
   }
 
-  async function showDataset({ id, title }, { number, rows: size, reference }) {
-    active.record({ type: "asset", action: "shown", id, version: number, title, rows: size });
-    await showRows(active, reference, null);
-  }
-
   // A bar of a chart in the chat was clicked: the globe shows its rows, or all rows again.
   function showChartRows(session, chart, selection, view) {
     layout.showView("globe");
@@ -647,7 +642,6 @@ async function boot() {
     element: assetsView,
     call,
     onOpenCollection: (collection) => openCollection(collection.id),
-    onShow: showDataset,
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
   });
   const libraryPanel = createLibraryPanel({
@@ -705,6 +699,7 @@ async function boot() {
       bubble, call, number, restored,
       record: (entry) => conversation.record(entry),
       onShow: showJob,
+      onOpen: (reference, kind) => (kind === "table" ? openTable : openDocument)(reference),
       onLibrary: showLibrary,
       onEnd: refreshLibrary,
     });

@@ -68,6 +68,9 @@ test("the form asks for exactly one scope", () => {
   assert.throws(() => analysisRequest({ operation: "x", scope: "documents", documents: " " }), /Give the documents/);
 });
 
+// The sessions under the card have their own tests (job-session.test.js).
+globalThis.createSessionList = () => ({ element: "sessions", show() {} });
+
 test("Retry in the chat approves what its button says, and the card follows the new run", async () => {
   globalThis.document = { createElement: fakeNode, hasFocus: () => true };
   globalThis.progressBlock = () => fakeNode();
@@ -164,7 +167,7 @@ test("the documents of a job are counted by state, in the order of their marks",
 });
 
 test("a job that makes one document says what it made, and what it waits for", () => {
-  const output = { title: "Two papers", outcome: "published_with_gaps", notes: { used: 24, none: 1, failed: 2, excluded: 4, left_out: 1 } };
+  const output = { kind: "document", title: "Two papers", outcome: "published_with_gaps", notes: { used: 24, none: 1, failed: 2, excluded: 4, left_out: 1 } };
   assert.equal(madeText({ makes: true, output }), "from 24 of 27 documents, 2 could not be read, 1 sentence left out");
   assert.equal(madeText({ makes: false }), null);
   assert.equal(madeText({ makes: true, output: null, gap: null }), "");
@@ -175,9 +178,35 @@ test("a job that makes one document says what it made, and what it waits for", (
   assert.equal(retryLabel({ documents: 0, steps: 1, calls: 20 }), "Retry 1 step · up to 20 requests");
   assert.equal(retryLabel({ documents: 2, steps: 1, calls: 0 }), "Retry 2 documents and 1 step · no new requests");
   const ended = (progress) => endText(job({ state: "done_with_errors", counts: { done: 25, failed: 2, needs_review: 3 } }, { makes: true, ...progress }));
-  assert.equal(ended({ output }), "Extract references · Basins: made “Two papers” from 24 of 27 documents, 2 could not be read, 1 sentence left out.");
+  assert.equal(ended({ output }), "The document “Two papers” is ready, from 24 of 27 documents, 2 could not be read, 1 sentence left out.");
+  assert.equal(ended({ output: { kind: "table", title: "Models", outcome: "published", notes: { used: 20, none: 7, failed: 0, rows: 679 } } }),
+    "The table “Models” is ready: 679 rows from 20 of 27 documents.");
   assert.match(ended({ output: null, gap: { documents: 2 } }), /Nothing is written yet: 2 documents/);
   assert.match(ended({ output: null, gap: null }), /could not be finished\. \/jobs show 5 says why/);
+});
+
+test("the card opens the table that the job made, also one from a click", async () => {
+  globalThis.document = { createElement: fakeNode, hasFocus: () => true };
+  const output = { id: "made", kind: "table", reference: "3f0c1a2b_v1", available: true, title: "Models", version: 1, outcome: "published", notes: { used: 27, none: 0, failed: 0, rows: 3 } };
+  for (const [progress, expected] of [
+    [{ makes: true, output }, "3f0c1a2b_v1"],
+    [{ makes: true, output: { ...output, available: false } }, null],
+    [{ results: { states: {}, tables: [{ id: "x", table: "9ab4c2d1_v2", title: "Mine" }] } }, "9ab4c2d1_v2"],
+    [{ results: { states: {}, tables: [] } }, null],
+  ]) {
+    const opened = [];
+    const bubble = fakeNode();
+    const card = createJobCard({
+      bubble, number: 5, restored: true, onShow() {}, record() {}, onOpen: (...what) => opened.push(what),
+      call: async () => job({ state: "done", counts: { done: 27 } }, progress),
+    });
+    await tick();
+    assert.match(words(bubble), /sessions/);
+    buttons(bubble).find((each) => words(each).includes("Open table"))?.onclick();
+    assert.deepEqual(opened, expected ? [[expected, "table"]] : []);
+    card.stop();
+  }
+  delete globalThis.document;
 });
 
 test("the form can go on with the results of an earlier job", () => {
@@ -210,7 +239,7 @@ test("the card of a job that waits for a decision writes without what failed, an
   buttons(bubble).find((each) => words(each).includes("Write without 1 document · up to 24 requests")).onclick();
   await tick();
   assert.deepEqual(sent, [["write_without", 5, 1, null, null, gap]]);
-  assert.match(words(bubble), /made “Facts” from 26 of 27 documents, 1 could not be read/);
+  assert.match(words(bubble), /The document “Facts” is ready, from 26 of 27 documents, 1 could not be read/);
   assert.deepEqual(recorded.filter(({ type }) => type === "asset"), [
     { type: "asset", action: "created", id: "made", version: 1, title: "Facts", document: true }]);
   card.stop();

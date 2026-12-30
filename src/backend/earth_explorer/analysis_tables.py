@@ -1,5 +1,6 @@
-"""Tables from the results of an analysis job (plan of the analysis jobs, §7.3 and §8.1): one click saves what is on
-screen as one table, with a row for each result that wasn't left out.
+"""Tables from the results of an analysis job (plan of the analysis jobs, §7.3 and §8.1), with a row for each result that
+wasn't left out. A job makes its table by itself when it ends (analysis_outputs.py). Here, one click makes it for a job
+that made none: one that was stopped, or one from before jobs did that.
 
 A row names its document, its page and the ID of its result (analysis_changes.change_id), so that it can be traced back
 after it was sorted, filtered or copied. analysis_artifact_sources has every document of the job, also those that gave

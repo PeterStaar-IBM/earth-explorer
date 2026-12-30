@@ -17,11 +17,12 @@ const { createAssetPanel, assetScreen } = (() => {
   const dateTime = (time) => new Date(time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   const count = (number, name) => `${number.toLocaleString("en")} ${name}${number === 1 ? "" : "s"}`;
 
-  function createAssetPanel({ element, call, onOpenCollection, onShow, onOpenSession }) {
+  function createAssetPanel({ element, call, onOpenCollection, onOpenSession }) {
     const list = element.querySelector("#asset-list");
     const cards = element.querySelector(".card-list");
     const details = element.querySelector("#asset-table");
     const back = details.querySelector("#close-table");
+    const refresh = details.querySelector("#refresh-table");
     const newButton = element.querySelector("#new-table");
     const newForm = element.querySelector("#new-table-form");
     const table = createTableView({
@@ -30,7 +31,7 @@ const { createAssetPanel, assetScreen } = (() => {
       // A saved edit or a copy is a new version or a new table: show that one.
       onSaved: (saved) => open(saved),
       onEditing: (editing) => {
-        details.querySelector("#show-table").hidden = editing;
+        refresh.hidden = editing;
       },
     });
     const message = element.querySelector(".page-message");
@@ -133,8 +134,8 @@ const { createAssetPanel, assetScreen } = (() => {
       const sql = details.querySelector(".table-sql");
       sql.hidden = !recipe?.sql;
       sql.querySelector("pre").textContent = recipe?.sql ?? "";
-      details.querySelector("#show-table").onclick = () => showOnGlobe(asset, version);
-      details.querySelector("#show-table").hidden = false;
+      refresh.onclick = () => showLatest(version);
+      refresh.hidden = false;
       list.hidden = true;
       details.hidden = false;
       openDetail(element, () => back.click());
@@ -150,12 +151,36 @@ const { createAssetPanel, assetScreen } = (() => {
       return table.open(version.reference, { editable: newest && !searched, copyable: searched || !newest }, options);
     }
 
-    async function showOnGlobe(asset, version) {
-      message.textContent = "";
+    // Refresh: the latest version of the open table, such as after the chat changed it. What is there stays as it is,
+    // sorted and scrolled, when there is no newer one.
+    async function showLatest(version) {
+      const current = state.more();
+      if (current === null) {
+        return;
+      }
+      refresh.disabled = true;
+      message.textContent = "Looking for a newer version…";
       try {
-        await onShow(asset, version);
+        const { asset } = await call("assetByReference", version.reference);
+        if (!state.isLatest(current)) {
+          return;
+        }
+        const newest = asset.versions.at(-1);
+        if (newest.number === version.number) {
+          message.textContent = "This is the latest version.";
+          return;
+        }
+        stale = true;
+        const opened = openTable(asset, newest);
+        refresh.focus();
+        await opened;
+        message.textContent = `Version ${newest.number}, instead of version ${version.number}.`;
       } catch (error) {
-        message.textContent = error.message;
+        if (state.isLatest(current)) {
+          message.textContent = error.message;
+        }
+      } finally {
+        refresh.disabled = false;
       }
     }
 
@@ -263,7 +288,6 @@ const { createAssetPanel, assetScreen } = (() => {
       const current = asset.versions.at(-1);
       const items = [
         { text: "Open", action: () => openTable(asset, current) },
-        { text: "Show on the globe", action: () => showOnGlobe(asset, current) },
         { text: "Add to a collection…", action: () => {
           const line = collectionChips(asset, {
             call, onOpen: onOpenCollection, onChanged: () => listAssets(),

@@ -3,12 +3,12 @@ with what it means, and a document gets one of them, or several when that was as
 
 One request for each document, about its start, its headings and the start of each section. A label is a conclusion of
 the model, so it says why, and names words of the document that show it. A document that fits no label is unclear, with
-the reason. Nothing in the library changes: the labels stay in the job, and can be saved as a table.
+the reason. Nothing in the library changes: the labels become one new table.
 """
 
 from typing import Any
 
-from earth_explorer import extract_metadata
+from earth_explorer import analysis_outputs, extract_metadata
 from earth_explorer.analysis_calls import Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.analysis_results import LABELS, Found, Kept, keep
@@ -62,6 +62,8 @@ def units(index: DocumentIndex, request: dict[str, Any], source: dict[str, Any])
 
 
 async def run(context: Any, unit: Unit) -> dict[str, Any]:
+    if unit.stage == analysis_outputs.JOIN.name:
+        return {}  # The table is made in finish.
     options, asked = context.request["options"], [False]
     names = {each["name"].casefold(): each["name"] for each in options["labels"]}
     places = Places(context.index, unit.selector["parts"])
@@ -103,6 +105,9 @@ async def run(context: Any, unit: Unit) -> dict[str, Any]:
 
 
 def finish(context: Any, results: list[dict[str, Any]]) -> None:
+    if context.part == "write":
+        analysis_outputs.publish_table(context)
+        return
     [result] = results
     found = [Found({"label": each["name"], "why": each["why"]}, [each["place"]] if each["place"] else [], 1, "inferred") for each in result["labels"]]
     lost = [each["name"] for each in result["labels"] if not each["place"]]
@@ -136,14 +141,16 @@ def table(request: dict[str, Any], results: list[dict[str, Any]]) -> tuple[list[
 
 OPERATION = Operation(
     NAME, "Classify", "Gives each document one or several labels of a list that the user chooses, with the reason", 1,
-    (Stage("classify", "Reading documents", ("document", "documents"), input_characters=50_000, output_tokens=8_000),),
+    (Stage("classify", "Reading documents", ("document", "documents"), input_characters=50_000, output_tokens=8_000),
+     analysis_outputs.JOIN),
     units, run, finish,
-    writes="The labels stay in the job, where you can save them as a table. Nothing in the library changes.",
+    writes="Makes one new table in Assets. The documents don't change.",
     remarks=lambda request, baselines: ["Reads the start of each document, its headings and the start of each section, not every word."],
     options={
         "labels": Option("labels", "Labels", hint="2 to 30 labels, each with a short meaning. Suggest them when the user gave none"),
         "several": Option("flag", "Several labels for a document", False),
         "instruction": Option("text", "What else to know"),
+        "title": Option("text", "Name of the table", longest=200),
     },
-    check=check, table=table,
+    check=check, table=table, steps=analysis_outputs.table_step, gaps=True,
 )
