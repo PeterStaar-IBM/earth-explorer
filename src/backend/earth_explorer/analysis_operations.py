@@ -16,6 +16,8 @@ from typing import Any
 from earth_explorer.settings import AppError
 
 SCOPES = ("collection_id", "documents", "library")
+# The results of an earlier job, for an operation that can go on with them without reading the documents again.
+RESULTS = "results"
 MOST_DOCUMENTS = 2000
 MOST_PARTS = 500
 FULL_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -26,6 +28,7 @@ WRITE = "write"
 # The types of a column that an analysis can fill, and what people read.
 TYPES = {"text": "text", "number": "number", "integer": "whole number", "boolean": "yes or no"}
 TYPE_NAMES = {**{name: name for name in TYPES}, **{title: name for name, title in TYPES.items()}, "yes/no": "boolean"}
+MOST_WORDS, LONGEST_WORDS = 20, 100
 MOST_LABELS, MOST_COLUMNS, LONGEST_NAME, LONGEST_UNIT, LONGEST_MEANING = 30, 30, 60, 20, 300
 
 
@@ -97,7 +100,7 @@ def checked_table_columns(name: str, value: Any) -> list[dict[str, Any]]:
 @dataclass(frozen=True)
 class Option:
     """A choice of a request: flag (true or false), choice (one of choices), names (all, none or a list of choices),
-    text, labels (a list of labels with what they mean) or columns (the columns of a table). Labels and columns can also
+    text, words (some names or terms), labels (a list of labels with what they mean) or columns (the columns of a table). Labels and columns can also
     be given as text, one on each line, as the form in Jobs does."""
     kind: str
     title: str
@@ -127,6 +130,10 @@ class Option:
             return value
         if self.kind == "text" and isinstance(value, str) and len(value.strip()) <= self.longest:
             return " ".join(value.split()) or None
+        if self.kind == "words":
+            given = value.split(",") if isinstance(value, str) else value
+            if isinstance(given, list) and len(given) <= MOST_WORDS and all(isinstance(word, str) and len(word.strip()) <= LONGEST_WORDS for word in given):
+                return list(dict.fromkeys(" ".join(word.split()) for word in given if word.strip())) or None
         if self.kind in ("labels", "columns"):
             return (checked_labels if self.kind == "labels" else checked_table_columns)(name, value)
         if self.kind == "names":
@@ -136,6 +143,7 @@ class Option:
             if named and all(isinstance(name, str) and name in self.choices for name in named):
                 return [name for name in self.choices if name in named]
         wanted = {"names": f"all, none, or some of {', '.join(self.choices)}", "flag": "true or false", "choice": f"one of {', '.join(self.choices)}",
+                  "words": f"a list of at most {MOST_WORDS} names, each of at most {LONGEST_WORDS} characters",
                   "text": f"text of at most {self.longest} characters"}[self.kind]
         raise AppError(f"{name} is {wanted}.")
 
@@ -178,6 +186,16 @@ class Unit:
     selector: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class StepItem:
+    """A step of a job that makes one thing from many documents. part: combine or write. inputs: the ordinals of the
+    items that it needs, documents or steps before it."""
+    part: str
+    label: str
+    inputs: tuple[int, ...]
+    units: tuple[Unit, ...]
+
+
 class Skip(Exception):
     """A document that the operation has nothing to do for, with the reason for people and a code."""
 
@@ -211,6 +229,11 @@ class Operation:
     options: dict[str, Option] = field(default_factory=dict)
     # For results that stay in the job: the columns and rows of the table that they can be saved as (analysis_tables.py).
     table: Callable[[dict[str, Any], list[dict[str, Any]]], tuple[list[dict[str, Any]], list[list[Any]]]] | None = None
+    # For an operation that makes one new document or table: its steps after the documents, from the ordinal and the
+    # steps of each document that is read and the ordinal of the first step. The last one writes.
+    steps: Callable[[list[tuple[int, list[Unit]]], int, dict[str, Any]], list[StepItem]] | None = None
+    # What the overview says of documents that units left out, by the code of Skip.
+    skips: dict[str, str] = field(default_factory=dict)
     # The kind of element that parts can choose, such as picture.
     parts: str | None = None
     # The metadata that it may change: a change of one of them before Start asks for another look.
@@ -242,7 +265,7 @@ def install(operation: Operation) -> None:
 def described() -> list[dict[str, Any]]:
     """The operations for the form in Jobs."""
     return [{
-        "name": each.name, "title": each.title, "about": each.about, "writes": each.writes, "scopes": list(each.scopes),
+        "name": each.name, "title": each.title, "about": each.about, "writes": each.writes, "makes": each.steps is not None, "scopes": list(each.scopes),
         "parts": each.parts,
         "options": [{"name": name, "kind": option.kind, "title": option.title, "default": option.default,
                      "choices": list(option.choices), "labels": list(option.labels)} for name, option in each.options.items()],
@@ -271,6 +294,10 @@ def checked_scope(scope: Any, operation: Operation) -> dict[str, Any]:
         value = value.strip().lower() if isinstance(value, str) else ""
         if not FULL_ID.fullmatch(value):
             raise AppError("collection_id is the whole ID of a collection. list_collections shows it.")
+    elif kind == RESULTS:
+        only(value, "results", ("job", "revision"))
+        if type(value.get("job")) not in (int, str) or type(value.get("revision")) not in (int, type(None)):
+            raise AppError("results has the job, by its number or its ID, such as {'job': 12}.")
     elif not isinstance(value, list) or not 1 <= len(value) <= MOST_DOCUMENTS or \
             not all(isinstance(item, str) and item.strip() for item in value):
         raise AppError(f"documents is a list of 1 to {MOST_DOCUMENTS} documents, such as ['3f0c1a2b_v1'].")

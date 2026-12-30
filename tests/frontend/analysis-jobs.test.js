@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { jobLine, progressOf } = require("../../src/frontend/renderer/panels/job-panel.js");
-const { createJobCard, endText, noteOverview, retryLabel, sawOverview } = require("../../src/frontend/renderer/job-card.js");
+const { createJobCard, endText, gapLabel, madeText, noteOverview, retryLabel, sawOverview } = require("../../src/frontend/renderer/job-card.js");
 const { analysisRequest } = require("../../src/frontend/renderer/panels/analysis-form.js");
 
 const job = (changes = {}, progress = {}) => ({
@@ -161,4 +161,57 @@ test("the documents of a job are counted by state, in the order of their marks",
   assert.deepEqual(countsByState({ waiting: 20, retry_wait: 1, running: 2, done: 3, failed: 1 }),
     [["done", "done", 3], ["running", "in progress", 2], ["waiting", "queued", 21], ["failed", "failed", 1]]);
   assert.deepEqual(countsByState({}), []);
+});
+
+test("a job that makes one document says what it made, and what it waits for", () => {
+  const output = { title: "Two papers", outcome: "published_with_gaps", notes: { used: 24, none: 1, failed: 2, excluded: 4, left_out: 1 } };
+  assert.equal(madeText({ makes: true, output }), "from 24 of 27 documents, 2 could not be read, 1 sentence left out");
+  assert.equal(madeText({ makes: false }), null);
+  assert.equal(madeText({ makes: true, output: null, gap: null }), "");
+  assert.equal(madeText({ makes: true, output: null, gap: { documents: 1 } }),
+    "Nothing is written yet: 1 document could not be read. Retry, or write without it.");
+  assert.match(madeText({ makes: true, output: { outcome: "no_results", notes: { used: 0, none: 3, failed: 0, left_out: 2 } } }), /could be confirmed/);
+  assert.equal(gapLabel({ documents: 2, calls: 24 }), "Write without 2 documents · up to 24 requests");
+  assert.equal(retryLabel({ documents: 0, steps: 1, calls: 20 }), "Retry 1 step · up to 20 requests");
+  assert.equal(retryLabel({ documents: 2, steps: 1, calls: 0 }), "Retry 2 documents and 1 step · no new requests");
+  const ended = (progress) => endText(job({ state: "done_with_errors", counts: { done: 25, failed: 2, needs_review: 3 } }, { makes: true, ...progress }));
+  assert.equal(ended({ output }), "Extract references · Basins: made “Two papers” from 24 of 27 documents, 2 could not be read, 1 sentence left out.");
+  assert.match(ended({ output: null, gap: { documents: 2 } }), /Nothing is written yet: 2 documents/);
+  assert.match(ended({ output: null, gap: null }), /could not be finished\. \/jobs show 5 says why/);
+});
+
+test("the form can go on with the results of an earlier job", () => {
+  assert.deepEqual(analysisRequest({ operation: "summarize", scope: "results", documents: " #12 " }).scope, { results: { job: 12 } });
+  assert.throws(() => analysisRequest({ operation: "summarize", scope: "results", documents: "twelve" }), /number of the job/);
+});
+
+test("the card of a job that waits for a decision writes without what failed, and what it makes is in the session", async () => {
+  globalThis.document = { createElement: fakeNode, hasFocus: () => true };
+  globalThis.progressBlock = () => fakeNode();
+  const gap = { documents: 1, calls: 24, run_revision: 1 };
+  const output = { id: "made", kind: "document", title: "Facts", version: 1, outcome: "published_with_gaps", notes: { used: 26, none: 0, failed: 1 } };
+  const sent = [];
+  const recorded = [];
+  const bubble = fakeNode();
+  const card = createJobCard({
+    bubble, number: 5, onShow() {}, onEnd() {}, record: async (entry) => recorded.push(entry),
+    call: async (method, ...args) => {
+      if (method === "changeJob") {
+        sent.push(args);
+        return {};
+      }
+      if (method !== "job") {
+        return { items: [], has_more: false };
+      }
+      return job({ state: "done_with_errors", counts: { done: 26, failed: 1 } }, { makes: true, ...(sent.length ? { output } : { gap }) });
+    },
+  });
+  await tick();
+  buttons(bubble).find((each) => words(each).includes("Write without 1 document · up to 24 requests")).onclick();
+  await tick();
+  assert.deepEqual(sent, [["write_without", 5, 1, null, null, gap]]);
+  assert.match(words(bubble), /made “Facts” from 26 of 27 documents, 1 could not be read/);
+  assert.deepEqual(recorded.filter(({ type }) => type === "asset"), [
+    { type: "asset", action: "created", id: "made", version: 1, title: "Facts", document: true }]);
+  card.stop();
 });

@@ -158,7 +158,7 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 
 ### Jobs that ask a model about documents
 
-There are three: [extract metadata and references](#extract-metadata-and-references), [classify documents](#classify-documents) and [extract a table](#extract-a-table). This is how they work:
+Three do the same with each document: [extract metadata and references](#extract-metadata-and-references), [classify documents](#classify-documents) and [extract a table](#extract-a-table). Two read all documents and make one new thing: [gather values](#gather-values-about-one-thing) and [summarize](#summarize-many-documents). This is how they work:
 
 - **You ask once,** in the chat ("do … for this collection, as a job") or with **Analyse documents** in Jobs. The job writes down the exact versions of the documents. What you add to the collection later is not read, and asking the same thing twice in one question makes one job.
 - **The overview says what Start allows:** the documents, and those that are left out with the reason; the model, why it is that one, and whether it runs on this computer or where the text is sent; how many requests it needs, and the most that it may send; and what it writes. Until Start, no model reads anything. If something changed since then, such as a new version or another model, Start says so, and **Look again** makes a new overview.
@@ -218,6 +218,27 @@ Labels and rows stay in the job, and nothing in the library changes. When the jo
 
 - **Leave out** under a result keeps it out of the table, and **Take in again** brings it back. Save again for a new table: the one from before stays as it was.
 - **Each row can be traced back:** it has the document with its version, the page and the ID of its result.
+
+### Gather values about one thing
+
+Ask "gather all metrics of ExampleOCR in this collection in a table, as a job", or choose **Gather values** in the form. The job makes one new table in Assets when all documents are read.
+
+- **This computer first looks for the name** in the text and tables of each document, also written as Example-OCR or Example OCR. Give other names under **Also called**. Documents without any of them are not read, and the list says so. That doesn't mean that they have no values: pictures and lists of references are not searched. **Also documents without the name** reads them too.
+- **Every value is a row,** with the metric, the unit, what it was measured on, the conditions, and the document with its page. Nothing is converted or averaged.
+- **When documents report different values for the same,** all stay, and **Notes** says what the others report. It also says when a row calls the thing otherwise, such as "our model": check these.
+
+### Summarize many documents
+
+Ask "summarize this collection as a job: how do the papers read tables?", or choose **Summarize** in the form. The job makes one new document in the library, by theme, with where the documents disagree and a list of the sources.
+
+- **Every sentence cites its documents,** and is compared with the passages by a model. What they don't say, or say otherwise, is left out, and so is a sentence with a number that is not in them. **Sentences and their sources**, in the job, shows all of them, with the exact places, and why some were left out. The check can be wrong too.
+- **Reading and writing can use different models:** choose them for the task in `/model`, such as a small one to read and a large one to write.
+- **From an earlier job:** choose **What an earlier job found** and its number, to write about its labels or rows without reading the documents again.
+- Documents that a job wrote are left out of later jobs on a collection or the library, unless you name them.
+
+### When a document can't be read
+
+A job that makes one table or document writes nothing when a document fails, and asks you: **Retry**, or **Write without 1 document**, which says so in the document. When a later **Retry** does read it, the job makes a new version of the same table or document. If you changed it, or put it in the trash, the job makes a new one and leaves yours as it is.
 
 ## Sessions
 

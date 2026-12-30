@@ -182,7 +182,8 @@ class RunnerTest(unittest.TestCase):
         self.jobs.stop(job_no)
         agents.held = False
         self.assertEqual(self.jobs.resume(job_no), 80)
-        self.assertLess(time.monotonic() - started, 5)
+        # Resume waits for all 50 to end, which takes a while on a slow machine.
+        self.assertLess(time.monotonic() - started, 20)
         self.assertEqual(self.jobs.wait(job_no), "done")
         self.assertEqual(self.jobs.read(job_no)["counts"], {"done": 80})
 

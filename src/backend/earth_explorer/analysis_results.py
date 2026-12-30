@@ -30,6 +30,8 @@ ACTIONS = {"accept": (("pending", "kept"), "accepted"), "reject": (("pending", "
 # Results that stay in the job (keep): the field of the labels of a document, and of its rows: row:1, row:2 and so on. rows
 # says that there is none.
 LABELS, ROWS, ROW = "labels", "rows", "row:"
+# What a document says for a summary (summarize.py): note:1, note:2 and so on. notes says that there is none.
+NOTES, NOTE = "notes", "note:"
 STATES = ("pending", "saved", "accepted", "kept", "unchanged", "rejected", "undone", "unsavable", "none_found", "found")
 PAGE_DOCUMENTS = 20
 # Of the rows of one document, how many a page shows. The table that is saved has all.
@@ -76,13 +78,13 @@ class Kept:
 
 def stays(name: str) -> bool:
     """Whether a result stays in the job, and is no field of the metadata."""
-    return name in (LABELS, ROWS) or name.startswith(ROW)
+    return name in (LABELS, ROWS, NOTES) or name.startswith((ROW, NOTE))
 
 
 def place_of(name: str) -> tuple[int, int]:
     """The order of the results of a document: the metadata in its order, and rows by their number."""
-    if name.startswith(ROW):
-        return 1, int(name.removeprefix(ROW))
+    if name.startswith((ROW, NOTE)):
+        return 1, int(name.partition(":")[2])
     return 0, list(document_metadata.FIELDS).index(name) if name in document_metadata.FIELDS else 99
 
 
@@ -270,7 +272,8 @@ def counts(db: sqlite3.Connection, job_no: int) -> dict[str, Any] | None:
             "tables": [{"id": row["asset_id"], "table": f"{row['asset_id'][:8]}_v{row['current_number']}", "title": row["title"]}
                        for row in db.execute(
                 "SELECT asset_id, title, current_number FROM assets WHERE state = 'live' AND asset_id IN "
-                "(SELECT asset_id FROM analysis_artifact_sources WHERE job_no = ?) ORDER BY created DESC", (job_no,))]}
+                "(SELECT asset_id FROM analysis_artifact_sources WHERE job_no = ?) AND asset_id NOT IN "
+                "(SELECT asset_id FROM analysis_outputs WHERE job_no = ? AND asset_id IS NOT NULL) ORDER BY created DESC", (job_no, job_no))]}
 
 
 def places(db: sqlite3.Connection, change: sqlite3.Row, most: int | None) -> list[dict[str, Any]]:
@@ -301,7 +304,8 @@ def described(db: sqlite3.Connection, change: sqlite3.Row, whole: bool) -> dict[
         after = after[:SHOWN_ITEMS] if "after_count" in short else after
     return {
         "id": change["change_id"], "field": change["field"], "state": change["state"], "before": before, "after": after, **short,
-        "reason": change["reason"], "actions": [name for name, (states, _) in ACTIONS.items() if change["state"] in states],
+        "reason": change["reason"], "actions": [name for name, (states, _) in ACTIONS.items()
+                                              if change["state"] in states and not change["field"].startswith(NOTE)],
         "found": places(db, change, None if whole else SHOWN_ITEMS),
     }
 
@@ -349,6 +353,24 @@ def one(db: sqlite3.Connection, job_no: int, change_id: str) -> dict[str, Any]:
     return {"revision": revision_now(db, job_no), **described(db, row, True)}
 
 
+def result_texts(db: sqlite3.Connection, job_no: int, asset_id: str) -> list[tuple[str, str, list[sqlite3.Row]]]:
+    """The labels and rows that a job found in a document and that were not left out, each as a line of text with its
+    places, for a job that goes on with them."""
+    found = []
+    changes = db.execute("SELECT * FROM analysis_changes WHERE job_no = ? AND asset_id = ? AND state = 'found'", (job_no, asset_id)).fetchall()
+    for change in sorted(changes, key=lambda one: place_of(one["field"])):
+        parts, places = [], []
+        for row in db.execute("SELECT finding_id, value FROM analysis_findings WHERE job_no = ? AND ordinal = ? AND field = ? ORDER BY position",
+                              (job_no, change["ordinal"], change["field"])).fetchall():
+            value = json.loads(row["value"])
+            parts.append(f"{value['label']}: {value.get('why') or ''}".strip(" :") if "label" in value else f"{value['column']}: {value['printed']}")
+            places += db.execute("SELECT e.* FROM analysis_finding_evidence l JOIN analysis_evidence e USING (evidence_id) "
+                                 "WHERE l.finding_id = ? ORDER BY l.position", (row["finding_id"],)).fetchall()
+        if parts and places:
+            found.append((change["change_id"], "; ".join(parts), places))
+    return found
+
+
 def open_evidence(box: Any, job_no: int, evidence_id: str) -> dict[str, Any]:
     """The place in the document with its surroundings, when a finding of this job points to it."""
     with box.assets.catalogue.reading() as db:
@@ -386,7 +408,7 @@ def decide(catalogue: Any, job_no: int, action: str, review: Any) -> dict[str, A
             raise AppError("The results changed since you saw them. Look at them again.")
         rows = [db.execute("SELECT * FROM analysis_changes WHERE job_no = ? AND change_id = ?", (job_no, str(change))).fetchone()
                 for change in wanted]
-        if any(row is None or row["state"] not in states for row in rows):
+        if any(row is None or row["state"] not in states or row["field"].startswith(NOTE) for row in rows):
             raise AppError("One of these results can't be changed this way. Look at them again.")
         revision = next_revision(db, job_no, action, action_id, asked)
         done, changed = [], []

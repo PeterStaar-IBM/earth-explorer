@@ -1,6 +1,6 @@
 // What an analysis job found, in the Jobs view: for each document the fields with their value before and after, the
 // places in the document that say so, and what the user decides: accept, reject, undo (analysis_results.py).
-const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cellsOf } = (() => {
+const { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf } = (() => {
   const STATES = {
     pending: "To review", saved: "Saved", accepted: "Accepted", kept: "Kept what was there", unchanged: "Unchanged", rejected: "Rejected", undone: "Undone",
     unsavable: "Can't be stored", none_found: "Not found", found: "Found",
@@ -42,9 +42,9 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cel
   }
 
   // What came out of a document whose results stay in the job: "model · benchmark", "12 rows · 1 left out".
-  function keptLine({ labels, results = {} }) {
+  function keptLine({ labels, results = {} }, what = "row") {
     const rows = results.found ?? 0;
-    return [...(labels ?? (rows ? [`${rows.toLocaleString("en")} ${rows === 1 ? "row" : "rows"}`] : [])),
+    return [...(labels ?? (rows ? [`${rows.toLocaleString("en")} ${what}${rows === 1 ? "" : "s"}`] : [])),
       ...(results.rejected ? [`${results.rejected.toLocaleString("en")} left out`] : []), ...(results.none_found ? ["nothing found"] : [])].join(" · ");
   }
 
@@ -66,6 +66,74 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cel
   // A decision about what is on screen: the revision that it shows, and an ID for this click.
   function reviewOf(page, changes) {
     return { action_id: crypto.randomUUID(), revision: page.revision, changes };
+  }
+
+  // The words in the document, with what is around them: a link that shows them below, in under. job: its number.
+  function placeButton(call, job, evidence, under) {
+    let shown = null;
+    const open = button(evidence.page ? `p. ${evidence.page}` : "place", "text-button page-link", async () => {
+      if (shown) {
+        shown.remove();
+        shown = null;
+        open.setAttribute("aria-expanded", "false");
+        return;
+      }
+      shown = create("blockquote", "result-place", "Loading…");
+      under.append(shown);
+      open.setAttribute("aria-expanded", "true");
+      try {
+        const found = await call("jobEvidence", job, evidence.id);
+        const section = [...(found.section ?? []), ...(found.headers ?? [])].join(" › ");
+        shown.replaceChildren(...(section ? [create("span", "model-detail", section), document.createElement("br")] : []),
+          found.before ?? "", create("mark", "", found.excerpt ?? ""), found.after ?? "");
+      } catch (error) {
+        shown.replaceChildren(error.message);
+      }
+    });
+    open.setAttribute("aria-expanded", "false");
+    open.title = "Show it in the document";
+    return open;
+  }
+
+  // The sentences of a document that a job wrote, each with its passages; and those that were left out, with why.
+  function createStatements({ call, onOpenDocument, job }) {
+    const box = create("div", "written-statements");
+    let shown = null;
+
+    function draw(each) {
+      const under = create("div", "");
+      const sources = new Map();
+      for (const evidence of each.evidence) {
+        sources.set(evidence.asset, [...(sources.get(evidence.asset) ?? []), evidence]);
+      }
+      return create("div", `written-statement ${each.verdict}`,
+        create("p", "", each.text),
+        ...(each.verdict === "supported" ? [] : [create("p", "model-detail", `Left out: ${
+          each.verdict === "contradicted" ? "the documents say otherwise" : "the documents don't say all of it"}.${each.reason ? ` ${each.reason}` : ""}`)]),
+        create("p", "model-detail", ...[...sources.values()].flatMap((places, place) => [
+          ...(place ? [" · "] : []), button(places[0].title, "text-button", () => onOpenDocument(places[0].asset)), " ",
+          ...places.map((one) => placeButton(call, job, one, under))])),
+        under);
+    }
+
+    return {
+      element: box,
+      // operation: what the job wrote last. The same is not asked for again.
+      async show(operation) {
+        if (shown === operation) {
+          return;
+        }
+        shown = operation;
+        try {
+          const { statements } = await call("jobWritten", job);
+          box.replaceChildren(...statements.flatMap((each, place) => [
+            ...(each.heading !== statements[place - 1]?.heading ? [create("h5", "", each.heading)] : []), draw(each)]));
+        } catch (error) {
+          shown = null;
+          box.replaceChildren(create("p", "form-error", error.message));
+        }
+      },
+    };
   }
 
   // ordinal: only one document of the job, under its row, so without its title and without a filter.
@@ -100,32 +168,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cel
       say(text);
     }
 
-    // The words in the document, with what is around them.
-    function placeButton(evidence, under) {
-      let shown = null;
-      const open = button(`p. ${evidence.page}`, "text-button page-link", async () => {
-        if (shown) {
-          shown.remove();
-          shown = null;
-          open.setAttribute("aria-expanded", "false");
-          return;
-        }
-        shown = create("blockquote", "result-place", "Loading…");
-        under.append(shown);
-        open.setAttribute("aria-expanded", "true");
-        try {
-          const found = await call("jobEvidence", job.number, evidence.id);
-          const section = [...(found.section ?? []), ...(found.headers ?? [])].join(" › ");
-          shown.replaceChildren(...(section ? [create("span", "model-detail", section), document.createElement("br")] : []),
-            found.before ?? "", create("mark", "", found.excerpt ?? ""), found.after ?? "");
-        } catch (error) {
-          shown.replaceChildren(error.message);
-        }
-      });
-      open.setAttribute("aria-expanded", "false");
-      open.title = "Show it in the document";
-      return open;
-    }
+    const placeOf = (evidence, under) => placeButton(call, job.number, evidence, under);
 
     function drawChange(change, document_) {
       const name = fieldName(change.field);
@@ -139,7 +182,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cel
           const more = (each.after_count ?? 0) - each.found.length;
           after.replaceChildren(...each.found.map(({ value, evidence }) => {
             const item = create("div", "result-item", value, " ");
-            item.append(...evidence.map((one) => placeButton(one, item)));
+            item.append(...evidence.map((one) => placeOf(one, item)));
             return item;
           }), ...(more > 0 ? [`and ${more.toLocaleString("en")} more`] : []));
           places.replaceChildren();
@@ -147,7 +190,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cel
         }
         after.textContent = each.state === "none_found" ? "–" : resultValue(each.field, each.after, each.after_count);
         places.replaceChildren(...each.found.flatMap(({ evidence }) => evidence).filter(({ id }) => !seen.has(id) && seen.add(id))
-          .map((evidence) => placeButton(evidence, under)));
+          .map((evidence) => placeOf(evidence, under)));
       };
       draw(change);
       const long = change.after_count || change.before_count;
@@ -188,6 +231,13 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cel
             button(ACTIONS[action], "text-button", () => decide(action, [change.id])))));
     }
 
+    // What a document says, for a summary.
+    function drawNote(change) {
+      const under = create("div", "");
+      return create("div", "result-note", create("p", "", change.after ?? "", " ",
+        ...change.found.flatMap(({ evidence }) => evidence).map((one) => placeOf(one, under))), under);
+    }
+
     // Leaves a label or a row out of what can be saved as a table, or takes it in again.
     function leaveOut(change) {
       const action = change.state === "found" ? ["reject", "Leave out"] : change.state === "rejected" ? ["reopen", "Take in again"] : null;
@@ -197,7 +247,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cel
     function drawLabels(change) {
       const under = create("div", "");
       const given = change.found.map(({ value, evidence }) => create("p", "", create("strong", "result-label", value.label), ` ${value.why ?? ""} `,
-        ...evidence.map((one) => placeButton(one, under))));
+        ...evidence.map((one) => placeOf(one, under))));
       return create("div", `result-labels ${change.state}`, ...(given.length ? given : [create("p", "", create("strong", "result-label unclear", "unclear"))]),
         ...(change.reason ? [create("p", "model-detail", change.reason)] : []), under, leaveOut(change));
     }
@@ -219,7 +269,7 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cel
         body.append(create("tr", change.state, ...names.map((name) => {
           const cell = cells.get(name);
           const node = create("td", "", ...(cell ? [cell.text, " ", ...cell.evidence.map((one) => {
-            const link = placeButton(one, place);
+            const link = placeOf(one, place);
             link.addEventListener("click", () => {
               below.hidden = false;
             });
@@ -240,7 +290,9 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cel
       const rows = each.changes.filter(({ field }) => field.startsWith("row:"));
       return [
         ...each.changes.filter((change) => !rows.includes(change)).map((change) => (change.field === "labels" ? drawLabels(change)
-          : change.field === "rows" ? create("p", "model-detail", change.reason ?? "Nothing was found.") : drawChange(change, each))),
+          : change.field.startsWith("note:") ? drawNote(change)
+            : ["rows", "notes"].includes(change.field) ? create("p", "model-detail", change.reason ?? "Nothing was found.") : drawChange(change, each))),
+        ...(each.more && !rows.length ? [create("p", "model-detail", `And ${each.more.toLocaleString("en")} more.`)] : []),
         ...(rows.length ? [drawRows(rows, each.more)] : []),
         ...(each.notes.left_out && rows.length ? [create("p", "model-detail",
           `${each.notes.left_out.toLocaleString("en")} more could not be checked against the document, and ${each.notes.left_out === 1 ? "is" : "are"} left out.`)] : []),
@@ -348,9 +400,9 @@ const { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cel
     };
   }
 
-  return { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cellsOf };
+  return { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { createAnalysisResults, resultValue, resultsLine, reviewOf, keptLine, cellsOf };
+  module.exports = { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf };
 }

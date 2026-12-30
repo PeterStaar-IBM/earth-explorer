@@ -382,12 +382,14 @@ The versions that a job reads, written down when it is asked for.
 
 ### `document_analysis_items`
 
-One row for each document of such a job, beside its row in `job_items`.
+One row for each document of such a job, and for each step after them, beside its row in `job_items`.
 
 | Column | Meaning |
 | --- | --- |
 | `job_no`, `ordinal` | Primary key |
-| `position` | The document in `analysis_sources` |
+| `position` | The document in `analysis_sources`. Empty for a step (migration 23) |
+| `part` | `read` (a document), or a step after the documents: `combine` (puts results of others together) or `write` (makes the new document or table) |
+| `label` | The name of a step, such as "Combine documents 1 to 8" |
 | `coverage` | JSON: what of it can be read, and what not. Empty when it is skipped |
 
 ### `analysis_units`
@@ -506,7 +508,7 @@ Written in the transaction that saves the results of a document, so that a docum
 
 ### `analysis_artifact_sources`
 
-The documents behind a table that was saved from an analysis job (`analysis_tables.py`): every document of the job, also those that gave nothing. Each row of the table has the `change_id` of its result in the column **Result ID**.
+The documents behind a table or a document that an analysis job made (`analysis_tables.py`, `analysis_outputs.py`): every document of the job, also those that gave nothing. Each row of the table has the `change_id` of its result in the column **Result ID**.
 
 | Column | Meaning |
 | --- | --- |
@@ -514,7 +516,62 @@ The documents behind a table that was saved from an analysis job (`analysis_tabl
 | `job_no` | The job. Index `analysis_artifact_sources_by_job` finds the tables of a job |
 | `revision` | The revision of the results that was saved |
 | `disposition` | `used`, `none` (nothing was found, or everything was left out), `failed` or `excluded` (not read) |
-| `rows` | How many of its results are in the table |
+| `rows` | How many of its results are in the table, or how many sentences cite it |
+
+### `analysis_step_inputs`
+
+What a step of a job needs before it can run (`analysis_steps.py`): items before it in the same job.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal`, `input` | Primary key: the step, and the item that it needs. Index `analysis_step_inputs_by_input` finds the steps after an item |
+
+### `analysis_gaps`
+
+Documents that could not be read, and that the user chose to write without.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal`, `run_revision` | Primary key: the document, and the run that the decision started |
+| `reason` | Why it could not be read |
+| `accepted` | When the user decided |
+| `withdrawn` | When a later Retry did read it. The decision counts until then |
+
+### `analysis_outputs`
+
+What a job made of many documents (`analysis_outputs.py`), a row for each time that it wrote. The latest counts.
+
+| Column | Meaning |
+| --- | --- |
+| `operation_id` | Primary key: `job_items.operation_id` of the step that wrote. The version has it in `storage_operations.job_item`, so a restart doesn't write twice |
+| `job_no`, `ordinal`, `run_revision` | The job, the step and the run. Index `analysis_outputs_by_job` |
+| `outcome` | `published`, `published_with_gaps` (without documents that could not be read) or `no_results` (nothing was made) |
+| `asset_id`, `number` | The version that was made |
+| `notes` | JSON: how many documents were used, and how many sentences or rows there are |
+| `created` | When |
+
+### `analysis_statements`
+
+The sentences that a model wrote for a document, also those that were left out after the check.
+
+| Column | Meaning |
+| --- | --- |
+| `statement_id` | Primary key, a UUID |
+| `operation_id`, `position` | What it was written for, and its place there. Unique together |
+| `heading`, `text` | Its section, and the sentence |
+| `verdict` | `supported`, `contradicted` or `insufficient`. Only supported ones are in the document |
+| `reason` | Why it was left out |
+| `place` | JSON: where it is in the document that was saved, as `selector` in `analysis_evidence` |
+
+### `analysis_statement_sources`
+
+The passages behind a sentence. With `analysis_findings`, each sentence leads to exact places in the first documents, also when steps in between put them together.
+
+| Column | Meaning |
+| --- | --- |
+| `statement_id`, `position` | Primary key |
+| `finding_id` | What was found in the document |
+| `evidence_id` | The exact place |
 
 ## Jobs
 

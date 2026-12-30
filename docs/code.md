@@ -49,6 +49,10 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/analysis_operations.py` | What an analysis can do: each operation with its stages, limits and options, and the check of a request for one |
 | `src/backend/earth_explorer/extract_metadata.py` | The analysis that reads the metadata and the references of documents: how lists of references are found and cut into windows, the prompts, and the check of each answer against the document |
 | `src/backend/earth_explorer/classify_documents.py` | The analysis that gives documents labels from a list |
+| `src/backend/earth_explorer/gather_metrics.py` | The analysis that gathers every value that documents report for one thing, in one new table |
+| `src/backend/earth_explorer/summarize.py` | The analysis that writes one new document about many: notes, combining, writing and checking each sentence |
+| `src/backend/earth_explorer/analysis_steps.py` | Steps of a job that need the results of others: when they can run, documents that failed, and writing without them |
+| `src/backend/earth_explorer/analysis_outputs.py` | Saves the one table or document that a job makes, once, with its sources and its sentences |
 | `src/backend/earth_explorer/extract_rows.py` | The analysis that collects rows with columns that the user chooses, and checks each value against the document |
 | `src/backend/earth_explorer/document_windows.py` | The text of a document in windows for a model, and the check of the places that an answer names |
 | `src/backend/earth_explorer/printed_numbers.py` | What a printed number says, such as 1,234.5 or 1.2 × 10⁻³, and whether it is a limit or a range |
@@ -155,6 +159,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/scripts/check-analysis.py` | By hand: a whole analysis job with a model server of yours and made-up documents, with Stop, Resume, a failed step and Retry, compared with what its overview and its progress said |
 | `src/scripts/check-extraction.py` | By hand: 27 made-up papers read by a model server of yours, compared with their known metadata and references |
 | `src/scripts/check-collecting.py` | By hand: 27 made-up papers classified and collected into a table by a model server of yours, compared with what they say |
+| `src/scripts/check-synthesis.py` | By hand: every value of a model gathered from 27 made-up papers, and a summary of them, with separate models to read and write, compared with what they say |
 | `src/scripts/check-agents.py` | By hand: 50 agents on 4 threads with a model server of yours and made-up questions, fewer agents while they run, Stop and Resume |
 | `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |
 | `src/scripts/move-legacy-data.sh` | Moves data from before 25 December 2026 aside (see [data.md](data.md)) |

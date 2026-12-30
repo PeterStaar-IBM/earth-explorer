@@ -92,7 +92,7 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
   // The line under the title: the file or address, the pages, the tables and the size of the current version.
   function documentLine(asset) {
     const current = asset.versions.at(-1);
-    const source = asset.origin?.path ? asset.origin.path.slice(asset.origin.path.lastIndexOf("/") + 1)
+    const source = asset.origin?.type === "analysis" ? "written by a job" : asset.origin?.path ? asset.origin.path.slice(asset.origin.path.lastIndexOf("/") + 1)
       : (asset.origin?.url ?? "").replace(/^https?:\/\//, "");
     return [source, current.pages ? count(current.pages, "page") : null, current.tables ? count(current.tables, "table") : null,
       formatSize(current.bytes)].filter(Boolean).join(" · ");
@@ -669,7 +669,7 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
     // Details, folded: where it came from, how it was made, its versions, sessions and collections, and the BibTeX.
     function aboutDocument(asset, version, facts = {}) {
       const made = madeWith(version.conversion);
-      const source = version.url ?? asset.origin?.url ?? (version.path ?? asset.origin?.path ?? "").split("/").at(-1);
+      const source = asset.origin?.type === "analysis" ? "Written by a job, from other documents" : version.url ?? asset.origin?.url ?? (version.path ?? asset.origin?.path ?? "").split("/").at(-1);
       const versionLine = (each) => [`Version ${each.number}`, dateTime(each.created),
         each.pages ? count(each.pages, "page") : null, formatSize(each.bytes)].filter(Boolean).join(" · ");
       return [

@@ -2198,6 +2198,20 @@ code.row-id {
   opacity: 0.5;
 }
 
+.written-statement p,
+.result-note p {
+  margin: 0.3rem 0;
+}
+
+.written-statement:not(.supported) > p:first-child {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.job-output {
+  margin: 0.6rem 0;
+}
+
 .analysis-lines .model-detail {
   margin: 0.3rem 0 0.8rem;
 }

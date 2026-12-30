@@ -3,6 +3,7 @@
 const { createAnalysisForm, analysisRequest } = (() => {
   const LIBRARY = "library";
   const DOCUMENTS = "documents";
+  const RESULTS = "results";
 
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
@@ -11,18 +12,24 @@ const { createAnalysisForm, analysisRequest } = (() => {
     return node;
   }
 
-  // The request of the form: { operation, scope, options, dry_run }. scope: a collection's ID, "documents" or "library".
+  // The request of the form: { operation, scope, options, dry_run }. scope: a collection's ID, "documents", "library" or
+  // "results", for what an earlier job found. documents: what the user names, documents or that job.
   function analysisRequest({ operation, scope, documents = "", options = {}, dryRun = false }) {
     const named = documents.split(/[\s,]+/).filter(Boolean);
     if (scope === DOCUMENTS && !named.length) {
       throw new Error("Give the documents, such as 3f0c1a2b_v1.");
+    }
+    const number = Number(documents.trim().replace(/^#/, ""));
+    if (scope === RESULTS && !(Number.isInteger(number) && number > 0)) {
+      throw new Error("Give the number of the job, such as #12.");
     }
     if (!scope) {
       throw new Error("Choose a collection, or documents.");
     }
     return {
       operation,
-      scope: scope === LIBRARY ? { library: true } : scope === DOCUMENTS ? { documents: named } : { collection_id: scope },
+      scope: scope === LIBRARY ? { library: true } : scope === DOCUMENTS ? { documents: named }
+        : scope === RESULTS ? { results: { job: number } } : { collection_id: scope },
       options, ...(dryRun ? { dry_run: true } : {}),
     };
   }
@@ -73,6 +80,9 @@ const { createAnalysisForm, analysisRequest } = (() => {
         if (option.kind === "names") {
           input.title = `all, none, or some of these: ${option.choices.join(", ")}`;
         }
+        if (option.kind === "words") {
+          input.placeholder = "Separate them with commas";
+        }
       }
       return labelled(option.title, input);
     }
@@ -112,13 +122,16 @@ const { createAnalysisForm, analysisRequest } = (() => {
             [id, `“${name}”, ${documents.toLocaleString("en")} ${documents === 1 ? "document" : "documents"}`]) : []),
           ...(operation.scopes.includes(DOCUMENTS) ? [[DOCUMENTS, "Documents that I name"]] : []),
           ...(operation.scopes.includes(LIBRARY) ? [[LIBRARY, "The whole library"]] : []),
+          ...(operation.scopes.includes(RESULTS) ? [[RESULTS, "What an earlier job found"]] : []),
         ]);
         const documents = document.createElement("input");
         documents.name = "documents";
-        documents.placeholder = "3f0c1a2b_v1, 9ab4c2d1";
-        const named = labelled("IDs", documents);
+        const which = create("span", "", "IDs");
+        const named = create("label", "", which, " ", documents);
         const toggle = () => {
-          named.hidden = scope.value !== DOCUMENTS;
+          named.hidden = ![DOCUMENTS, RESULTS].includes(scope.value);
+          which.textContent = scope.value === RESULTS ? "Number of the job" : "IDs";
+          documents.placeholder = scope.value === RESULTS ? "#12" : "3f0c1a2b_v1, 9ab4c2d1";
         };
         scope.addEventListener("change", toggle);
         toggle();

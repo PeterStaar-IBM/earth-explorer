@@ -150,6 +150,8 @@ class Places:
         if unknown := [one for one in handles if one.partition(":")[0] not in self.shown]:
             raise PlaceNotFound(f"{unknown[0][:20]} is not in this text.")
         quote = item.get("quote")
+        if len(handles) == 1 and quote is not None and (cell := self.cell_with(handles[0], quote)):
+            handles = [cell]
         if ":" in handles[0]:
             if len(handles) > 1:
                 raise PlaceNotFound("name one cell for each value.")
@@ -169,6 +171,38 @@ class Places:
             if not match:
                 raise
             return evidence.span_evidence(self.index, [Span(element.path, match.start(), match.end())])
+
+    def cell_with(self, handle: str, quote: Any) -> str | None:
+        """The name of the only cell that has these words, when a table (e40) or a row (e40:r1) is named and not a cell."""
+        match = re.fullmatch(r"\s*(e\d+)(?::r(\d+))?\s*", handle)
+        if not match or not str(quote).strip():
+            return None
+        table = self.index.at(match[1])[0]
+        if table.kind != "table":
+            return None
+        there = [cell for cell in table.cells if cell.text and (match[2] is None or cell.row == int(match[2]))]
+        words = " ".join(str(quote).split())
+        found = [cell for cell in there if " ".join(cell.text.split()) == words] or [cell for cell in there if quote_pattern(quote).search(cell.text)]
+        return f"{match[1]}:r{found[0].row}c{found[0].column}" if len(found) == 1 else None
+
+    def cells(self, at: Any) -> list[dict[str, Any]] | None:
+        """The evidence of whole rows, such as "e40:r3", or of several cells of a table: one for each cell. None when at
+        names something else."""
+        handles = [at] if isinstance(at, str) else at
+        named = [re.fullmatch(r"\s*(e\d+):r(\d+)(?:c(\d+))?\s*", one) if isinstance(one, str) else None for one in handles or []] \
+            if isinstance(handles, list) else []
+        if not named or not all(named):
+            return None
+        found = []
+        for match in named:
+            handle, row, column = match[1], int(match[2]), match[3]
+            if handle not in self.shown:
+                raise PlaceNotFound(f"{handle} is not in this text.")
+            there = [cell for cell in self.index.at(handle)[0].cells if cell.row == row and cell.text and (column is None or cell.column == int(column))]
+            if not there:
+                raise PlaceNotFound(f"{match[0].strip()} is empty or not there.")
+            found += [evidence.cell_evidence(self.index, f"{handle}:r{row}c{cell.column}") for cell in there]
+        return found
 
     def is_own(self, found: dict[str, Any]) -> bool:
         """Whether a place is in the window's own part, and not only in what it shows before it."""

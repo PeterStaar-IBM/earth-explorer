@@ -64,7 +64,8 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     const { documents, stages } = progress;
     const stage = stages.find(({ done, total }) => done < total);
     const counts = job.counts ?? {};
-    const failed = (counts.failed ?? 0) + (counts.needs_review ?? 0);
+    // A step that waits for a decision did not fail.
+    const failed = (counts.failed ?? 0) + (progress.makes ? 0 : counts.needs_review ?? 0);
     const parts = [
       ...(progress.run_revision > 1 ? [`Run ${progress.run_revision}`] : []),
       ...(job.state === "running" && stage && stage.stage !== "finish"
@@ -167,9 +168,10 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       .filter(([, , count]) => count);
   }
 
-  function stateCounts(counts) {
+  // makes: a job with steps after its documents, which wait for a decision when a document failed.
+  function stateCounts(counts, makes = false) {
     return create("p", "job-states", ...countsByState(counts).map(([mark, name, count]) =>
-      create("span", `job-state ${mark}`, `${count.toLocaleString("en")} ${name}`)));
+      create("span", `job-state ${mark}`, `${count.toLocaleString("en")} ${makes && mark === "needs_review" ? "waiting for you" : name}`)));
   }
 
   function createJobPanel({ element, call, onOpenItem, onOpenDocument, onOpenTable, onDecided, onChange }) {
@@ -241,6 +243,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
         act("retry", retryLabel(job.retry), true, job.retry);
       } else if (!job.look_first && ["done_with_errors", "failed", "stopped"].includes(job.state) && (job.counts.failed || job.counts.needs_review)) {
         act("retry", "Retry the failed");
+      }
+      if (job.progress?.gap) {
+        act("write_without", gapLabel(job.progress.gap), false, job.progress.gap);
       }
       return create("div", "form-actions", ...buttons);
     }
@@ -359,7 +364,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     // differs from file to file, and the state when it is not done; and why it failed, below.
     function drawItem(item, inJob) {
       const name = item.label ?? `Item ${item.ordinal}`;
-      const state = { running: inJob.look_first ? "working" : "converting", waiting: inJob.look_first ? "queued" : "", planned: "", done: "" }[item.state] ?? jobStateText(item.state);
+      const state = { running: inJob.look_first ? "working" : "converting", waiting: inJob.look_first ? "queued" : "", planned: "", done: "", ...(inJob.progress?.makes ? { needs_review: "waits for you" } : {}) }[item.state] ?? jobStateText(item.state);
       const failed = item.reason && !["done", "waiting", "planned", "running"].includes(item.state);
       const row = listRow({
         // A job that reads documents shows the state of each: their pages say nothing about it.
@@ -413,7 +418,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       const running = job.state === "running";
       return [
         ...(item.results ? [foldOf(`result:${item.ordinal}`, "Result",
-          keeps(job) ? keptLine(item) : resultsLine({ states: item.results }),
+          keeps(job) ? keptLine(item, job.overview?.operation === "summarize" ? "note" : "row") : resultsLine({ states: item.results }),
           () => createAnalysisResults({ call, onOpenDocument, onDecided: decided, ordinal: item.ordinal }),
           // While the job runs, the results of the other documents change nothing here.
           (view) => view.show(job, running ? JSON.stringify(item.results) : `ended ${job.progress?.results?.revision}`))] : []),
@@ -423,7 +428,23 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     }
 
     // Whether the results of a job stay in it, such as labels and rows, until they are saved as a table.
-    const keeps = (job) => ["classify", "extract"].includes(job.overview?.operation);
+    const keeps = (job) => job.progress?.makes || ["classify", "extract"].includes(job.overview?.operation);
+
+    // What the job made of its documents, with the sentences and their places folded under it; or what it waits for.
+    function outputLine(job) {
+      const text = madeText(job.progress ?? {});
+      if (!text) {
+        return [];
+      }
+      const { output } = job.progress;
+      const open = output?.title && output.available
+        ? button(output.title, "text-button", () => (output.kind === "table" ? onOpenTable : onOpenDocument)(output.reference)) : output?.title;
+      return [
+        create("p", "job-output", ...(open ? ["Made: ", open, ` ${text}${output.available ? "" : " · in the trash"}`] : [text])),
+        ...(output?.notes.statements !== undefined ? [create("div", "job-folds", foldOf("written", "Sentences and their sources", "",
+          () => createStatements({ call, onOpenDocument, job: job.number }), (view) => view.show(output.operation)))] : []),
+      ];
+    }
 
     // Save as table, and the tables that were saved before. One click makes one table, also when it is sent twice.
     function tableLine(job) {
@@ -432,7 +453,8 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
         return null;
       }
       const actionId = crypto.randomUUID();
-      const save = button("Save as table", "", async () => {
+      // A job that made its table saves another one, such as without the rows that were left out.
+      const save = button(job.progress.makes ? "Save as another table" : "Save as table", job.progress.makes ? "secondary" : "", async () => {
         save.disabled = true;
         try {
           const { saved } = await call("changeJob", "save_table", job.number, null, null, null, null, { action_id: actionId, revision: results.revision });
@@ -540,9 +562,10 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           overviewBox,
           ...(job.state === "waiting_for_start" && overview.formats?.length ? [formatChoices(job)] : []),
           ...(job.state === "waiting_for_start" && job.kind === "library_add" ? [collectionChoice(job)] : []),
-          reviewFold, tableLine(job) ?? "",
-          create("div", "job-items-head", create("h4", "", plural(job.total ?? 0, job.items_name ?? ["item", "items"])),
-            stateCounts(counts), failedToggle),
+          reviewFold, ...outputLine(job), tableLine(job) ?? "",
+          create("div", "job-items-head", create("h4", "", job.progress?.makes
+            ? `${plural(job.progress.documents.total, ["document", "documents"])}, and the steps after them` : plural(job.total ?? 0, job.items_name ?? ["item", "items"])),
+            stateCounts(counts, job.progress?.makes), failedToggle),
           itemList, more,
         );
         openDetail(element, () => loadList());

@@ -13,8 +13,8 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import analysis_operations, analysis_results, analysis_tables, classify_documents, document_metadata, extract_metadata
-from earth_explorer import extract_rows, job_names, job_sessions, models, paths, services, speed, tools
+from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, document_metadata, extract_metadata
+from earth_explorer import extract_rows, gather_metrics, job_names, job_sessions, models, paths, services, speed, summarize, tools
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
@@ -75,7 +75,7 @@ async def lifespan(app: FastAPI):
         app.state.library_reconvert = LibraryReconvert(app.state.library_add)
         # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
         app.state.toolbox.worker = app.state.library_add.worker
-        for each in (extract_metadata, classify_documents, extract_rows):
+        for each in (extract_metadata, classify_documents, extract_rows, gather_metrics, summarize):
             analysis_operations.install(each.OPERATION)
         app.state.analysis = AnalysisJobs(app.state.assets, app.state.toolbox.library)
         app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind,
@@ -570,6 +570,14 @@ def job_result(request: Request, reference: str, change: str) -> dict[str, Any]:
         return {"result": analysis_results.one(db, number, change)}
 
 
+@app.get("/api/jobs/{reference}/written")
+def job_written(request: Request, reference: str) -> dict[str, Any]:
+    """The sentences of the document that a job made, each with the passages behind it, also those that were left out."""
+    number = job_number(request, reference)
+    with request.app.state.jobs.catalogue.reading() as db:
+        return {"result": analysis_outputs.written(db, number)}
+
+
 @app.get("/api/jobs/{reference}/evidence/{evidence}")
 def job_evidence(request: Request, reference: str, evidence: str) -> dict[str, Any]:
     """A place in a document that a result points to, with its surroundings."""
@@ -598,6 +606,9 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     elif action == "retry":
         # approval: what the button said, for a job whose Retry sends requests to a model.
         jobs.retry(number, payload.get("approval"))
+    elif action == "write_without":
+        # Without the documents that could not be read, for a job that makes one table or document.
+        request.app.state.analysis.write_without(number, payload.get("approval"))
     elif action in analysis_results.ACTIONS:
         decided = analysis_results.decide(jobs.catalogue, number, action, payload.get("review"))
         return {"result": {**jobs.read(number), "review": decided}}
@@ -607,7 +618,7 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     elif action == "look_again":
         jobs.look_again(number, payload.get("revision"))
     else:
-        raise AppError("Choose start, select, look_again, cancel, stop, resume, retry, accept, reject, undo, reopen, save_table or hide.")
+        raise AppError("Choose start, select, look_again, cancel, stop, resume, retry, write_without, accept, reject, undo, reopen, save_table or hide.")
     return {"result": jobs.read(number)}
 
 

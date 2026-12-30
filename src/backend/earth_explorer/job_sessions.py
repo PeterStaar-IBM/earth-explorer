@@ -75,8 +75,8 @@ def without_key(text: str, headers: dict[str, str]) -> str:
 def read(db: sqlite3.Connection, session_id: str) -> dict[str, Any]:
     """The entries of a session, in their order, and the document and the job that it belongs to."""
     row = FULL_ID.fullmatch(session_id) and db.execute(
-        "SELECT i.job_no, i.ordinal, j.job_id, s.title, s.asset_id, s.number FROM job_items i JOIN jobs j USING (job_no) "
-        "JOIN document_analysis_items d USING (job_no, ordinal) JOIN analysis_sources s ON s.job_no = d.job_no "
+        "SELECT i.job_no, i.ordinal, j.job_id, coalesce(s.title, d.label) AS title, s.asset_id, s.number FROM job_items i JOIN jobs j USING (job_no) "
+        "JOIN document_analysis_items d USING (job_no, ordinal) LEFT JOIN analysis_sources s ON s.job_no = d.job_no "
         "AND s.position = d.position WHERE i.operation_id = ?", (session_id,)).fetchone()
     path = row and file_of(row["job_id"], session_id)
     if not path or not path.exists():
@@ -91,4 +91,4 @@ def read(db: sqlite3.Connection, session_id: str) -> dict[str, Any]:
             if line.strip():
                 entries.append(entry if isinstance(entry, dict) else {"type": "unreadable"})
     return {"id": session_id, "job": row["job_no"], "ordinal": row["ordinal"], "title": row["title"],
-            "asset": f"{row['asset_id'][:8]}_v{row['number']}", "file": str(path.relative_to(paths.home())), "entries": entries}
+            "asset": f"{row['asset_id'][:8]}_v{row['number']}" if row["asset_id"] else None, "file": str(path.relative_to(paths.home())), "entries": entries}

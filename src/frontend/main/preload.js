@@ -64,6 +64,8 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   jobResults: (reference, state, cursor, ordinal) => ipcRenderer.invoke("backend:jobResults", reference, state, cursor, ordinal),
   jobResult: (reference, change) => ipcRenderer.invoke("backend:jobResult", reference, change),
   jobEvidence: (reference, evidence) => ipcRenderer.invoke("backend:jobEvidence", reference, evidence),
+  // The sentences of the document that a job made, with their passages.
+  jobWritten: (reference) => ipcRenderer.invoke("backend:jobWritten", reference),
   jobSession: (session) => ipcRenderer.invoke("backend:jobSession", session),
   // Jobs that ask a model about documents: what they can do, and a new one from { request_id, request, session }.
   analysisOperations: () => ipcRenderer.invoke("backend:analysisOperations"),

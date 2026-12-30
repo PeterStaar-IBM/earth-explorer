@@ -1769,6 +1769,18 @@ def steps_for_model(job: dict[str, Any]) -> dict[str, Any]:
         **({"waits_because": progress["wait_reason"]} if progress["wait_reason"] else {}),
         **({"results": progress["results"]["states"], "documents_to_review": progress["results"]["documents_to_review"]}
            if progress.get("results") else {}),
+        **made_for_model(progress),
+    }
+
+
+def made_for_model(progress: dict[str, Any]) -> dict[str, Any]:
+    """What a job made of many documents, or why it made nothing yet."""
+    made, gap = progress.get("output"), progress.get("gap")
+    return {
+        **({"made": {"outcome": made["outcome"].replace("_", " "), **({"id": made["reference"], "kind": made["kind"], "title": made["title"]}
+                                                                      if "reference" in made else {})}} if made else {}),
+        **({"waits_for_the_user": f"{gap['documents']} documents could not be read, so nothing was written. In Jobs, the user can retry them "
+                                  "or write without them."} if gap else {}),
     }
 
 
@@ -2040,10 +2052,12 @@ async def prepare_analysis_job(box: Toolbox, arguments: dict[str, Any], _notify:
 def analysis_properties(_box: Toolbox) -> dict[str, Any]:
     """What prepare_analysis_job takes, with the operations of this version."""
     offered = list(analysis_operations.OPERATIONS.values())
+    using = [each.name for each in offered if analysis_operations.RESULTS in each.scopes]
     options: dict[str, Any] = {}
     texts = {"type": "string"}
     kinds = {
         "labels": {"type": "array", "items": {"type": "object", "properties": {"name": texts, "means": texts}, "required": ["name", "means"]}},
+        "words": {"type": "array", "items": texts},
         "columns": {"type": "array", "items": {"type": "object", "required": ["name", "type"], "properties": {
             "name": texts, "type": {"type": "string", "enum": list(analysis_operations.TYPES)},
             "unit": {"type": "string", "description": "Of a number, such as % or m"},
@@ -2071,6 +2085,9 @@ def analysis_properties(_box: Toolbox) -> dict[str, Any]:
                 "documents": {"type": "array", "items": {"type": "string"},
                               "description": "Documents, such as ['3f0c1a2b_v1']"},
                 "library": {"type": "boolean", "description": "true for every document of the library"},
+                **({"results": {"type": "object", "properties": {"job": {"type": "integer"}}, "required": ["job"],
+                                "description": "The labels or rows of an earlier job by its number, without reading the documents again. "
+                                               f"Only for {', '.join(using)}"}} if using else {}),
             },
         },
         "options": {"type": "object", "properties": options, "description": "Only what the user asked for"},

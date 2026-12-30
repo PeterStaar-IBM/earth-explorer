@@ -16,7 +16,7 @@ from earth_explorer import editing, extract_metadata
 from earth_explorer.analysis_calls import Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.analysis_results import ROW, ROWS, Found, Kept, keep
-from earth_explorer.document_index import DocumentIndex, PlaceNotFound
+from earth_explorer.document_index import DocumentIndex, PlaceNotFound, PlaceUnclear, quote_pattern
 from earth_explorer.document_windows import Places, lines, windows
 from earth_explorer.printed_numbers import ABOUT, LIMIT, numbers
 from earth_explorer.settings import AppError
@@ -26,6 +26,10 @@ NAME = "extract"
 RESERVED = ("Document", "Notes", "Page", "Document ID", "Result ID")
 # How many problems a model hears of at once.
 SHOWN_PROBLEMS = 12
+# Characters of a name that a model gives in its own words, where a column allows that (own_words).
+LONGEST_NAME = 100
+# Letters right after a number that make it larger, and are no unit.
+MULTIPLIERS = ("k", "K", "M", "B", "G", "T", "bn")
 
 PROMPT = f"""You collect rows of a table from a part of a document. {extract_metadata.DATA}
 Each line is an element of the document: its name, such as e12, and its text; or a row of a table, such as
@@ -115,7 +119,7 @@ def number_of(index: DocumentIndex, column: dict[str, Any], item: Any, place: di
     unit = column.get("unit")
     if one.kind == "limit":
         return None, printed, f"printed as {printed}"
-    if attached and not (unit and same_unit(attached[0], unit)):
+    if attached and not (unit and same_unit(attached[0], unit)) and not (column.get("any_unit") and attached[0] not in MULTIPLIERS):
         return None, printed, f"printed as {printed}"
     if isinstance(other := given.get("unit"), str) and other.strip() and not (unit and same_unit(other, unit)) and unit:
         return None, f"{printed} {other.strip()[:20]}", f"printed in {other.strip()[:20]}: {printed}"
@@ -124,6 +128,38 @@ def number_of(index: DocumentIndex, column: dict[str, Any], item: Any, place: di
             raise PlaceNotFound(f"{printed} is not a whole number, as this column needs.")
         value = int(value)
     return value, printed, f"printed as {printed}" if one.kind == "about" else None
+
+
+def placed(index: DocumentIndex, item: Any, row: dict[str, Any]) -> Any:
+    """Words that a model gives without their place, such as "Unit": "%": they are looked for in the text that the other
+    values of the row name, or in the row and the headers of a cell that they name, and count only when they are there."""
+    if not isinstance(item, str) or re.match(r"\s*e\d+\b", item):
+        return item
+    for other in row.values():
+        at = other.get("at") if isinstance(other, dict) else None
+        handles = [at] if isinstance(at, str) else at
+        if isinstance(handles, list) and handles and all(isinstance(one, str) and ":" not in one for one in handles):
+            return {"at": handles, "quote": item}
+        handle = other if isinstance(other, str) else handles[0] if isinstance(handles, list) and len(handles) == 1 else None
+        if not isinstance(handle, str) or not re.fullmatch(r"\s*e\d+:r\d+c\d+\s*", handle):
+            continue
+        try:
+            table, cell = index.at(handle.strip())
+        except (PlaceNotFound, PlaceUnclear):
+            continue
+        near = [*index.headers(table, cell), *(one for one in table.cells if one.row == cell.row)] if cell else []
+        for one in near:
+            if item.strip() and quote_pattern(item).search(one.text):
+                return {"at": f"{table.handle}:r{one.row}c{one.column}", "quote": item}
+    return item
+
+
+def holds(cell: dict[str, Any], value: dict[str, Any]) -> bool:
+    """Whether the words for a name are those of the value, such as "an accuracy of 86.6 %" for a dataset."""
+    if cell["place"]["kind"] != "text" or value["place"]["kind"] != "text" or value["printed"] not in cell["printed"]:
+        return False
+    return any(path == other and start < last and first < end for path, start, end in cell["place"]["selector"]["spans"]
+               for other, first, last in value["place"]["selector"]["spans"])
 
 
 def value_of(index: DocumentIndex, column: dict[str, Any], item: Any, place: dict[str, Any]) -> dict[str, Any]:
@@ -145,8 +181,14 @@ def value_of(index: DocumentIndex, column: dict[str, Any], item: Any, place: dic
 
 
 async def run(context: Any, unit: Unit) -> dict[str, Any]:
-    options, index, asked = context.request["options"], context.index, [False]
-    columns = {each["name"].casefold(): each for each in options["columns"]}
+    options = context.request["options"]
+    return await collect(context, unit, options["columns"], options["instruction"])
+
+
+async def collect(context: Any, unit: Unit, wanted: list[dict[str, Any]], instruction: str | None) -> dict[str, Any]:
+    """The rows of one window, with these columns."""
+    index, asked = context.index, [False]
+    columns = {each["name"].casefold(): each for each in wanted}
     places = Places(index, unit.selector["own"], unit.selector["before"])
 
     def read(text: str) -> dict[str, Any]:
@@ -159,27 +201,41 @@ async def run(context: Any, unit: Unit) -> dict[str, Any]:
         for number, row in enumerate(given, 1):
             cells: list[dict[str, Any]] = []
             lost: list[str] = []
+            named: dict[str, Any] | None = None
             for name, item in row.items():
                 if item in (None, "", [], {}):
                     continue
                 column = columns.get(" ".join(str(name).split()).casefold())
                 if not column:
-                    raise Unusable(f"There is no column {str(name)[:60]}. They are {', '.join(each['name'] for each in options['columns'])}.")
+                    raise Unusable(f"There is no column {str(name)[:60]}. They are {', '.join(each['name'] for each in wanted)}.")
+                if column["type"] == "text":
+                    item = placed(index, item, row)
                 try:
                     place = places.find(item, first=column["type"] == "text")
                     cells.append({"column": column["name"], **value_of(index, column, item, place), "place": place})
                 except PlaceNotFound as error:
+                    said = " ".join(str(item.get("quote") or "" if isinstance(item, dict) else item).split())
+                    if column.get("own_words") and 0 < len(said) <= LONGEST_NAME and not re.match(r"e\d+\b", said):
+                        named = {"column": column["name"], "value": said, "printed": said, "note": "in the model's words"}
+                        continue
                     wrong.append(f"row {number}, {column['name']}: {error}")
                     lost.append(column["name"])
+            value = next((cell for cell in cells if columns[cell["column"].casefold()]["type"] == "number"), None)
+            if named and value:  # It has the place of the value that it names.
+                cells.append({**named, "place": value["place"]})
+            for cell in [cell for cell in cells if value and columns[cell["column"].casefold()].get("not_value") and holds(cell, value)]:
+                wrong.append(f"row {number}, {cell['column']}: these words are the value itself.")
+                cells.remove(cell)
+                lost.append(cell["column"])
             there = {cell["column"] for cell in cells}
-            missing = [each["name"] for each in options["columns"] if each["required"] and each["name"] not in there]
+            missing = [each["name"] for each in wanted if each["required"] and each["name"] not in there]
             if cells and missing and not lost:
                 wrong.append(f"row {number} has no {missing[0]}, which every row needs: add it, or leave out the row.")
             if not cells or missing:
                 left_out += bool(cells or lost)
                 continue
             if any(places.is_own(cell["place"]) for cell in cells):
-                order = [each["name"] for each in options["columns"]]
+                order = [each["name"] for each in wanted]
                 rows.append({"cells": sorted(cells, key=lambda cell: order.index(cell["column"])), "lost": lost})
         if wrong and not asked[0]:
             asked[0] = True
@@ -190,8 +246,8 @@ async def run(context: Any, unit: Unit) -> dict[str, Any]:
     kinds = {"text": "text", "number": "number", "integer": "whole number", "boolean": "yes or no"}
     about = "\n".join(
         f"- {each['name']} ({kinds[each['type']]}{', in ' + each['unit'] if each['unit'] else ''}{', every row needs it' if each['required'] else ''})"
-        f"{': ' + each['means'] if each['means'] else ''}" for each in options["columns"])
-    more = f"\n\nWhich rows, and what else the user asks: {options['instruction']}" if options["instruction"] else ""
+        f"{': ' + each['means'] if each['means'] else ''}" for each in wanted)
+    more = f"\n\nWhich rows, and what else the user asks: {instruction}" if instruction else ""
     selector = unit.selector
     title = " ".join(str(context.source["title"]).split())[:300]
     head = [f"The document: {title}"]

@@ -54,7 +54,7 @@ LOOK_EVERY = 1.0
 # How long a model item may take in all, unless its kind says otherwise.
 DEADLINE = 3600.0
 # How long Resume waits for the items of a Stop to end.
-SETTLE = 5.0
+SETTLE = 20.0
 LEASE = timedelta(minutes=10)
 WAIT_FOR_START = timedelta(hours=24)
 # A file that stops the worker this many times fails.
@@ -134,6 +134,9 @@ class Kind:
     deadline: float = DEADLINE
     # False while an item waits for another item of its job, such as a copy of a file for its first copy.
     ready: Callable[[sqlite3.Connection, int, int], bool] = lambda db, job_no, ordinal: True
+    # When an item ended or a job goes on, in the same transaction and before the job is looked at: ends items that can
+    # never be ready, so that no job waits for ever.
+    settle: Callable[[sqlite3.Connection, int], None] | None = None
     # What the overview shows besides the counts, for the API and the model.
     overview: Callable[[sqlite3.Connection, int], dict[str, Any]] = lambda db, job_no: {}
     # Ends an item that runs, such as by ending the worker. Called from another thread.
@@ -582,7 +585,9 @@ class Jobs:
         self.end_if_finished(db, item.job_no)
 
     def end_if_finished(self, db: sqlite3.Connection, job_no: int) -> None:
-        state = db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()[0]
+        state, kind = db.execute("SELECT state, kind FROM jobs WHERE job_no = ?", (job_no,)).fetchone()
+        if (known := self.kinds.get(kind)) and known.settle:
+            known.settle(db, job_no)
         if state != "running":
             pages.raise_revision(db, "jobs")
             return
@@ -919,6 +924,8 @@ class Jobs:
                 raise AppError(f"Job #{job_no} has no {' or '.join(states)} items.")
             if count:
                 change_job(db, job_no, state="running", ended=None, message=None)
+                if kind and kind.settle:
+                    self.end_if_finished(db, job_no)
             return count
 
         count = self.catalogue.write(change)

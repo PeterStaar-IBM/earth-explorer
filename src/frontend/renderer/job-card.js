@@ -1,6 +1,6 @@
 // A job in the chat: its overview with Start and Cancel, then one line that follows it, and one line at its end.
 // The card asks the backend once a second while the job scans, and every 2 seconds after that, until it ends.
-const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel } = (() => {
+const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText } = (() => {
   const SCANNING_MS = 1000;
   const WAITING_MS = 2000;
   // After a question to the backend that failed.
@@ -35,8 +35,36 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
   const sawOverview = (job) => overviews.get(job.number) === job.revision;
 
   // "Retry 3 documents · up to 24 requests"
-  function retryLabel({ documents, calls }) {
-    return `Retry ${plural(documents, ["document", "documents"])} · ${calls ? `up to ${plural(calls, ["request", "requests"])}` : "no new requests"}`;
+  // steps: those that put documents together, and failed themselves.
+  function retryLabel({ documents, steps = 0, calls }) {
+    const what = [...(documents || !steps ? [plural(documents, ["document", "documents"])] : []), ...(steps ? [plural(steps, ["step", "steps"])] : [])];
+    return `Retry ${what.join(" and ")} · ${callsText(calls)}`;
+  }
+
+  const callsText = (calls) => (calls ? `up to ${plural(calls, ["request", "requests"])}` : "no new requests");
+
+  // "Write without 2 documents · up to 24 requests", for a job that makes one thing from many documents.
+  function gapLabel({ documents, calls }) {
+    return `Write without ${plural(documents, ["document", "documents"])} · ${callsText(calls)}`;
+  }
+
+  // What a job made of many documents: "from 25 of 27 documents, 2 could not be read". null when it makes nothing.
+  function madeText({ makes, output, gap }) {
+    if (!makes) {
+      return null;
+    }
+    if (!output) {
+      return gap ? `Nothing is written yet: ${plural(gap.documents, ["document", "documents"])} could not be read. Retry, or write without ${
+        gap.documents === 1 ? "it" : "them"}.` : "";
+    }
+    const { used, none, failed, left_out: leftOut = 0 } = output.notes;
+    const read = used + none + failed;
+    if (output.outcome === "no_results") {
+      return leftOut ? "Nothing that it wrote could be confirmed in the documents, so nothing was made." : "Nothing was found, so nothing was made.";
+    }
+    return [`from ${used.toLocaleString("en")} of ${plural(read, ["document", "documents"])}`,
+      ...(failed ? [`${failed.toLocaleString("en")} could not be read`] : []),
+      ...(leftOut ? [`${plural(leftOut, ["sentence", "sentences"])} left out`] : [])].join(", ");
   }
 
   // The end of a job that read documents with a model: "Extract references · Basins: 25 of 27 documents done, 2 failed."
@@ -49,6 +77,11 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
     }
     if (!total) {
       return `${job.title}: there is nothing to read. /jobs show ${job.number} says why.`;
+    }
+    if (job.progress.makes) {
+      const { output } = job.progress;
+      const text = madeText(job.progress);
+      return `${job.title}: ${output?.title ? `made “${output.title}” ${text}.` : text || `it could not be finished. /jobs show ${job.number} says why.`}`;
     }
     const left = total - done - failed - review;
     const pending = job.progress.results?.states.pending ?? 0;
@@ -166,9 +199,10 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
       await update();
     }
 
-    async function retry(job) {
+    // action: retry, or write_without. approval: what its button says.
+    async function goOn(job, action, approval) {
       try {
-        await call("changeJob", "retry", number, job.revision, null, null, job.retry);
+        await call("changeJob", action, number, job.revision, null, null, approval);
       } catch (error) {
         bubble.append(create("p", "form-error", error.message));
         return;
@@ -185,7 +219,12 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
     }
 
     // The documents that the job made or changed belong to this session, as for web pages that a model read.
-    async function recordAssets() {
+    async function recordAssets(job) {
+      const made = job.progress?.output;
+      if (made?.id) {
+        await record({ type: "asset", action: made.version > 1 ? "updated" : "created", id: made.id, version: made.version, title: made.title,
+          ...(made.kind === "document" ? { document: true } : {}) });
+      }
       let cursor = null;
       do {
         const page = await call("jobItems", number, "done", cursor);
@@ -213,7 +252,8 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
           ...(added && onLibrary ? [button("Show in Library", "text-button", () => onLibrary())] : []),
           button(job.progress?.results ? "Show the results" : "Details", "text-button", () => onShow(number)),
           // The button says what the click approves, and the click sends exactly that.
-          ...(job.retry ? [button(retryLabel(job.retry), "text-button", () => retry(job))] : [])),
+          ...(job.retry ? [button(retryLabel(job.retry), "text-button", () => goOn(job, "retry", job.retry))] : []),
+          ...(job.progress?.gap ? [button(gapLabel(job.progress.gap), "text-button", () => goOn(job, "write_without", job.progress.gap))] : [])),
       ];
       bubble.append(...ending);
       if (quiet) {
@@ -224,7 +264,7 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
         new Notification("Earth Explorer", { body: text });
       }
       // After the documents are in the session, so that a view that loads them again shows where they are used.
-      recordAssets().catch(() => {}).finally(() => onEnd(job));
+      recordAssets(job).catch(() => {}).finally(() => onEnd(job));
     }
 
     function draw(job) {
@@ -286,9 +326,9 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
     return { stop: () => clearTimeout(timer), follow };
   }
 
-  return { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel };
+  return { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel };
+  module.exports = { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText };
 }

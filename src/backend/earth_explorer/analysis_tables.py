@@ -39,6 +39,12 @@ def results_of(db: sqlite3.Connection, job_no: int) -> list[dict[str, Any]]:
             for row in sorted(rows, key=lambda one: (one["ordinal"], *analysis_results.place_of(one["field"])))]
 
 
+def licenses_of(db: sqlite3.Connection, job_no: int) -> str:
+    return "; ".join(each[0] for each in db.execute(
+        "SELECT DISTINCT a.license FROM analysis_sources s JOIN assets a USING (asset_id) WHERE s.job_no = ? AND a.license != '' "
+        "ORDER BY a.license", (job_no,)))
+
+
 def saved(assets: Any, job_no: int, action_id: str) -> dict[str, Any] | None:
     """The table that this click made before."""
     found = assets.saved_by(action_id)
@@ -76,10 +82,9 @@ def save(assets: Any, job_no: int, wanted: Any) -> dict[str, Any]:
             if type(seen) is not int or seen != analysis_results.revision_now(db, job_no):
                 raise AppError("The results changed since you saw them. Look at them again.")
             results = results_of(db, job_no)
-            items = db.execute("SELECT ordinal, state FROM job_items WHERE job_no = ? ORDER BY ordinal", (job_no,)).fetchall()
-            licenses = [each[0] for each in db.execute(
-                "SELECT DISTINCT a.license FROM analysis_sources s JOIN assets a USING (asset_id) WHERE s.job_no = ? AND a.license != '' "
-                "ORDER BY a.license", (job_no,))]
+            items = db.execute("SELECT ordinal, state FROM job_items JOIN document_analysis_items USING (job_no, ordinal) "
+                               "WHERE job_no = ? AND part = 'read' ORDER BY ordinal", (job_no,)).fetchall()
+            licenses = licenses_of(db, job_no)
         columns, rows = operation.table(json.loads(row["request"]), results)
         if not rows:
             raise AppError("Nothing was found, so there is no table to save.")
@@ -95,5 +100,5 @@ def save(assets: Any, job_no: int, wanted: Any) -> dict[str, Any]:
         } for item in items]
         asset, version = assets.add_table(
             (title or job["name"] or job["title"]).strip()[:200], columns, checked_rows(columns, rows), {"type": "analysis"},
-            "; ".join(licenses), job_item=action_id, sources=sources)
+            licenses, job_item=action_id, sources=sources)
     return {"table": f"{asset['id'][:8]}_v{version['number']}", "id": asset["id"], "title": asset["title"], "rows": version["rows"]}
