@@ -17,6 +17,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any
 
+from earth_explorer import speed
 from earth_explorer.formats import GROUP_OF, PAGES
 
 # The folder that has the package earth_explorer, so that python -m earth_explorer.converter finds it.
@@ -51,6 +52,8 @@ class WorkerStopped(ConversionFailed):
 def worker_environment() -> dict[str, str]:
     kept = {name: value for name, value in os.environ.items() if name in KEPT_VARIABLES or name.startswith(KEPT_PREFIXES)}
     # The models come from the folder that setup filled: the worker never downloads them.
+    # As many threads as /settings gives the jobs, unless the environment says otherwise. Read when a worker starts.
+    kept.setdefault("OMP_NUM_THREADS", str(speed.SpeedFile()().threads))
     return {**kept, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
 
 

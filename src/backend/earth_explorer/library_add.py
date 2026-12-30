@@ -477,6 +477,13 @@ def approve_resend(table: str, db: sqlite3.Connection, job_no: int) -> None:
     """, (job_no, job_no))
 
 
+def lane_of(kind: str) -> str:
+    """The lane of an item, from its route (Kind.lane). A link runs beside the conversions; a second copy in the same job
+    waits for its first copy (ready)."""
+    return (f"(SELECT CASE k.route WHEN 'service' THEN 'service' WHEN 'link' THEN 'default' ELSE 'worker' END "
+            f"FROM {kind}_items k WHERE k.job_no = i.job_no AND k.ordinal = i.ordinal)")
+
+
 def restore_publication(db: sqlite3.Connection, row: sqlite3.Row) -> bool:
     """Restore the result of a committed conversion without reading or sending the original again."""
     receipt = db.execute("SELECT asset_id, number FROM storage_operations WHERE job_item = ? AND state = 'committed'",
@@ -548,7 +555,7 @@ class LibraryAdd:
         # The jobs whose engine imported in a new process: checked once for each job.
         self.engine_checked: set[tuple[str, int]] = set()
         self.kind = Kind(
-            KIND, "Add to the library", ("file", "files"), self.plan, self.run, lane=self.lane, overview=self.overview,
+            KIND, "Add to the library", ("file", "files"), self.plan, self.run, lane=lane_of(KIND), overview=self.overview,
             stop=self.stop, worker=self.worker_of, dry_run=self.dry_run, describe_items=self.describe_items,
             select=self.select, ready=self.ready, restore_result=restore_publication,
             before_retry=partial(self.before_retry, "library_add"),
@@ -975,13 +982,6 @@ class LibraryAdd:
     def item_row(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> sqlite3.Row:
         return db.execute("SELECT * FROM library_add_items WHERE job_no = ? AND ordinal = ?", (job_no, ordinal)).fetchone()
 
-    def lane(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
-        """A link runs beside the conversions. A second copy in the same job waits for its first copy (ready)."""
-        row = self.item_row(db, job_no, ordinal)
-        if row["route"] == "service":
-            return "service"
-        return "default" if row["route"] == "link" else "worker"
-
     @staticmethod
     def first_copy(db: sqlite3.Connection, row: sqlite3.Row) -> sqlite3.Row | None:
         """For a second copy of a file in the same job: the first copy, which becomes its document. A link to a
@@ -1352,7 +1352,7 @@ class LibraryReconvert:
         self.assets = adding.assets
         self.kind = Kind(
             RECONVERT, "Convert again", ("document", "documents"), self.plan, self.run,
-            lane=self.lane, overview=self.overview, stop=adding.stop,
+            lane=lane_of(RECONVERT), overview=self.overview, stop=adding.stop,
             worker=self.worker_of, describe_items=self.describe_items, restore_result=restore_publication,
             before_retry=partial(adding.before_retry, RECONVERT),
             progress=partial(job_progress, "library_reconvert_items",
@@ -1409,7 +1409,8 @@ class LibraryReconvert:
                 results.append((row["ordinal"], "skipped", "unreadable", str(error)[:300], None, None, None, None))
                 continue
             with jobs.catalogue.reading() as db:
-                acquired = db.execute("SELECT original_sha256 FROM acquisitions WHERE asset_id = ? AND number = ?",
+                acquired = db.execute(f"SELECT q.original_sha256 FROM versions v JOIN acquisitions q ON q.asset_id = v.asset_id "
+                                      f"AND q.number = {sources.origin_number('v.asset_id', 'v.number')} WHERE v.asset_id = ? AND v.number = ?",
                                       (row["asset_id"], row["number"])).fetchone()
             known = acquired[0] if acquired else None
             if sha256 != known:
@@ -1487,11 +1488,6 @@ class LibraryReconvert:
                     "version": row["result_number"], "outcome": "version"} if row["result_number"] else {}),
             }
         return described
-
-    def lane(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
-        row = db.execute("SELECT route FROM library_reconvert_items WHERE job_no = ? AND ordinal = ?",
-                         (job_no, ordinal)).fetchone()
-        return "service" if row and row["route"] == "service" else "worker"
 
     def worker_of(self, db: sqlite3.Connection, job_no: int, ordinal: int) -> str:
         row = db.execute("SELECT route FROM library_reconvert_items WHERE job_no = ? AND ordinal = ?",

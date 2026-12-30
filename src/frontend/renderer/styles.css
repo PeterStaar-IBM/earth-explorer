@@ -379,6 +379,10 @@ body {
   font-size: 0.8rem;
 }
 
+#model-tasks .thinking select {
+  width: 14rem;
+}
+
 .thinking select,
 .job-kind {
   width: 9.5rem;
@@ -1228,6 +1232,81 @@ body {
   font-size: inherit;
 }
 
+/* The contents of a document: its headings, each below the one that it is under. */
+.contents-list,
+.contents-list ol {
+  margin: 0;
+  padding-left: 1.1rem;
+  list-style: none;
+}
+
+.contents-list {
+  padding-left: 0;
+}
+
+.contents-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.1rem 0;
+}
+
+.page button.text-button.contents-link {
+  padding: 0;
+  font-size: inherit;
+  text-align: left;
+}
+
+.contents-page {
+  font-variant-numeric: tabular-nums;
+}
+
+.part-section {
+  max-width: 46rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The contents before and after a job that repairs headings, next to each other. */
+.level-head {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.level-rows {
+  width: 100%;
+}
+
+.table-scroller .level-rows td {
+  max-width: none;
+  white-space: normal;
+  vertical-align: top;
+}
+
+.level-rows .level-line {
+  color: var(--muted);
+}
+
+.level-rows .level-number {
+  display: inline-block;
+  min-width: 1.2rem;
+  font-size: 0.75em;
+}
+
+.level-rows tr.changed .level-line {
+  color: inherit;
+}
+
+.level-rows tr.changed td:nth-child(3) .level-line {
+  color: var(--accent);
+}
+
+.level-rows.only-changed tbody tr:not(.changed) {
+  display: none;
+}
+
 /* A picture or a table of a document on its own, below its bar. */
 .part-actions {
   display: inline-flex;
@@ -1909,6 +1988,124 @@ code.row-id {
   margin: 0.25rem 0;
 }
 
+/* What an analysis found: a field, its value before and after, and what to do with it. */
+.analysis-results {
+  margin-bottom: 1.2rem;
+}
+
+.result-document {
+  margin-bottom: 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #0a1426;
+  padding: 0.6rem 0.9rem;
+}
+
+.result-document h5 {
+  margin: 0 0 0.3rem;
+  font-size: 0.95rem;
+}
+
+.result-change {
+  display: grid;
+  grid-template-columns: 8.5rem minmax(0, 1fr) auto;
+  gap: 0.3rem 0.9rem;
+  border-top: 1px solid var(--border);
+  padding: 0.45rem 0;
+}
+
+.result-change p {
+  margin: 0.2rem 0 0;
+}
+
+.result-field {
+  color: var(--muted);
+}
+
+.result-value,
+.result-before {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.result-item {
+  margin-bottom: 0.3rem;
+}
+
+.result-before {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+/* The document kept its value, so what was found is the paler one. */
+.result-before.kept {
+  color: inherit;
+  text-decoration: none;
+}
+
+.result-before.kept + .result-value {
+  color: var(--muted);
+}
+
+.result-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.15rem;
+  max-width: 9rem;
+}
+
+.result-places {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0 0.5rem;
+  max-height: 6rem;
+  overflow: auto;
+}
+
+.result-place {
+  margin: 0.4rem 0 0;
+  border-left: 3px solid var(--border);
+  padding-left: 0.7rem;
+  white-space: pre-line;
+  user-select: text;
+}
+
+.job-session details {
+  margin: 0.15rem 0;
+}
+
+.job-session pre {
+  margin: 0.2rem 0 0.6rem;
+  max-height: 24rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.5rem 0.7rem;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.job-session .session-attempt {
+  margin: 0.6rem 0 0.2rem;
+  font-weight: 600;
+}
+
+.result-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-0);
+  padding: 0.5rem 0;
+}
+
+.result-actions[hidden] {
+  display: none;
+}
+
 .job-items-head {
   display: flex;
   align-items: baseline;
@@ -1928,19 +2125,181 @@ code.row-id {
   font-size: 0.75rem;
 }
 
-.document-thumb.job-mark.done {
-  color: #7ee2a8;
+/* Grey: queued. Blue: in progress. Green: done. Red: failed. Yellow: needs a look. */
+.job-mark,
+.job-state {
+  --state: #7d8fb0;
 }
 
-.document-thumb.job-mark.running {
+.job-mark.running,
+.job-state.running {
+  --state: #4fc3ff;
+}
+
+.job-mark.done,
+.job-state.done {
+  --state: #4fd18b;
+}
+
+.job-mark.failed,
+.job-mark.done_with_errors,
+.job-state.failed {
+  --state: #ff7b6b;
+}
+
+.job-mark.needs_review,
+.job-state.needs_review {
+  --state: #f2c14e;
+}
+
+.document-thumb.job-mark:is(.done, .running, .failed, .done_with_errors, .needs_review, .waiting, .planned, .retry_wait, .waiting_for_start) {
+  border-color: var(--state);
+  background: color-mix(in srgb, var(--state) 20%, transparent);
+  color: var(--state);
+}
+
+.document-thumb.job-mark:is(.waiting, .planned, .retry_wait, .waiting_for_start) {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--state) 8%, transparent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .job-item .document-thumb.job-mark.running {
+    animation: job-working 1.6s ease-in-out infinite alternate;
+  }
+}
+
+@keyframes job-working {
+  to {
+    background: color-mix(in srgb, var(--state) 45%, transparent);
+  }
+}
+
+.job-item-reason {
+  color: #ffb3a7;
+}
+
+.job-states {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0.2rem 1rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.job-state::before {
+  content: "";
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-right: 0.4rem;
+  border-radius: 2px;
+  background: var(--state);
+}
+
+.job-item .document-extra {
+  grid-column: 2 / -1;
+  border: 0;
+  padding: 0;
+}
+
+/* Result and Session next to each other. One that is open takes the whole line. */
+.job-folds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.6rem;
+}
+
+.job-fold[open] {
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.job-fold > summary,
+.job-review > summary {
+  width: fit-content;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.job-review,
+.job-tables {
+  margin-top: 1rem;
+}
+
+.job-tables {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 0.8rem;
+}
+
+.result-label {
+  padding: 0.05rem 0.5rem;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
   color: var(--accent);
 }
 
-.document-thumb.job-mark.failed,
-.document-thumb.job-mark.needs_review,
-.document-thumb.job-mark.done_with_errors,
-.job-item-reason {
-  color: #ffb3a7;
+.result-label.unclear {
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.result-labels p {
+  margin: 0.3rem 0;
+}
+
+.result-rows {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.result-rows td {
+  padding: 0.3rem 0.6rem;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+.result-rows td .model-detail {
+  margin: 0.1rem 0 0;
+}
+
+.result-rows tr.rejected td,
+.result-labels.rejected > p {
+  opacity: 0.5;
+}
+
+.written-statement p,
+.result-note p {
+  margin: 0.3rem 0;
+}
+
+.written-statement:not(.supported) > p:first-child {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+
+.job-output {
+  margin: 0.6rem 0;
+}
+
+.analysis-lines .model-detail {
+  margin: 0.3rem 0 0.8rem;
+}
+
+.analysis-lines textarea {
+  display: block;
+  width: 100%;
+  font: inherit;
+}
+
+.job-fold .analysis-results,
+.job-fold .job-session {
+  margin: 0.4rem 0 0.8rem;
 }
 
 .job-item.waiting .document-title,
@@ -2313,6 +2672,46 @@ code.row-id {
   margin: 0.2rem 0 0.1rem;
 }
 
+.job-sessions {
+  margin-top: 0.5rem;
+  font-size: 0.9rem;
+}
+
+.job-sessions > summary {
+  width: fit-content;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.job-sessions-list {
+  max-height: 32rem;
+  overflow-y: auto;
+  margin: 0.3rem 0;
+}
+
+.job-session-row > summary {
+  padding: 0.2rem 0;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.job-session-row .job-mark {
+  color: var(--state);
+}
+
+.job-session-box {
+  max-height: 22rem;
+  overflow-y: auto;
+  margin: 0.2rem 0 0.6rem;
+  border-left: 2px solid var(--border);
+  padding-left: 0.7rem;
+}
+
+.job-session-box pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .job-card .job-end {
   margin-top: 0.45rem;
 }
@@ -2354,4 +2753,19 @@ code.row-id {
   padding: 0;
   background: none;
   border: none;
+}
+
+/* Descriptions of pictures and tables */
+.result-picture {
+  display: block;
+  max-width: 100%;
+  max-height: 90px;
+  margin-top: 4px;
+  object-fit: contain;
+  background: #fff;
+}
+
+.part-description {
+  max-width: 70ch;
+  overflow-wrap: anywhere;
 }

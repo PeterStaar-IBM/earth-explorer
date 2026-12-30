@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from collections import defaultdict
 from pathlib import Path
 from unittest import mock
 
@@ -674,6 +675,31 @@ class StoreTest(unittest.TestCase):
                 "INSERT INTO versions (asset_id, number, created, folder, bytes, state) "
                 "VALUES ('nothing', 1, 'x', 'x', 0, 'live')"))
         self.store = AssetStore()
+
+    def test_tables_can_come_from_an_analysis(self):
+        """Migration 22 makes assets, recipes and analysis_changes again: a table with its recipe stays as it was."""
+        self.store.close()
+        self.home = Path(tempfile.mkdtemp(dir=HOMES))
+        environment = mock.patch.dict(os.environ, {"EARTH_EXPLORER_HOME": str(self.home)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        first = [migration for migration in database.migrations() if migration[0] <= 21]
+        # Migration 24 brings the edits of documents, which every asset is read with.
+        read = assets_module.grouped
+        with mock.patch.object(database, "migrations", return_value=first), mock.patch.object(
+                assets_module, "grouped", lambda db, table, *more: defaultdict(list) if table == "document_edits" else read(db, table, *more)):
+            old = AssetStore()
+            made = old.create_table("Mine", [{"name": "a", "type": "choice", "options": ["x", "y"]}])["reference"]
+            changed = old.save_edit(made, [{"name": "a", "type": "choice", "options": ["x", "y"]}], [["x"]])["reference"]
+            before = old.resolve(changed)
+            old.close()
+        self.store = AssetStore()
+        self.assertEqual(self.store.resolve(changed), before)
+        with self.store.catalogue.reading() as db:
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            indexes = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        self.assertLessEqual({"assets_short_id", "assets_origin", "assets_by_update", "analysis_changes_by_state", "analysis_changes_by_value"}, indexes)
+        self.store.catalogue.write(lambda db: (db.execute("UPDATE assets SET origin_type = 'analysis'"), db.execute("UPDATE recipes SET type = 'analysis'")))
 
     def test_old_conversions_get_their_pipeline_where_it_is_certain(self):
         """Migration 12 records how versions were made. For the conversions from before, it fills the pipeline only

@@ -8,7 +8,6 @@ from datetime import date
 import json
 import os
 import re
-from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -19,9 +18,10 @@ from uuid import uuid4
 
 import httpx
 
-from earth_explorer import paths, screen_context
+from earth_explorer import paths, screen_context, services
+from earth_explorer.model_slots import Endpoint, slots
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
-from earth_explorer.tools import Toolbox
+from earth_explorer.tools import Question, Toolbox, save_edits
 from earth_explorer.trace import listening, trace_entry
 
 LOCAL_SERVERS = (
@@ -31,6 +31,8 @@ LOCAL_SERVERS = (
 FIELDS = ("name", "url", "model", "api_key")
 # Settings that only the file has, not the Models panel. The panel keeps them when it changes a server.
 FILE_FIELDS = ("vision",)
+# The most requests that one server can be given at the same time.
+MOST_PARALLEL = 1000
 # The thinking levels in models.yaml, and what servers expect as reasoning_effort.
 # "on" has no value of its own: it is what a model does when nothing is sent.
 EFFORTS = {
@@ -65,9 +67,11 @@ SYSTEM_PROMPT = (
     "markers. The markers come with the outline of the area, so you don't need to show it separately.\n"
     "- Regions such as basins, deltas or mountain ranges often have no border to search in. Then search "
     "the districts they cover, all in one call, and tell the user which districts you used.\n"
+    "- To show a table on the globe, use show_markers. If it has no locations, say so.\n"
     "- For everything within a distance of a place, use find_features with near and radius_km.\n"
     "- Search results are saved as tables. Use query_tables to read them, to filter or calculate, and to make "
-    "a new table from them. Only put values in a table that the user gave or that a tool returned.\n"
+    "a new table from them. When the user asks to change a table, save it with replaces: a new version of the same table, "
+    "not another one. Only put values in a table that the user gave or that a tool returned.\n"
     "- For anything in Wikidata that is not a place on the map, such as geological periods, use query_wikidata: "
     "look up ids with find, then write a SPARQL query. If the user gives a SPARQL query, run it.\n"
     "- To answer from the web, search with search_web, then read the best pages with read_webpage. Tables on a "
@@ -113,6 +117,8 @@ class Server:
     detected: bool = False
     # Models that can see images, as models.yaml says: all models of the server (True), or these.
     vision: bool | tuple[str, ...] = False
+    # How many requests of jobs it gets at the same time, as models.yaml says. None: see endpoint_of.
+    parallel: int | None = None
 
     def sees_images(self, model: str) -> bool:
         return self.vision is True or (isinstance(self.vision, tuple) and model in self.vision)
@@ -146,7 +152,7 @@ def models_file() -> Path:
 def parse_server(entry: Any, where: str) -> Server:
     if not isinstance(entry, dict):
         raise ModelError(f"{where} needs a name and a URL.")
-    unknown = [str(key) for key in entry if key not in FIELDS + FILE_FIELDS]
+    unknown = [str(key) for key in entry if key not in (*FIELDS, *FILE_FIELDS, "parallel")]
     if unknown:
         raise ModelError(f"{where} has an unknown setting: {', '.join(unknown)}.")
     for field in FIELDS:
@@ -171,7 +177,39 @@ def parse_server(entry: Any, where: str) -> Server:
         raise ModelError(f"{where} has an API key with unsupported characters.")
     model = entry.get("model")
     return Server(name, url, model.strip() if model else None, key, variable[1] if variable else None,
-                  vision=parse_vision(entry.get("vision", False), where))
+                  vision=parse_vision(entry.get("vision", False), where), parallel=parse_parallel(entry.get("parallel"), where))
+
+
+def parse_parallel(value: Any, where: str) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or not 1 <= value <= MOST_PARALLEL:
+        raise ModelError(f"{where} needs a whole number from 1 to {MOST_PARALLEL} for parallel.")
+    return value
+
+
+def runs_here(server: Server, model: str) -> bool:
+    """Whether a model runs on this computer, so that what it reads stays here. Ollama passes a model whose name ends
+    in "cloud" on to its own servers, though its address is this computer's."""
+    return services.on_this_computer(server.url) and not model.lower().endswith("cloud")
+
+
+def endpoint_of(server: Server, model: str) -> Endpoint:
+    """The places at a server for a model (model_slots.py): one request of jobs at a time on this computer, and
+    elsewhere as many as there are agents, unless models.yaml says otherwise. Ollama's cloud models don't use the
+    places of the models on this computer."""
+    here = runs_here(server, model)
+    host, port = server.address
+    key = f"{host}:{port}" + (" cloud" if not here and services.on_this_computer(server.url) else "")
+    return Endpoint(key, server.name, here, server.parallel or (1 if here else None))
+
+
+def sees_images(server: Server, model: str) -> bool | None:
+    """Whether a model sees images: models.yaml says so, or the server says what the model can do. None: nobody says."""
+    if server.sees_images(model):
+        return True
+    abilities = known_abilities.get((server.url, model))
+    return "vision" in abilities["modes"] if abilities else None
 
 
 def parse_vision(value: Any, where: str) -> bool | tuple[str, ...]:
@@ -244,6 +282,148 @@ def stopped_note(steps: int) -> str:
             "tool_steps in models.yaml.")
 
 
+@dataclass(frozen=True)
+class Task:
+    """Something that the app asks a model for by itself, for which /model can choose another model than the chat's."""
+    title: str
+    about: str
+    # The parts of a task that can have a model each, such as read and write.
+    roles: tuple[str, ...] = ()
+
+
+# The tasks that this version has. Each operation of the analysis jobs adds its own.
+TASKS = {
+    "name_jobs": Task("Name jobs", "Only a model on this computer, as it sees file names."),
+}
+# The model of the chat that asks, or for a job without a chat, the model in use.
+CHAT = "chat"
+
+
+@dataclass(frozen=True)
+class TaskModel:
+    server: Server
+    model: str
+    name: str
+    level: str | None
+    # Why this model: task, default (of all tasks) or chat.
+    reason: str
+
+
+def parse_choice(value: Any, where: str) -> tuple[str, str | None]:
+    """A model in tasks: its name, or its name and how much it thinks."""
+    model, level = (value.get("model"), value.get("thinking")) if isinstance(value, dict) else (value, None)
+    if not isinstance(model, str) or not model.strip() or (isinstance(value, dict) and set(value) - {"model", "thinking"}):
+        raise ModelError(f"{where} in tasks needs the name of a model, or model and thinking.")
+    if level is not None and (not isinstance(level, str) or level not in EFFORTS):
+        raise ModelError(f"{where} in tasks has an unknown thinking level. Use one of {', '.join(EFFORTS)}, in quotes.")
+    return model.strip(), level
+
+
+def task_choices(document: dict[str, Any]) -> dict[tuple[str, str | None], tuple[str, str | None]]:
+    """The models chosen in tasks, by task and role: {("default", None): ("chat", None), …}."""
+    saved = document.get("tasks") or {}
+    if not isinstance(saved, dict):
+        raise ModelError("tasks needs a model for each task.")
+    choices = {}
+    for task, value in saved.items():
+        roles = TASKS[task].roles if task in TASKS else ()
+        if roles and isinstance(value, dict) and not set(value) & {"model", "thinking"}:
+            unknown = [str(role) for role in value if role not in roles]
+            if unknown:
+                raise ModelError(f"{task} in tasks has an unknown part: {', '.join(unknown)}.")
+            choices |= {(task, role): parse_choice(choice, f"{task}, {role}") for role, choice in value.items()}
+        else:
+            choices[str(task), None] = parse_choice(value, str(task))
+    return choices
+
+
+def resolve_task(document: dict[str, Any], task: str, role: str | None = None, chat: str | None = None) -> TaskModel | None:
+    """The model for a task: chosen for its role, for the task, or for all tasks, and else the model of the chat (chat,
+    or the model in use). None when that leads to no model. A chosen model that is gone is an error: another one is
+    never taken in its place."""
+    servers, active = parse_document(document)
+    choices = task_choices(document)
+    name, level, reason = CHAT, None, "chat"
+    for key, why in (((task, role), "task"), ((task, None), "task"), (("default", None), "default")):
+        if key in choices:
+            name, level = choices[key]
+            reason = "chat" if name == CHAT else why
+            break
+    chosen = (chat or active) if name == CHAT else name
+    if not chosen:
+        return None
+    found = resolve(servers, chosen)
+    if not found:
+        raise ModelError(f"{chosen}, the model for {TASKS[task].title if task in TASKS else task}, is no longer available. "
+                         "Choose another in /model.")
+    return TaskModel(*found, chosen, level or saved_levels(document).get(chosen), reason)
+
+
+def set_task(task: Any, role: Any, model: Any) -> None:
+    """Chooses the model of a task, or of all tasks (default). None takes the choice away."""
+    if task != "default" and task not in TASKS or role is not None and role not in (TASKS[task].roles if task in TASKS else ()):
+        raise ModelError("There is no such task.")
+    text, document = read_document()
+    servers, _ = parse_document(document)
+    choices = task_choices(document)
+    if model is not None and model != CHAT and (not isinstance(model, str) or not resolve(servers, model)):
+        raise ModelError(f"{model} is no longer available.")
+    if model is None and (task, role) not in choices:
+        return
+    tasks = document.get("tasks")
+    if not tasks:
+        tasks = document["tasks"] = {}
+    if role is None:
+        holder, key = tasks, task
+    else:
+        if (task, None) in choices or task not in tasks:
+            # One model for the whole task becomes one for each part.
+            tasks[task] = {each: tasks[task] for each in TASKS[task].roles} if task in tasks else {}
+        holder, key = tasks[task], role
+    if model is None:
+        holder.pop(key, None)
+    elif isinstance(holder.get(key), dict) and "model" in holder[key]:
+        holder[key]["model"] = model
+    else:
+        holder[key] = model
+    if role is not None and not tasks[task]:
+        del tasks[task]
+    if not tasks:
+        del document["tasks"]
+    write_yaml(models_file(), text, document)
+
+
+def rename_in_tasks(document: dict[str, Any], old: str, new: str) -> None:
+    """The choices of tasks follow a server that gets another name."""
+    def walk(holder: Any) -> None:
+        for key, value in holder.items():
+            if isinstance(value, dict):
+                walk(value)
+            elif key != "thinking" and belongs_to(value, old):
+                holder[key] = new + value[len(old):]
+
+    walk(document.get("tasks") or {})
+
+
+def described_tasks(document: dict[str, Any], servers: list[Server]) -> list[dict[str, Any]]:
+    """The tasks with their choices, for the Models view. missing: a chosen model that is gone."""
+    choices = task_choices(document)
+
+    def row(task: str, role: str | None, title: str, about: str) -> dict[str, Any]:
+        name, level = choices.get((task, role), (None, None))
+        return {"task": task, "role": role, "title": title, "about": about, "model": name, "thinking": level,
+                "missing": name not in (None, CHAT) and not resolve(servers, name)}
+
+    rows = [row("default", None, "All tasks", "The model for every task that has none of its own.")]
+    for task, about in TASKS.items():
+        for role in about.roles or (None,):
+            rows.append(row(task, role, about.title + (f": {role}" if role else ""), about.about))
+    # A task that this version doesn't have, or a mistake in the file: shown, so that it isn't believed to work.
+    rows += [{**row(task, None, task, "This version has no such task."), "missing": True}
+             for task, role in choices if task != "default" and task not in TASKS]
+    return rows
+
+
 def belongs_to(name: Any, server: str) -> bool:
     return isinstance(name, str) and (name == server or name.startswith(f"{server}/"))
 
@@ -264,7 +444,7 @@ def find_entry(document: dict[str, Any], name: Any) -> dict[str, Any]:
 
 def save_server(original: str | None, values: Any) -> None:
     """Adds a server, or changes the one named original. A missing api_key keeps the saved key."""
-    if not isinstance(values, dict) or any(key not in FIELDS for key in values):
+    if not isinstance(values, dict) or any(key not in (*FIELDS, "parallel") for key in values):
         raise ModelError("These server settings are not valid.")
     values = {key: value.strip() if isinstance(value, str) else value for key, value in values.items()}
     parse_server({key: value for key, value in values.items() if value or key in ("name", "url")}, "The server")
@@ -285,6 +465,9 @@ def save_server(original: str | None, values: Any) -> None:
             entry.pop(key, None)
 
     # Keep the model in use and the thinking levels when the server is renamed.
+    if original:
+        task_choices(document)
+        rename_in_tasks(document, original, values["name"])
     if original and belongs_to(default, original):
         set_default(document, values["name"] + default[len(original):])
     if original:
@@ -443,7 +626,7 @@ async def describe(
         })
     return {
         "name": server.name, "url": server.url, "model": server.model, "key": server.key_label,
-        "key_variable": server.key_variable, "detected": server.detected,
+        "key_variable": server.key_variable, "detected": server.detected, "parallel": server.parallel,
         "status": status, "ready": ready, "models": models,
     }
 
@@ -456,6 +639,7 @@ async def list_models(client: httpx.AsyncClient) -> dict[str, Any]:
     return {
         "file": str(models_file()),
         "active": default,
+        "tasks": described_tasks(document, servers),
         "servers": [server for server in described if server],
     }
 
@@ -631,8 +815,6 @@ known_abilities: dict[tuple[str, str], dict[str, Any]] = {}
 ollama_servers: set[str] = set()
 # How many questions were asked, so that a warm-up can stop when it is no longer useful.
 questions_asked = 0
-# How many replies each server is working on, by URL. Local servers often write one at a time.
-replies_in_progress: Counter[str] = Counter()
 
 
 def runs_in_ollama(server: Server, model: str) -> bool:
@@ -764,6 +946,7 @@ async def stream_turn(
 
 async def run_tool(
     toolbox: Toolbox, call: dict[str, Any], result: dict[str, str], images: list[dict[str, str]], sees_images: bool,
+    question: Question | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Runs one tool call, passes on its events while it runs, and stores the answer for the model.
 
@@ -781,7 +964,7 @@ async def run_tool(
     async def work() -> tuple[str, str, bool, str | None]:
         try:
             with listening(lambda entry: events.put_nowait({"trace": entry})):
-                return await toolbox.run(function["name"], function["arguments"], events.put_nowait)
+                return await toolbox.run(function["name"], function["arguments"], events.put_nowait, question, identifier)
         finally:
             events.put_nowait(None)
 
@@ -829,7 +1012,10 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> Asy
     yield {"trace": trace_entry("system", prompt=system_prompt(), tools=tools)}
     if runs_in_ollama(server, model):
         asked = questions_asked
-        yield {"trace": await load_model(client, server, model, minutes)}
+        endpoint = endpoint_of(server, model)
+        async with slots.chat(endpoint):
+            loaded = await load_model(client, server, model, minutes)
+        yield {"trace": loaded}
         for message in WARM_UP_MESSAGES:
             if questions_asked != asked:
                 break  # The question warms up the model too, and should not have to wait.
@@ -837,10 +1023,11 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> Asy
             body = {**request_body(model, level, messages, tools), "stream": False, "max_tokens": 1}
             started = monotonic()
             with connection_errors():
-                response = await client.post(
-                    f"{server.url}/chat/completions", headers=server.headers, json=body,
-                    follow_redirects=False, timeout=request_timeout(CHAT_TIMEOUT_SECONDS),
-                )
+                async with slots.chat(endpoint):
+                    response = await client.post(
+                        f"{server.url}/chat/completions", headers=server.headers, json=body,
+                        follow_redirects=False, timeout=request_timeout(CHAT_TIMEOUT_SECONDS),
+                    )
             if not response.is_success:
                 raise response_error(response, server)
             yield {"trace": trace_entry(
@@ -850,53 +1037,56 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> Asy
 
 
 async def chat(
-    client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any, screen: Any = None
+    client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any, screen: Any = None,
+    session: str | None = None, request_id: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yields events while the model thinks, writes and uses tools. Trace events are for the session log.
 
     screen is what the user has open left of the chat (screen_context.py), such as {"v": 1, "view": "library",
-    "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}. The last event has
-    the new messages, which belong in the next request.
+    "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}. session and request_id come from the app: the
+    open session, and this question. The last event has the new messages, which belong in the next request.
     """
     global questions_asked
     conversation = check_messages(messages)
     server, model, level, tools, minutes = find_model(name, toolbox)
     most_steps = tool_steps(read_document()[1])
     questions_asked += 1
+    question = Question(name, session, request_id or str(uuid4()))
     if not tools:
         # The session may have used tools before, with another model.
         conversation = [
             {"role": message["role"], "content": message["content"]} for message in conversation
             if message["role"] != "tool" and (message["content"] or not message.get("tool_calls"))
         ]
-    abilities = known_abilities.get((server.url, model))
-    sees_images = server.sees_images(model) or (bool(abilities) and "vision" in abilities["modes"])
+    can_see = bool(sees_images(server, model))
     # The messages with images, and the text that replaces each in the conversation that the app keeps.
     shown: dict[int, str] = {}
     # Resolved once: every step of this answer has the same screen, and later navigation is for the next question.
     screen_now = await asyncio.to_thread(screen_context.resolve, toolbox, screen)
-    note = screen_now.note
+    note, question.subject = screen_now.note, screen_now.subject
     prompt = f"{system_prompt()}\n{note}" if note else system_prompt()
     history: list[dict[str, Any]] = [{"role": "system", "content": prompt}, *conversation]
     start = len(history)
     yield {"trace": trace_entry("screen", **screen_now.trace())}
 
+    endpoint = endpoint_of(server, model)
     if runs_in_ollama(server, model) and not await is_loaded(client, server, model):
         yield {"status": f"Loading {name} into memory…"}
-        yield {"trace": await load_model(client, server, model, minutes)}
+        async with slots.chat(endpoint):
+            loaded = await load_model(client, server, model, minutes)
+        yield {"trace": loaded}
         yield {"status": f"Waiting for {name}…"}
 
     stopped = False
     for step in range(1, most_steps + 1):
         turn = Turn()
-        if replies_in_progress[server.url]:
+        if slots.counts(endpoint.key)[1]:
             yield {"status": f"{name} is also answering in another session. Waiting for its turn…"}
-        replies_in_progress[server.url] += 1
-        try:
+        elif slots.chat_must_wait(endpoint):
+            yield {"status": f"A job is using {name}. Your question is next…"}
+        async with slots.chat(endpoint):
             async for event in stream_turn(client, server, model, level, history, tools, step < most_steps, turn, step):
                 yield event
-        finally:
-            replies_in_progress[server.url] -= 1
         if step == most_steps and turn.calls:
             # The last request asks for no tools, but some models (in Ollama) call one anyway: it is not run, and
             # the user hears that the answer stopped, instead of an empty "Done.".
@@ -906,9 +1096,11 @@ async def chat(
         if not turn.calls:
             break
         images: list[dict[str, str]] = []
+        # All calls are looked at before the first one runs.
+        question.asked_for([call["function"]["name"] for call in turn.message["tool_calls"]])
         for call in turn.message["tool_calls"]:
             result: dict[str, str] = {}
-            async for event in run_tool(toolbox, call, result, images, sees_images):
+            async for event in run_tool(toolbox, call, result, images, can_see, question):
                 yield event
             history.append(result)
         if images:
@@ -934,6 +1126,22 @@ async def chat(
             raise ModelError("The model sent an empty reply.")
         history[-1]["content"] = "Done."
         yield {"text": "Done."}
+    if question.edits or question.refused:
+        # Now it is known whether the answer prepared a job (tools.Question).
+        done = [] if stopped or question.background else await asyncio.to_thread(save_edits, toolbox, question.edits)
+        failed = [f"{each['document']}: {each['error']}" for each in done if "error" in each]
+        yield {"trace": trace_entry("metadata", saved=len(done) - len(failed), not_saved=len(question.edits) - len(done) + len(failed) + question.refused)}
+        if stopped or question.background or failed:
+            if stopped:
+                note = "The changes of titles and metadata were not saved because the answer stopped."
+            elif question.background:
+                note = "The changes of titles and metadata were not saved, because this answer also asked for a job. Ask for them again to save them."
+            else:
+                note = f"Some changes of titles and metadata could not be saved. {'; '.join(failed)}"
+            history[-1]["content"] += f"\n\n{note}"
+            yield {"text": f"\n\n{note}"}
+        if len(done) > len(failed):
+            yield {"library": {"changed": len(done) - len(failed)}}
     yield {"messages": [
         {"role": "user", "content": shown[id(message)]} if id(message) in shown else message for message in history[start:]
     ]}

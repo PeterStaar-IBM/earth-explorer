@@ -22,13 +22,21 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Body or parameters | Answer |
 | --- | --- | --- |
-| `GET /api/models` | – | The servers, their models, what each can do, the thinking levels and the model in use |
+| `GET /api/models` | – | The servers, their models, what each can do, the thinking levels, the model in use, and `tasks`: the model of each task, with `missing` when a chosen one is gone |
 | `POST /api/models/save` | `{"original": <name or null>, "server": {…}}` | Adds or changes a server |
 | `POST /api/models/remove` | `{"name": …}` | Removes a server |
 | `POST /api/models/use` | `{"name": <model or null>}` | Uses a model, or none |
 | `POST /api/models/thinking` | `{"name": …, "level": …}` | Sets how much a model thinks |
+| `POST /api/models/task` | `{"task": "default" or a task, "role": null or a part, "model": <model, "chat" or null>}` | Chooses the model of a task; null takes the choice away |
 | `POST /api/models/prepare` | `{"name": …}` | Loads the model and lets it read the system prompt. Streams JSON lines |
-| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"v": 1, "view": "library", "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}}` (`screen` is optional: what is open left of the chat, see [below](#what-is-open-left-of-the-chat)) | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, and the end |
+| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"v": 1, "view": "library", "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}}` (`screen` is optional: what is open left of the chat, see [below](#what-is-open-left-of-the-chat)). Also `session` and `request_id`, a UUID for this question, both from the main process: a job that the model prepares belongs to them | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, `library` when the titles or metadata that the model changed are saved, and the end |
+
+### Settings
+
+| Route | Body or parameters | Answer |
+| --- | --- | --- |
+| `GET /api/settings` | – | `settings` (`threads`, `agents`), their `default` and `ranges`, a `problem` in `app.yaml` or null, and `activity`: what the jobs do now, the limits, and why work waits |
+| `POST /api/settings/save` | `{"settings": {"threads": 8, "agents": null}}` | Changes them at once, also for jobs that run; null is the default |
 
 ### Services and tools
 
@@ -60,13 +68,14 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `GET /api/vlm-models` | – | `{"presets": [{"preset", "engine", "install"}, …], "mlx": <a line>}`: the presets that `--model` can use on this computer, with the engine that the app would use and whether a job installs it first; the Granite Docling v2 models first |
 | `POST /api/library/add` | `{"url": …}` | Reads and converts a web page. Answers with its `reference` and the first page |
 | `POST /api/library/add` | `{"sources": [<path or address>, …], "only": [<format>, …], "skip": […], "flat": …, "via": …, "again": …, "collection": …, "dry_run": …, "model": …, "session": …}` | Files and folders: makes a `library_add` job, which scans them and waits for Start. Answers with `{"job": <number>}`. The backend resolves each path itself: `~` and relative paths start in the home folder. `model`: one of Docling's VLM presets for PDFs and images, such as `granite_docling_v2_2b` (or `granite-docling-v2-2b`); an unknown name is refused at once, and the overview says whether it can run, with which engine, and what the job installs first |
-| `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, and its tables |
+| `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, its `tables` and `pictures`, and its `contents`: every heading with its number (`heading`), `place`, `text`, `level`, `page` and `parent`, the number of the heading above it |
+| `POST /api/library/section` | `{"reference": …, "heading": <number>}` | The text of a heading and of all below it, at most 60,000 characters, with its `title`, `level` and `page`. `characters` is the whole length |
 | `POST /api/library/thumbnail` | `{"reference": …}` | `{"image"}`: a WebP picture of the first page image, at most 96 × 128 pixels, as a `data:` address; `null` for a document without page images. It is kept in `thumbnails/<id>_v<n>.webp` (an empty file for none), as a version never changes |
-| `POST /api/library/picture` | `{"reference": …, "number": …}` | `{"page", "caption", "width", "height", "image"}`: a picture of the document as `read_document` gives it to a model, at most 1,600 pixels, as a `data:` address. The chat shows it when the model looked at it |
-| `POST /api/library/table-rows` | `{"reference": …, "table": <number>}` | A table of the document to show: its rows (the first is the header, at most 2000 more), caption and page. Nothing is saved |
+| `POST /api/library/picture` | `{"reference": …, "number": …}` | `{"page", "caption", "width", "height", "image"}`, with a `description` if there is one: a picture of the document as `read_document` gives it to a model, at most 1,600 pixels, as a `data:` address. The chat shows it when the model looked at it |
+| `POST /api/library/table-rows` | `{"reference": …, "table": <number>}` | A table of the document to show: its rows (the first is the header, at most 2000 more), caption, description and page. Nothing is saved |
 | `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
 | `POST /api/library/metadata` | `{"document": …, "set": {<field>: <value>}, "remove": [<field>]}` | Sets or removes the title and metadata of a document (`document_metadata.py`), as the user. Never its content. Answers with the document, as `GET /api/assets/by-reference/{reference}` |
-| `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page. Refused while a job writes to the document |
+| `POST /api/library/delete` | `{"id": …, "version": …}` | Moves the version to the trash. Answers with the first page. Refused while a job writes to the document or reads it |
 | `POST /api/library/delete` | `{"ids": [<id>, …], "version": …, "check": …, "expected": …}` | `/library delete`: ids are full ids, their first 8 characters, or references. With `"check": true`, only `{"documents": [...]}`: each with its `title`, the `versions` that would move, `all`, `bytes`, `sessions`, `collections` and `busy` (a job that writes to it). Without, moves them and answers `{"moved": <versions>}`. `expected`, `{<full id>: [<version numbers>]}`, is what the confirmation showed, and is required without `check`: if the documents or their versions are not the same now, nothing moves ("… changed since you were asked … Ask again."). Refused for tables, descriptions of collections, and while a job writes to a document |
 | `POST /api/library/reconvert` | `{"ids": [...], "version": …, "via": …, "model": …, "again": …, "session": …}` | Makes a `library_reconvert` job, which takes the originals out of the DCLX files and waits for Start. Answers with `{"job": <number>}`. `model` as for `/api/library/add`. With a model, a version that the same preset, weights and engine already made fully from the same original is skipped, unless `again` is true |
 
@@ -75,9 +84,34 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | Route | Input | Result |
 | --- | --- | --- |
 | `GET /api/jobs` | `kind`, `cursor`, `limit`, `hidden` | A page of jobs, newest first, each with its counts and an estimate of the time left. `hidden=true` also lists the cleared jobs |
-| `GET /api/jobs/{reference}` | – | One job, by its number, its UUID or the first 8 characters of its UUID, with its overview and its `revision`. `number` counts up; `id` is its UUID; `name` is its name for people (empty until it is named). `progress` (also in the list): for a job that converts, `{"unit": "pages" or "files", "done", "total", "seconds_left", "current": [{"name", "pages"}]}`, or empty |
+| `GET /api/jobs/{reference}` | – | One job, by its number, its UUID or the first 8 characters of its UUID, with its overview and its `revision`. `number` counts up; `id` is its UUID; `name` is its name for people (empty until it is named). `progress` (also in the list): for a job that converts, `{"unit": "pages" or "files", "done", "total", "seconds_left", "current": [{"name", "pages"}]}`, or empty; for an analysis, [its steps](#the-progress-of-an-analysis). `look_first`: Start needs the overview on screen. `retry`: what Retry allows, `{"documents", "calls", "run_revision"}`, or empty |
 | `GET /api/jobs/{reference}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
-| `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …, "selection": …}` | `start` (needs the `revision` of the overview that was shown), `select` (a `selection` such as `{"formats": {"docx": false}}`, or `{"collection": "Tarim Basin"}` (empty for none), changes the overview and its revision), `cancel`, `stop`, `resume`, `retry`; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
+| `GET /api/jobs/operations` | – | `{"operations": [{"name", "title", "about", "writes", "makes", "scopes", "parts", "options"}]}`: what an analysis can do in this version |
+| `POST /api/jobs/analysis` | `{"request_id": <UUID>, "request": {"operation": …, "scope": {"collection_id": …} or {"documents": […]} or {"library": true} or {"results": {"job": <number>}}, "options": …, "parts": …, "model": …, "write_model": …, "dry_run": …}, "session": …}` | Prepares an analysis job, which waits for Start: `{"job": <number>}`. The same `request_id` with the same request answers with the job that it made first. Unknown fields are refused |
+| `GET /api/jobs/{reference}/results` | `state`, `cursor`, `ordinal` | What an analysis found, or only for the document with this `ordinal`: its `revision`, `counts` by state, and 20 `documents` with their `changes`: `field`, `state`, `before`, `after`, `reason`, `actions` and `found`, the values with their evidence. Of a long list only the first 3, with `after_count`. Of an analysis whose results stay in the job, `field` is `labels`, or `row:1` and so on, `state` is `found`, and `more` says how many results of a document are not shown yet: `next` is the `cursor` of the next 200, for the same job, document and `state`. It holds until something of this document changes. Both types of cursor belong to the job that returned them. Open the results again if the app refuses an older cursor. Of descriptions, `field` is `picture:4` or `table:2`, and of levels `heading:12`. A cursor of an older revision is refused |
+| `GET /api/jobs/{reference}/results/{change}` | – | One result with all its values |
+| `GET /api/jobs/{reference}/written` | – | For a job that wrote a document: its `output`, and all `statements` with `heading`, `text`, `verdict`, `reason` and `evidence`, also the sentences that were left out |
+| `GET /api/jobs/{reference}/headings` | `ordinal` | Of a job that repairs headings: all headings of a document in the version that was read, with their `level`, and for a changed one its `change`: `id`, new `level`, `state`, `reason` and `actions` |
+| `GET /api/jobs/{reference}/evidence/{evidence}` | – | A place in a document that a result of this job points to, read again from the file: `excerpt`, `before`, `after`, `page` and `section` |
+| `GET /api/jobs/sessions/{session}` | – | The session of one document of an analysis job, by its UUID: `job`, `ordinal`, `title`, `asset`, `file` and all `entries` ([sessions.md](sessions.md#sessions-of-jobs)). An item of a job has the UUID in `session` when there is one |
+| `POST /api/jobs/change` | `{"action": …, "job": <number>, "revision": <number>, "kind": …, "selection": …, "approval": …, "review": …}` | `start` (needs the `revision` of the overview that was shown), `select` (a `selection` such as `{"formats": {"docx": false}}`, or `{"collection": "Tarim Basin"}` (empty for none), changes the overview and its revision), `look_again` (needs the `revision`; an analysis before Start gets a new overview of what is there now), `cancel`, `stop`, `resume`, `retry` (for an analysis with `approval`, the `calls` and `run_revision` of its `retry`), `write_without` (makes the new document or table without the documents that could not be read, with `approval`, from `gap` in the progress), `save_table` (makes a table of labels or rows, for a job that made none by itself, with `review`: `{"action_id": <UUID>, "revision": …, "title": …}`; the answer has `saved`: `{"id", "table", "title", "rows"}`, and the same `action_id` makes one table), and `accept`, `reject`, `undo` and `reopen` for the results of an analysis, with `review`: `{"action_id": <UUID>, "revision": <of the results on screen>, "changes": [<id>, …]}`. The answer then has `review`: `{"revision", "done": [ids], "changed": [{"id", "reason"}]}`, where `changed` are those that somebody changed meanwhile and that stay as they are. The same `action_id` counts once; or `hide`, which hides the finished jobs (of `kind`). Answers with the job, or with `{"hidden": <count>}` |
+
+#### The progress of an analysis
+
+The same numbers in the list, in one job, in the chat and in `list_jobs`:
+
+```json
+{
+  "unit": "steps", "run_revision": 1, "done": 103, "total": 147,
+  "documents": {"done": 19, "total": 27, "skipped": 1},
+  "stages": [{"stage": "read", "title": "Reading references", "unit": ["window", "windows"], "done": 84, "total": 120, "failed": 0, "seconds_left": null}],
+  "current": [{"name": "Example paper", "stage": "read", "title": "Reading references", "label": "window 3", "ordinal": 20}],
+  "active": 4, "limit": 4, "failed": 0, "blocked": 0, "pending_review": 0, "results": {"revision": 19, "states": {"saved": 170, "pending": 24}, "documents_to_review": 15}, "calls": {"sent": 88, "most": 480},
+  "seconds_left": 360, "eta_basis": "measured", "wait_reason": null
+}
+```
+
+A step counts once it is settled: done, failed or no longer wanted. A job that runs is never at its total. `seconds_left` is empty while the time of a stage is not known (then a stage that is known has its own), while the job waits for something without an end, and when it doesn't run. `run_revision` goes up with Retry, not with Resume. `current` has one entry for each document that is read now; when several of its steps run at the same time, `label` names the first two and counts the rest.
 
 ### Collections
 
@@ -121,6 +155,7 @@ Each payload has `"v": 1`, `view`, `mode` and `status` (`loading`, `ready` or `e
 | `sessions` | `list` | – |
 | `sessions` | `detail` | **`session`**, `current` (true when it is the session that asks) |
 | `models`, `services`, `tools` | `list` / `detail` | `name` (a saved server, a service or a tool), **required** in `detail` |
+| `settings` | `list` | – |
 | `diagnostics` | `log` | – |
 
 The window reports a view only once its latest request is drawn (a picture once it decoded), and only `mode` and `status` while it loads or after an error. A list is not a selection: the Library list reports the filters applied, never its rows. A collection is found by its full ID only, never by a name. A document or table is the version named, never the latest in its place; a part counts only if that version has it, or else only the document is on screen. Texts are cut at 200 characters and quoted. Another field, a wrong type or another `v` gives no note. The note only says what "this" means; it never asks the model to change anything.
@@ -138,6 +173,9 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:removeServer` | `removeServer(name)` | `POST /api/models/remove` |
 | `backend:useModel` | `useModel(name)` | `POST /api/models/use` |
 | `backend:setThinking` | `setThinking(name, level)` | `POST /api/models/thinking` |
+| `backend:setTask` | `setTask(task, role, model)` | `POST /api/models/task` |
+| `backend:settings` | `settings()` | `GET /api/settings` |
+| `backend:saveSettings` | `saveSettings(settings)` | `POST /api/settings/save` |
 | `backend:prepare` | `prepare(session, name)` | `POST /api/models/prepare`, written to the session log |
 | `backend:services` | `services()` | `GET /api/services` |
 | `backend:saveService` | `saveService(id, changes)` | `POST /api/services/save` |
@@ -151,6 +189,7 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:editAsset` | `editAsset(asset, columns, rows)` | `POST /api/assets/edit` |
 | `backend:copyAsset` | `copyAsset(asset)` | `POST /api/assets/copy` |
 | `backend:viewDocument` | `viewDocument(reference)` | `POST /api/library/view` |
+| `backend:documentSection` | `documentSection(reference, heading)` | `POST /api/library/section` |
 | `backend:thumbnail` | `thumbnail(reference)` | `POST /api/library/thumbnail` |
 | `backend:picture` | `picture(reference, number)` | `POST /api/library/picture` |
 | `backend:tableRows` | `tableRows(reference, table)` | `POST /api/library/table-rows` |
@@ -161,7 +200,15 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:jobs` | `jobs(kind, cursor, hidden)` | `GET /api/jobs` |
 | `backend:job` | `job(reference)` | `GET /api/jobs/{reference}` |
 | `backend:jobItems` | `jobItems(reference, state, cursor)` | `GET /api/jobs/{reference}/items` |
-| `backend:changeJob` | `changeJob(action, job, revision, kind, selection)` | `POST /api/jobs/change` |
+| `backend:changeJob` | `changeJob(action, job, revision, kind, selection, approval, review)` | `POST /api/jobs/change` |
+| `backend:jobResults` | `jobResults(reference, state, cursor, ordinal)` | `GET /api/jobs/{reference}/results` |
+| `backend:jobResult` | `jobResult(reference, change)` | `GET /api/jobs/{reference}/results/{change}` |
+| `backend:jobHeadings` | `jobHeadings(reference, ordinal)` | `GET /api/jobs/{reference}/headings` |
+| `backend:jobEvidence` | `jobEvidence(reference, evidence)` | `GET /api/jobs/{reference}/evidence/{evidence}` |
+| `backend:jobWritten` | `jobWritten(reference)` | `GET /api/jobs/{reference}/written` |
+| `backend:jobSession` | `jobSession(session)` | `GET /api/jobs/sessions/{session}` |
+| `backend:analysisOperations` | `analysisOperations()` | `GET /api/jobs/operations` |
+| `backend:prepareAnalysis` | `prepareAnalysis(body)` | `POST /api/jobs/analysis` |
 | `backend:collections` | `collections(cursor, topic)` | `GET /api/collections` |
 | `backend:collectionMembers` | `collectionMembers(collection, cursor, kind)` | `GET /api/collections/members` |
 | `backend:changeCollection` | `changeCollection(body)` | `POST /api/collections/change` |

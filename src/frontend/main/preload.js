@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   saveServer: (original, server) => ipcRenderer.invoke("backend:saveServer", original, server),
   removeServer: (name) => ipcRenderer.invoke("backend:removeServer", name),
   setThinking: (name, level) => ipcRenderer.invoke("backend:setThinking", name, level),
+  setTask: (task, role, model) => ipcRenderer.invoke("backend:setTask", task, role, model),
+  settings: () => ipcRenderer.invoke("backend:settings"),
+  saveSettings: (settings) => ipcRenderer.invoke("backend:saveSettings", settings),
   useModel: (name) => ipcRenderer.invoke("backend:useModel", name),
   prepare: (session, name) => ipcRenderer.invoke("backend:prepare", session, name),
   services: () => ipcRenderer.invoke("backend:services"),
@@ -38,6 +41,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   documentByReference: (reference) => ipcRenderer.invoke("library:byReference", reference),
   addDocument: (url) => ipcRenderer.invoke("library:add", url),
   viewDocument: (reference) => ipcRenderer.invoke("backend:viewDocument", reference),
+  documentSection: (reference, heading) => ipcRenderer.invoke("backend:documentSection", reference, heading),
   // A small picture of the first page: { image } as a data address, or null.
   thumbnail: (reference) => ipcRenderer.invoke("backend:thumbnail", reference),
   picture: (reference, number) => ipcRenderer.invoke("backend:picture", reference, number),
@@ -52,8 +56,22 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   jobItems: (number, state, cursor) => ipcRenderer.invoke("backend:jobItems", number, state, cursor),
   // action: start (with the revision of the overview), cancel, stop, resume, retry, or hide (the finished jobs).
   // select also needs the selection, such as { docx: false }.
-  changeJob: (action, job, revision, kind, selection) =>
-    ipcRenderer.invoke("backend:changeJob", action, job, revision, kind, selection),
+  // accept, reject, undo and reopen decide about results: review is { action_id, revision, changes }.
+  // look_again makes a new overview of a job that waits for Start. retry of an analysis job needs the approval that its
+  // button shows: { calls, run_revision }.
+  changeJob: (action, job, revision, kind, selection, approval, review) =>
+    ipcRenderer.invoke("backend:changeJob", action, job, revision, kind, selection, approval, review),
+  // What an analysis found, by document; one result with all its values; and a place in a document that says it.
+  jobResults: (reference, state, cursor, ordinal) => ipcRenderer.invoke("backend:jobResults", reference, state, cursor, ordinal),
+  jobResult: (reference, change) => ipcRenderer.invoke("backend:jobResult", reference, change),
+  jobHeadings: (reference, ordinal) => ipcRenderer.invoke("backend:jobHeadings", reference, ordinal),
+  jobEvidence: (reference, evidence) => ipcRenderer.invoke("backend:jobEvidence", reference, evidence),
+  // The sentences of the document that a job made, with their passages.
+  jobWritten: (reference) => ipcRenderer.invoke("backend:jobWritten", reference),
+  jobSession: (session) => ipcRenderer.invoke("backend:jobSession", session),
+  // Jobs that ask a model about documents: what they can do, and a new one from { request_id, request, session }.
+  analysisOperations: () => ipcRenderer.invoke("backend:analysisOperations"),
+  prepareAnalysis: (body) => ipcRenderer.invoke("backend:prepareAnalysis", body),
   // Files and folders for the library: { sources, only, skip, flat, via, again, collection, dry_run, session }.
   addFiles: (body) => ipcRenderer.invoke("library:addFiles", body),
   // { ids, version, check } and { ids, version, via, session }.

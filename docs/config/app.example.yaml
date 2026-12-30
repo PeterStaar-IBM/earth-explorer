@@ -1,0 +1,11 @@
+# The app creates and updates .local/config/app.yaml when you use /settings.
+# To write it by hand, copy this file to .local/config/app.yaml. Only what differs from the defaults is needed.
+# A change counts at once, also for jobs that run.
+
+# Work of the jobs on this computer at the same time, from 2 to 128. One is kept for making the overview of a new job.
+# Conversions have their own. The default is the number of processor cores minus 2.
+# threads: 8
+
+# How many items a model works on at the same time, in all jobs, from 1 to 1000. The default is 16. With a model that
+# runs elsewhere it can be many more than the threads. How many of them one server gets is in models.yaml (parallel).
+# agents: 50

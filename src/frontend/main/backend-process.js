@@ -179,8 +179,10 @@ function startBackend(root, home = dataHome(root)) {
 
   // The result has the new messages. screen: what is open left of the chat (docs/api.md), such as
   // { v: 1, view: "library", mode: "document", status: "ready", document: "3f0c1a2b_v1" }, or null.
-  function chat(model, messages, onEvent, onTrace, stopSignal = signal, screen = null) {
-    return stream("/api/chat", { model, messages, ...(screen ? { screen } : {}) }, stopSignal, onEvent, onTrace);
+  // question: { session, request_id }, from the main process, which knows the session of the window. A job that the
+  // model prepares belongs to them, so that the same question makes it once.
+  function chat(model, messages, onEvent, onTrace, stopSignal = signal, screen = null, question = {}) {
+    return stream("/api/chat", { model, messages, ...(screen ? { screen } : {}), ...question }, stopSignal, onEvent, onTrace);
   }
 
   let currentPreparation = null;
@@ -205,6 +207,9 @@ function startBackend(root, home = dataHome(root)) {
     saveServer: (original, server) => request("/api/models/save", { original, server }),
     removeServer: (name) => request("/api/models/remove", { name }),
     setThinking: (name, level) => request("/api/models/thinking", { name, level }),
+    setTask: (task, role, model) => request("/api/models/task", { task, role, model }),
+    settings: () => request("/api/settings"),
+    saveSettings: (settings) => request("/api/settings/save", { settings }),
     services: () => request("/api/services"),
     saveService: (id, { enabled, url, key, approve }) => request("/api/services/save", { id, enabled, url, key, approve }),
     tools: () => request("/api/tools"),
@@ -230,6 +235,7 @@ function startBackend(root, home = dataHome(root)) {
     reconvert: (body) => request("/api/library/reconvert", body),
     addDocument: (url) => request("/api/library/add", { url }),
     viewDocument: (reference) => request("/api/library/view", { reference }),
+    documentSection: (reference, heading) => request("/api/library/section", { reference, heading }),
     thumbnail: (reference) => request("/api/library/thumbnail", { reference }),
     picture: (reference, number) => request("/api/library/picture", { reference, number }),
     tableRows: (reference, table) => request("/api/library/table-rows", { reference, table }),
@@ -245,7 +251,19 @@ function startBackend(root, home = dataHome(root)) {
     jobItems: (number, state, cursor) => request(`/api/jobs/${jobNumber(number)}/items?${new URLSearchParams({
       ...(state ? { state } : {}), ...(cursor ? { cursor } : {}),
     })}`),
-    changeJob: (action, job, revision, kind, selection) => request("/api/jobs/change", { action, job, revision, kind, selection }),
+    changeJob: (action, job, revision, kind, selection, approval, review) =>
+      request("/api/jobs/change", { action, job, revision, kind, selection, approval, review }),
+    jobResults: (reference, state, cursor, ordinal) => request(`/api/jobs/${jobNumber(reference)}/results?${new URLSearchParams({
+      ...(state ? { state } : {}), ...(cursor ? { cursor } : {}), ...(ordinal ? { ordinal } : {}),
+    })}`),
+    jobResult: (reference, change) => request(`/api/jobs/${jobNumber(reference)}/results/${encodeURIComponent(change)}`),
+    jobHeadings: (reference, ordinal) => request(`/api/jobs/${jobNumber(reference)}/headings?${new URLSearchParams({ ordinal })}`),
+    jobEvidence: (reference, evidence) =>
+      request(`/api/jobs/${jobNumber(reference)}/evidence/${encodeURIComponent(evidence)}`),
+    jobWritten: (reference) => request(`/api/jobs/${jobNumber(reference)}/written`),
+    jobSession: (session) => request(`/api/jobs/sessions/${encodeURIComponent(session)}`),
+    analysisOperations: () => request("/api/jobs/operations"),
+    prepareAnalysis: (body) => request("/api/jobs/analysis", body),
     // Files and folders for the library: a job that scans them and waits for Start.
     addFiles: (body) => request("/api/library/add", body),
     // The session logs. The entries of one session must be sent one after the other: see session-log.js.

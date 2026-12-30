@@ -14,6 +14,7 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/model <name or number>`, `/model off` | Use a model, or stop using one |
 | `/services` | Show the online services, and turn them on or off |
 | `/tools` | Show what a model can do, and turn tools on or off |
+| `/settings` | How many threads and [agents](guide.md#threads-and-agents) the jobs use, and what they do now |
 | `/sessions`, `/sessions list` | Show all saved [sessions](guide.md#sessions) and their logs |
 | `/sessions new` | Start a new session |
 | `/sessions switch [part of its name]` | Switch to another session, or show the menu |
@@ -33,11 +34,11 @@ Type a place name, `show me <place>`, `go to <place>` or `fly to <place>`, or us
 | `/collections delete <name>` | Move a collection to the trash, after you confirm in the chat. Its members stay |
 | `/jobs`, `/jobs list` | Show all [jobs](guide.md#jobs): background work, such as converting documents (also `/job`) |
 | `/jobs show <number>` | Show one job, item by item |
-| `/jobs start <number>` | Start a job that waits for Start |
+| `/jobs start <number>` | Start a job that waits for Start. A job that asks a model about documents shows its overview first |
 | `/jobs cancel <number>` | Cancel a job that has not started |
 | `/jobs stop <number>` | Stop a job; what is done stays |
 | `/jobs resume <number>` | Run the stopped items of a job again |
-| `/jobs retry <number>` | Run the failed items of a job again |
+| `/jobs retry <number>` | Run the failed items of a job again. For a job that asks a model, it opens the job, whose button says how many requests that allows |
 | `/diagnostics` | Show the log |
 | `/help`, `/help <command>` | List the commands, or one command with its subcommands |
 | `/bye` | Close the app and its backend (also `/quit`, `/exit`) |

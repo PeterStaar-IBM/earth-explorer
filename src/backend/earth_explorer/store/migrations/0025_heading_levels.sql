@@ -1,0 +1,17 @@
+-- A version can also differ from its parent in the levels of its headings (repair_headings.py, plan of the analysis
+-- jobs, §6.3): item_number is then the number of the heading in the running text, and before and after are its levels.
+CREATE TABLE document_edit_changes_new (
+  asset_id    TEXT NOT NULL,
+  number      INTEGER NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('picture', 'table', 'heading')),
+  -- The number of the picture, the table or the heading in the document.
+  item_number INTEGER NOT NULL CHECK (item_number >= 1),
+  -- Empty: no description.
+  before      TEXT,
+  after       TEXT,
+  PRIMARY KEY (asset_id, number, kind, item_number),
+  FOREIGN KEY (asset_id, number) REFERENCES document_edits (asset_id, number)
+) STRICT;
+INSERT INTO document_edit_changes_new SELECT asset_id, number, kind, item_number, before, after FROM document_edit_changes;
+DROP TABLE document_edit_changes;
+ALTER TABLE document_edit_changes_new RENAME TO document_edit_changes;

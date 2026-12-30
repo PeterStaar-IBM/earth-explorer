@@ -39,6 +39,10 @@
               API key
               <input name="api_key" type="password" autocomplete="new-password" aria-describedby="key-help" />
             </label>
+            <label>
+              Requests of jobs at the same time
+              <input name="parallel" type="number" min="1" max="1000" step="1" placeholder="1 on this computer, else as many as agents" />
+            </label>
             <label id="remove-key" class="checkbox">
               <input name="remove_key" type="checkbox" /> Remove the saved API key
             </label>
@@ -52,6 +56,7 @@
             </div>
           </form>
           <div id="model-list" class="model-list"></div>
+          <section id="model-tasks" class="row-section" aria-label="Models for tasks" hidden></section>
           <p id="model-file" class="model-detail"></p>
         </section>
 
@@ -68,6 +73,29 @@
           <p class="model-detail page-intro">What a chat model can do. It only gets the tools that are on.</p>
           <p class="page-message" role="status"></p>
           <div class="card-list"></div>
+          <p class="model-detail page-file"></p>
+        </section>
+
+        <section id="settings-view" class="view page hidden-view" aria-label="Settings">
+          <header class="page-header"><h2>Settings</h2></header>
+          <p class="model-detail page-intro">How much the jobs do at the same time. A change counts at once, also for jobs that run.</p>
+          <p class="page-message" role="status"></p>
+          <form class="server-form" autocomplete="off">
+            <label>
+              Threads
+              <input name="threads" type="number" step="1" aria-describedby="threads-help" />
+            </label>
+            <p id="threads-help" class="model-detail">Work on this computer, such as reading documents. Docling uses as many when it starts next.</p>
+            <label>
+              Agents
+              <input name="agents" type="number" step="1" aria-describedby="agents-help" />
+            </label>
+            <p id="agents-help" class="model-detail">Items that a model works on at the same time, in all jobs. With a model that runs elsewhere, this can be many more than the threads. A server on this computer gets one request at a time, unless you change that in <code>/model</code>.</p>
+            <p class="form-error" role="alert"></p>
+            <div class="form-actions"><button type="submit">Save</button></div>
+          </form>
+          <h3>Now</h3>
+          <div class="settings-now"></div>
           <p class="model-detail page-file"></p>
         </section>
 
@@ -100,7 +128,9 @@
               </select>
             </label>
             <button class="clear-jobs secondary" type="button">Clear finished jobs</button>
+            <button class="new-analysis" type="button" hidden>Analyse documents</button>
           </header>
+          <form class="analysis-form server-form" autocomplete="off" hidden></form>
           <p class="model-detail page-intro">Background work, such as converting a folder of documents. Each job shows an overview first, and waits for Start.</p>
           <p class="page-message" role="status"></p>
           <div class="job-list"><div class="card-list"></div></div>
@@ -159,11 +189,13 @@
                 <button type="button" class="fold" data-fold="metadata" aria-expanded="false">Metadata</button>
                 <button id="edit-document" type="button" class="text-button" title="The title and metadata, never the content">Edit</button>
               </span>
+              <button type="button" class="fold" data-fold="contents" aria-expanded="false"></button>
               <button type="button" class="fold" data-fold="tables" aria-expanded="false"></button>
               <button type="button" class="fold" data-fold="pictures" aria-expanded="false"></button>
               <button type="button" class="fold" data-fold="details" aria-expanded="false">Details</button>
             </div>
             <div class="fold-panel document-reference" data-panel="metadata" hidden></div>
+            <nav class="fold-panel" data-panel="contents" aria-label="Contents" hidden></nav>
             <div class="fold-panel" data-panel="tables" hidden>
               <p class="model-detail">Save one as a table to query it, chart it or edit it.</p>
               <div class="document-table-list"></div>
@@ -214,7 +246,7 @@
                 <h3></h3>
                 <p class="model-detail detail-origin table-origin"></p>
               </div>
-              <button id="show-table" type="button">Show on the globe</button>
+              <button id="refresh-table" type="button" class="secondary" title="Show the latest version of this table">Refresh</button>
             </div>
             <details class="detail-about table-about"></details>
             <details class="table-sql"><summary>How it was made</summary><pre class="session-json"></pre></details>
@@ -298,8 +330,12 @@
     <script defer src="./detail-view.js"></script>
     <script defer src="./panels/model-panel.js"></script>
     <script defer src="./panels/job-panel.js"></script>
+    <script defer src="./panels/analysis-form.js"></script>
+    <script defer src="./panels/analysis-results.js"></script>
+    <script defer src="./panels/job-session.js"></script>
     <script defer src="./job-card.js"></script>
     <script defer src="./panels/service-panel.js"></script>
+    <script defer src="./panels/settings-panel.js"></script>
     <script defer src="./panels/session-panel.js"></script>
     <script defer src="./chart-view.js"></script>
     <script defer src="./table-view.js"></script>

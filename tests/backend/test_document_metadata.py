@@ -159,7 +159,7 @@ class DocumentMetadataTest(unittest.TestCase):
         listed, _ = asyncio.run(tools.list_assets(self.box, {"kind": "documents"}, lambda _: None))
         self.assertEqual(listed["documents"][0]["metadata"]["references"], "300 references")
         with self.assertRaises(tools.ToolError):
-            self.edit({"document": asset["id"], "set": {"references": ["x" * 1001]}})
+            self.edit({"document": asset["id"], "set": {"references": ["x" * 20_001]}})
 
     def test_the_user_edits_too(self):
         asset, _ = self.document("dalia")

@@ -9,8 +9,8 @@ import secrets
 import shutil
 import tempfile
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -18,14 +18,16 @@ from typing import Any
 
 import httpx
 
-from earth_explorer import pdf_models, services
-from earth_explorer import document_metadata
+from earth_explorer import analysis_operations, document_metadata, pdf_models, services
 from earth_explorer.assets import AssetStore, age_of, age_text, reference, search_key
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
 from earth_explorer.collection_store import FULL_ID, checked_description, checked_topics
+from earth_explorer.contents import PAGE_HEADINGS
+from earth_explorer.contents import lines as contents_lines
+from earth_explorer.document_index import Element, Unreadable
 from earth_explorer.documents import (
-    MAX_PDF_BYTES, MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, PDF_TYPE, DocumentError, Library, convert_page, download_name,
+    MAX_OUTLINE, MAX_PDF_BYTES, MAX_TABLE_PREVIEW_ROWS, PART_CHARACTERS, PDF_TYPE, DocumentError, Library, convert_page, download_name,
     fetch_page, passages,
 )
 from earth_explorer.editing import KINDS, checked_columns, checked_rows, edited
@@ -65,6 +67,9 @@ OVERPASS_TIMEOUT_SECONDS = 180
 # Public servers are often busy for a moment. Wait longer after each attempt.
 RETRY_DELAYS = (5, 15, 30)
 MAX_RETRY_DELAY = 60
+# Tools that change something without a button: when the answer ends (Question.edits). An answer that prepares a job
+# changes nothing with them, whichever of the two came first.
+DIRECT_CHANGES = ("edit_document_metadata",)
 
 Notify = Callable[[dict[str, Any]], None]
 Outcome = tuple[dict[str, Any], str]
@@ -72,6 +77,26 @@ Outcome = tuple[dict[str, Any], str]
 
 class ToolError(AppError):
     """A problem that the model should know about, so that it can try something else."""
+
+
+@dataclass
+class Question:
+    """One question in the chat, as the app knows it: never from the arguments of a model."""
+    model: str
+    session: str | None
+    # Made by the app for this question, so that sending it again makes nothing twice.
+    request_id: str
+    # The answer prepares a job, so it changes nothing by itself: the user decides with Start.
+    background: bool = False
+    # What the app found on screen when the question was asked (screen_context.py): a collection_id or a document.
+    subject: Mapping[str, Any] = field(default_factory=dict)
+    # Rehearsed changes and their metadata revisions. Only a completed answer without a job can save them.
+    edits: list[dict[str, Any]] = field(default_factory=list)
+    # Changes that were refused because of the job. The model may still say that it made them.
+    refused: int = 0
+
+    def asked_for(self, names: list[str]) -> None:
+        self.background = self.background or "prepare_analysis_job" in names
 
 
 @dataclass(frozen=True)
@@ -87,16 +112,22 @@ class Tool:
     run: Callable[["Toolbox", dict[str, Any], Notify], Awaitable[Outcome]]
     # Services that improve the results, but that the tool can do without.
     also: tuple[str, ...] = ()
+    # Whether there is something to use it for now.
+    offered: Callable[["Toolbox"], bool] = lambda box: True
+    # Its properties, when they depend on what the app has now.
+    live_properties: Callable[["Toolbox"], dict[str, Any]] | None = None
+    # Called with the question and the ID of the call too.
+    asks: bool = False
 
-    @property
-    def definition(self) -> dict[str, Any]:
+    def definition_for(self, box: "Toolbox") -> dict[str, Any]:
         return {
             "type": "function",
             "function": {
                 "name": self.name,
                 "description": self.description,
                 "parameters": {
-                    "type": "object", "properties": self.properties, "required": list(self.required),
+                    "type": "object", "required": list(self.required),
+                    "properties": self.live_properties(box) if self.live_properties else self.properties,
                 },
             },
         }
@@ -124,6 +155,8 @@ class Toolbox:
         self.geocoder = geocoder
         # The background jobs (jobs.py), set by the backend when it starts.
         self.jobs: Any = None
+        # The jobs that ask models about documents (analysis_jobs.py), set by the backend when it starts.
+        self.analysis: Any = None
         # The collections (collection_store.py), set by the backend when it starts.
         self.collections: Any = None
         # The worker process that converts PDFs (workers.py), shared with the jobs; set by the backend.
@@ -150,11 +183,11 @@ class Toolbox:
         saved = services.read_section("tools")
         return {
             name: tool for name, tool in TOOLS.items()
-            if saved.get(name, {}).get("enabled", True) and not self.missing_services(tool)
+            if saved.get(name, {}).get("enabled", True) and not self.missing_services(tool) and tool.offered(self)
         }
 
     def definitions(self) -> list[dict[str, Any]]:
-        return [tool.definition for tool in self.available().values()]
+        return [tool.definition_for(self) for tool in self.available().values()]
 
     def overview(self) -> dict[str, Any]:
         saved = services.read_section("tools")
@@ -166,7 +199,7 @@ class Toolbox:
                 "services": [services.SERVICES[service].name for group in (*tool.needs, tool.also) for service in group],
                 "enabled": saved.get(tool.name, {}).get("enabled", True),
                 "missing": self.missing_services(tool),
-            } for tool in TOOLS.values()],
+            } for tool in TOOLS.values() if tool.offered(self)],
         }
 
     @staticmethod
@@ -214,7 +247,8 @@ class Toolbox:
         elif name == "read_webpage":
             details = str(values.get("url") or "")
         elif name == "read_document":
-            what = (f"table {values['table']}" if values.get("table") is not None
+            what = (f"place {values['place']}" if values.get("place") is not None
+                    else f"table {values['table']}" if values.get("table") is not None
                     else f"picture {values['picture']}" if values.get("picture") is not None
                     else f"“{values['find']}”" if values.get("find") else f"part {values.get('part') or 1}")
             details = f"{what} of {self.document_title(str(values.get('document') or ''))}"
@@ -235,14 +269,21 @@ class Toolbox:
             details = self.places.get(value, {}).get("display_name", value)
         return tool.title if tool else name, details[:300]
 
-    async def run(self, name: str, arguments: str, notify: Notify) -> tuple[str, str, bool, str | None]:
+    async def run(self, name: str, arguments: str, notify: Notify, question: Question | None = None,
+                  call_id: str | None = None) -> tuple[str, str, bool, str | None]:
         """Returns the answer for the model, a summary for the user, whether it worked, and an image (a data URL)
         for a model that can see images, such as a picture of a document. The image is not in the answer."""
         try:
             tool = self.available().get(name)
             if not tool:
                 raise ToolError(f"The tool {name} is not available.")
-            content, summary = await tool.run(self, self.parse(arguments), notify)
+            if question and question.background and name in DIRECT_CHANGES:
+                question.refused += 1
+                raise ToolError("This answer prepares a job, which waits for the user's Start. Nothing is changed directly "
+                                "in the same answer. If the user wants a direct change instead, they can ask for it next.")
+            values = self.parse(arguments)
+            content, summary = await (tool.run(self, values, notify, question, call_id) if tool.asks else
+                                      tool.run(self, values, notify))
         except AppError as error:
             return json.dumps({"error": str(error)}), str(error), False, None
         image = content.pop("image", None)
@@ -918,7 +959,9 @@ async def show_markers(box: Toolbox, arguments: dict[str, Any], notify: Notify) 
     markers = await box.markers(wanted)
     shown = sum(item["lat"] is not None for entry in markers["sets"] for item in entry["items"])
     if not shown:
-        raise ToolError("None of these results has a location. A table needs the columns latitude and longitude.")
+        raise ToolError("There are no locations to show: a table needs the columns latitude and longitude, or a coordinate column, "
+                        "with values in them. Tell the user. If a column has addresses or names of places, offer to look them up "
+                        "with search_places.")
     notify({"markers": {"keep": arguments.get("keep_existing") is True, **markers}})
     return {"markers_shown": shown}, f"{shown:,} {'marker' if shown == 1 else 'markers'} on the globe"
 
@@ -1044,7 +1087,10 @@ async def query_tables(box: Toolbox, arguments: dict[str, Any], _notify: Notify)
             title or "", recipe, [asset["license"] for asset, _ in found if asset["license"]],
             partial(shutil.move, path / "data.parquet"), arguments.get("replaces"),
         )
-    return {**describe_table_for_model(asset, version), **content}, f"“{asset['title']}” saved, {count_rows(total)}"
+    if version["number"] > 1:
+        content["saved"] = f"Version {version['number']} of the same table. If the user has it open, Refresh above it shows this version."
+    return {**describe_table_for_model(asset, version), **content}, \
+        f"“{asset['title']}” saved{f' as version {version["number"]}' if version['number'] > 1 else ''}, {count_rows(total)}"
 
 
 async def chart(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
@@ -1288,10 +1334,12 @@ def describe_document(box: Toolbox, asset: dict[str, Any], version: dict[str, An
     """What the model gets to read of a document: the start, the outline and the tables."""
     path = box.assets.document_path(asset, version)
     text = box.library.text(path)
-    tables = box.library.tables(path)
+    tables, outline, more = box.library.tables(path), box.library.outline(path), {}
+    if len(outline) == MAX_OUTLINE:
+        more = {"outline_note": f"These are the first {MAX_OUTLINE} headings. read_document with contents gives all, and with section the text of one."}
     return {
         "document_id": reference(asset, version), "title": version_title(asset, version), "url": asset["origin"].get("url"),
-        "characters": len(text), "parts": -(-len(text) // PART_CHARACTERS), "outline": box.library.outline(path),
+        "characters": len(text), "parts": -(-len(text) // PART_CHARACTERS), "outline": outline, **more,
         "tables": [{**table, "header": table["header"][:12]} for table in tables[:40]],
         "start": text[:text_length],
     }
@@ -1446,6 +1494,47 @@ def table_columns(rows: list[list[str]]) -> tuple[list[dict[str, Any]], list[lis
     return columns, cleaned
 
 
+# The places of a part of the text that are named with it, and the words that each is shown with.
+MAX_PLACES = 60
+PLACE_WORDS = 24
+
+
+def place_line(element: Element) -> str:
+    """An element for a model: its place, its page, what it is, and its first words."""
+    what = f"{element.kind} {element.number}" if element.number else element.kind.replace("_", " ")
+    words = element.text[:PLACE_WORDS] + ("…" if len(element.text) > PLACE_WORDS else "")
+    return f"{element.handle} p{element.page} {what}{f': {words}' if words else ''}"
+
+
+def places_of(box: Toolbox, path: Path, start: int, end: int) -> list[str]:
+    """The exact places that a part of the text comes from."""
+    found = box.library.elements(path, start, end)
+    left = len(found) - MAX_PLACES
+    return [place_line(element) for element in found[:MAX_PLACES]] + ([f"and {left} more: use find to see the places around a word"] if left > 0 else [])
+
+
+def describe_place(box: Toolbox, path: Path, wanted: Any) -> tuple[dict[str, Any], str]:
+    """One element as the document has it, with where it is: what a place such as e12 or e40:r3c2 stands for."""
+    index = box.library.index(path)
+    element, cell = index.at(wanted)
+    content: dict[str, Any] = {"place": wanted.strip(), "kind": element.kind, "page": element.page}
+    if section := index.section_of(element):
+        content["section"] = section
+    if element.number:
+        content[element.kind] = element.number
+    if cell:
+        content |= {"kind": "cell", "text": cell.text, "row": cell.row, "column": cell.column,
+                    "headers": [header.text for header in index.headers(element, cell)]}
+        return content, f"Row {cell.row}, column {cell.column} on page {element.page}"
+    if element.kind == "table":
+        content["note"] = f"Name a cell as {element.handle}:r2c1 (row 2, column 1), or read it with table."
+    else:
+        content["text"] = element.text[:PART_CHARACTERS]
+        if len(element.text) > PART_CHARACTERS:
+            content["note"] = f"These are the first {PART_CHARACTERS} of {len(element.text)} characters."
+    return content, f"{element.kind.replace('_', ' ').capitalize()} on page {element.page}"
+
+
 async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
     found = box.assets.resolve(arguments.get("document"), "unstructured")
     if not found:
@@ -1454,6 +1543,31 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
     path = box.assets.document_path(asset, version)
     report_dataset("used", asset, version)
     try:
+        if arguments.get("place") is not None:
+            content, summary = await asyncio.to_thread(describe_place, box, path, arguments["place"])
+            return {"document_id": reference(asset, version), **content}, summary
+        if arguments.get("contents") is not None:
+            found = await asyncio.to_thread(box.library.contents, path)
+            if not found:
+                return {"document_id": reference(asset, version), "headings": 0, "note": "This document has no headings."}, "No headings"
+            page, pages = arguments["contents"], -(-len(found) // PAGE_HEADINGS)
+            if type(page) is not int or not 1 <= page <= pages:
+                raise ToolError(f"contents is a page of the contents, from 1 to {pages}.")
+            shown = found[(page - 1) * PAGE_HEADINGS:page * PAGE_HEADINGS]
+            return {"document_id": reference(asset, version), "headings": len(found), "page": page, "pages": pages,
+                    "contents": contents_lines(shown)}, f"{len(found):,} headings"
+        if arguments.get("section") is not None:
+            wanted = str(arguments["section"]).strip()
+            found = await asyncio.to_thread(box.library.contents, path)
+            heading = next((each for each in found if each["place"] == wanted), None)
+            if not heading:
+                raise ToolError("section is the place of a heading, such as e40, from contents.")
+            section = await asyncio.to_thread(box.library.section, path, heading["heading"])
+            parts, part = max(1, -(-len(section["text"]) // PART_CHARACTERS)), arguments.get("part") or 1
+            if type(part) is not int or not 1 <= part <= parts:
+                raise ToolError(f"part must be from 1 to {parts}.")
+            return {"document_id": reference(asset, version), "section": section["title"], "place": wanted, "page": section["page"], "part": part,
+                    "parts": parts, "text": section["text"][(part - 1) * PART_CHARACTERS:part * PART_CHARACTERS]}, f"“{section['title'][:80]}”"
         if arguments.get("picture") is not None:
             number = arguments["picture"]
             if type(number) is not int:
@@ -1478,16 +1592,22 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
         text = await asyncio.to_thread(box.library.text, path)
         if arguments.get("find"):
             found_text = passages(text, text_argument(arguments, "find"))
-            return {"document_id": reference(asset, version), "passages": found_text}, f"{len(found_text)} passages found"
+            places = [await asyncio.to_thread(places_of, box, path, start, end) for _, start, end in found_text]
+            return {
+                "document_id": reference(asset, version), "passages": [passage for passage, _, _ in found_text],
+                **({"places": places} if any(places) else {}),
+            }, f"{len(found_text)} passages found"
         part = arguments.get("part") or 1
         parts = -(-len(text) // PART_CHARACTERS)
         if type(part) is not int or not 1 <= part <= max(1, parts):
             raise ToolError(f"part must be from 1 to {parts}.")
         start = (part - 1) * PART_CHARACTERS
+        places = await asyncio.to_thread(places_of, box, path, start, start + PART_CHARACTERS)
         return {
             "document_id": reference(asset, version), "part": part, "parts": parts, "text": text[start:start + PART_CHARACTERS],
+            **({"places": places} if places else {}),
         }, f"Part {part} of {parts}"
-    except DocumentError as error:
+    except (DocumentError, Unreadable) as error:
         raise ToolError(str(error)) from error
 
 
@@ -1622,10 +1742,26 @@ MODEL_REASONS = {
     "service_unapproved": "The job has no approved address of Docling Serve. The file was not sent.",
     "service_sending": "Docling Serve may have the file. Retry may duplicate a conversion.",
     "error": "The app had an error with this item.",
+    "left_collection": "It left the collection after Start.",
+    "withdrawn": "A result that it was read from was left out after Start.",
+    "excluded": "It is not a document to read.",
+    "nothing_to_do": "There was nothing to do for it.",
+    "unreadable": "The document could not be read.",
+    "tries": "It was asked for as often as approved, without an answer to use.",
+    "no_calls_left": "All approved requests were sent.",
+    "invalid": "The model gave no answer that can be used.",
+    "too_large": "It is longer than one request may be.",
+    "refused": "The model's server refused the request.",
+    "unreachable": "The model's server could not be reached.",
+    "server_error": "The model's server had an error.",
+    "timeout": "The model took too long to answer.",
+    "rate_limited": "The model's server asked to wait.",
+    "deadline": "It took longer than one document may.",
+    "not_saved": "Its result could not be saved.",
 }
 OTHER_REASON = "It failed. The user can see why in /jobs."
 # The messages of a job that the app writes itself. Any other message can hold a path.
-MODEL_MESSAGES = re.compile(r"Nothing to do\.|Cancelled\.|Not started within 24 hours\.|Scanning… [\d,]+ files?")
+MODEL_MESSAGES = re.compile(r"Nothing to do\.|Cancelled\.|Not started within 24 hours\.|Scanning… [\d,]+ (?:files?|documents?(?: of [\d,]+)?)")
 MORE = re.compile(r"(.*?)( and \d+ more)?")
 
 
@@ -1655,8 +1791,36 @@ def job_for_model(job: dict[str, Any]) -> dict[str, Any]:
         "items": job["total"], "done": counts.get("done", 0), "failed": counts.get("failed", 0),
         "to_review": counts.get("needs_review", 0), "skipped": counts.get("skipped", 0),
         "waiting": counts.get("waiting", 0) + counts.get("retry_wait", 0) + counts.get("planned", 0),
-        "running": counts.get("running", 0), "minutes_left": round(job["seconds_left"] / 60) if job["seconds_left"] else None,
+        "running": counts.get("running", 0), "minutes_left": max(1, round(job["seconds_left"] / 60)) if job["seconds_left"] else None,
         "message": message_for_model(job), "started": age_text(job["started"]) if job["started"] else None,
+        **steps_for_model(job),
+    }
+
+
+def steps_for_model(job: dict[str, Any]) -> dict[str, Any]:
+    """The steps of a job that counts them, with the same numbers as the views."""
+    progress = job.get("progress")
+    if not progress or progress["unit"] != "steps" or not job["started"]:
+        return {}
+    return {
+        "steps_done": progress["done"], "steps": progress["total"], "seconds_left": job["seconds_left"],
+        "stages": [{"stage": each["title"], "done": each["done"], "of": each["total"], "unit": each["unit"][1]}
+                   for each in progress["stages"]],
+        **({"waits_because": progress["wait_reason"]} if progress["wait_reason"] else {}),
+        **({"results": progress["results"]["states"], "documents_to_review": progress["results"]["documents_to_review"]}
+           if progress.get("results") else {}),
+        **made_for_model(progress),
+    }
+
+
+def made_for_model(progress: dict[str, Any]) -> dict[str, Any]:
+    """What a job made of many documents, or why it made nothing yet."""
+    made, gap = progress.get("output"), progress.get("gap")
+    return {
+        **({"made": {"outcome": made["outcome"].replace("_", " "), **({"id": made["reference"], "kind": made["kind"], "title": made["title"]}
+                                                                      if "reference" in made else {})}} if made else {}),
+        **({"waits_for_the_user": f"{gap['documents']} documents could not be read, so nothing was written. In Jobs, the user can retry them "
+                                  "or write without them."} if gap else {}),
     }
 
 
@@ -1685,7 +1849,8 @@ def item_for_model(item: dict[str, Any], every: bool) -> dict[str, Any]:
     return {
         "name": name, "state": item["state"].replace("_", " "),
         **({"document_id": item["asset"]} if item.get("asset") else {}),
-        **({"reason": reason} if item["state"] in ("failed", "needs_review") else {}),
+        **({"reason": reason} if item["state"] in ("failed", "needs_review") or
+           (item["state"] == "skipped" and item.get("code") in MODEL_REASONS) else {}),
     }
 
 
@@ -1808,37 +1973,60 @@ async def identify(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> 
     return content, ", ".join(item["kind"] for item in found)
 
 
-async def edit_document_metadata(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
-    """Sets or removes the title and metadata of documents. Never their content: no version or file changes."""
+async def edit_document_metadata(box: Toolbox, arguments: dict[str, Any], _notify: Notify, question: Question | None = None,
+                                 _call_id: str | None = None) -> Outcome:
+    """Sets or removes the title and metadata of documents. Never their content: no version or file changes. In an answer
+    of the chat they are only tried here, and save_edits saves them when it ends."""
     edits = arguments.get("documents")
     if not isinstance(edits, list) or not edits or not all(isinstance(edit, dict) for edit in edits):
         raise ToolError("documents is a list of {document, set, remove}.")
     if len(edits) > document_metadata.MOST_DOCUMENTS:
         raise ToolError(f"Change at most {document_metadata.MOST_DOCUMENTS} documents at a time.")
 
-    def apply() -> list[dict[str, Any]]:
-        done = []
-        for edit in edits:
-            try:
-                changed = document_metadata.change(box.assets.catalogue, edit.get("document"), edit.get("set"),
-                                                   edit.get("remove"))
-            except AppError as error:
-                done.append({"document": edit.get("document"), "error": str(error)})
-                continue
-            version = box.assets.read(changed["id"])
-            done.append({"document_id": reference(version, version["versions"][-1]) if version else changed["id"][:8],
-                         "title": changed["title"], "changes": changed["changes"]})
-        return done
-
-    done = await asyncio.to_thread(apply)
+    if question:
+        tried = await asyncio.to_thread(document_metadata.rehearse, box.assets.catalogue, question.edits, edits)
+        question.edits.extend(result for result in tried if isinstance(result, dict) and result["changes"])
+        done = await asyncio.to_thread(lambda: [edit_result(box, edit, result) for edit, result in zip(edits, tried, strict=True)])
+    else:
+        done = await asyncio.to_thread(direct_edits, box, edits)
     changed = [item for item in done if item.get("changes")]
     failed = [item for item in done if "error" in item]
     if failed and not changed and len(failed) == len(done):
         raise ToolError("; ".join(f"{item['document']}: {item['error']}" for item in failed))
     count = len(changed)
-    summary = f"Changed {count} {'document' if count == 1 else 'documents'}" if count else "Nothing changed"
-    return {"documents": done, "note": "Only the title and metadata changed, never the content. The library shows "
-                                      "them at once."}, summary + (f", {len(failed)} failed" if failed else "")
+    summary = f"{'Changes' if question else 'Changed'} {count} {'document' if count == 1 else 'documents'}" if count else "Nothing changed"
+    note = "Only the title and metadata change, never the content. "
+    note += ("Other tools show the old values until this answer finishes. Stopping or preparing a job discards the edits. "
+             "Newer edits to the same fields are preserved.") if question else "The library shows them at once."
+    return {"documents": done, "note": note}, \
+        summary + (" when the answer ends" if question and count else "") + (f", {len(failed)} failed" if failed else "")
+
+
+def edit_result(box: Toolbox, edit: dict[str, Any], outcome: dict[str, Any] | AppError) -> dict[str, Any]:
+    """What an edit changed, or why it could not, for the model."""
+    if isinstance(outcome, AppError):
+        return {"document": edit.get("document"), "error": str(outcome)}
+    asset = box.assets.read(outcome["id"])
+    return {"document_id": reference(asset, asset["versions"][-1]) if asset else outcome["id"][:8],
+            "title": outcome["title"], "changes": outcome["changes"]}
+
+
+def save_edits(box: Toolbox, edits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Save the rehearsed changes of a finished answer, checking for conflicts in the same transaction."""
+    results = box.assets.catalogue.write(lambda db: document_metadata.replay(db, edits))
+    return [edit_result(box, {"document": edit["id"]}, result) for edit, result in zip(edits, results, strict=True)]
+
+
+def direct_edits(box: Toolbox, edits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Saves changes of titles and metadata, each by itself: one that fails doesn't stop the others."""
+    done = []
+    for edit in edits:
+        try:
+            outcome = document_metadata.change(box.assets.catalogue, edit.get("document"), edit.get("set"), edit.get("remove"))
+        except AppError as error:
+            outcome = error
+        done.append(edit_result(box, edit, outcome))
+    return done
 
 
 def metadata_for_model(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -1898,11 +2086,99 @@ async def propose_job_action(box: Toolbox, arguments: dict[str, Any], _notify: N
     detail = {"start": f"{about['items']} items", "retry": f"{again} item{'' if again == 1 else 's'}",
               "resume": f"{counts.get('stopped', 0)} stopped items"}.get(action)
     proposal = {"job": number, "job_id": job["id"], "name": name, "action": action, "verb": verb,
-                "revision": job["revision"], "detail": detail}
+                "revision": job["revision"], "detail": detail,
+                # The user must see the whole overview first, or what Retry may send.
+                **({"look_first": True} if job.get("look_first") and action in ("start", "retry") else {})}
     return {
         "job_proposal": proposal, "job_state": about["state"],
         "note": "Shown to the user with a button and Cancel. Nothing changes until the user clicks it.",
     }, f"{verb} job #{number}{f' ({detail})' if detail else ''}"
+
+
+async def prepare_analysis_job(box: Toolbox, arguments: dict[str, Any], _notify: Notify, question: Question | None,
+                               call_id: str | None) -> Outcome:
+    """Makes a job that scans and then waits for Start. The app shows its overview in the chat."""
+    if box.jobs is None or question is None:
+        raise ToolError("Background jobs are not available.")
+    scope = arguments.get("scope")
+    if isinstance(scope, dict) and "on_screen" in scope:
+        if scope != {"on_screen": True}:
+            raise ToolError("on_screen is true, with nothing else in the scope.")
+        # The app knows what is on screen. A model that copies an ID can copy the wrong one.
+        if "collection_id" in question.subject:
+            scope = {"collection_id": question.subject["collection_id"]}
+        elif "document" in question.subject:
+            scope = {"documents": [question.subject["document"]]}
+        else:
+            raise ToolError("No collection or document was on screen when the user asked. Ask the user which one they mean.")
+        arguments = {**arguments, "scope": scope}
+    number = await asyncio.to_thread(partial(
+        box.analysis.prepare, box.jobs, arguments, "chat", question.request_id, question.session, call_id, question.model,
+        on_screen=question.subject))
+    job = await asyncio.to_thread(box.jobs.read, number)
+    return {
+        "prepared_job": {"job": number, "job_id": job["id"]}, "operation": arguments.get("operation"),
+        "state": job["state"].replace("_", " "),
+        **({"not_on_screen": other} if (other := box.analysis.elsewhere(number)) else {}),
+        "note": "The chat shows the overview of the job, with Start and Cancel, as soon as the documents are scanned. "
+                "Nothing is read by a model and nothing changes until the user clicks Start. Say in one sentence what "
+                "the job will do, and don't do its work yourself.",
+    }, f"Job #{number}: {job['title']}"
+
+
+def analysis_properties(_box: Toolbox) -> dict[str, Any]:
+    """What prepare_analysis_job takes, with the operations of this version."""
+    offered = list(analysis_operations.OPERATIONS.values())
+    using = [each.name for each in offered if analysis_operations.RESULTS in each.scopes]
+    options: dict[str, Any] = {}
+    texts = {"type": "string"}
+    kinds = {
+        "labels": {"type": "array", "items": {"type": "object", "properties": {"name": texts, "means": texts}, "required": ["name", "means"]}},
+        "words": {"type": "array", "items": texts},
+        "columns": {"type": "array", "items": {"type": "object", "required": ["name", "type"], "properties": {
+            "name": texts, "type": {"type": "string", "enum": list(analysis_operations.TYPES)},
+            "unit": {"type": "string", "description": "Of a number, such as % or m"},
+            "means": {"type": "string", "description": "What belongs in it"},
+            "required": {"type": "boolean", "description": "true for a value that a row can't miss"}}}},
+    }
+    for operation in offered:
+        for name, option in operation.options.items():
+            about = f"{option.title} ({operation.name}; default {json.dumps(option.default)}){f': {option.hint}' if option.hint else ''}"
+            if name in options:  # Two operations have it.
+                options[name]["description"] += f"; {about}"
+                continue
+            options[name] = {**kinds[option.kind], "description": about} if option.kind in kinds else {
+                             "type": "array", "items": {"type": "string", "enum": list(option.choices)},
+                             "description": f"{about}: leave it out for all"} if option.kind == "names" else {
+                             "type": "boolean" if option.kind == "flag" else "string", "description": about,
+                             **({"enum": list(option.choices)} if option.kind == "choice" else {})}
+    return {
+        "operation": {"type": "string", "enum": [each.name for each in offered],
+                      "description": "; ".join(f"{each.name}: {each.about}" for each in offered)},
+        "scope": {
+            "type": "object", "description": "Exactly one of these. library only when the user says the whole library.",
+            "properties": {
+                "on_screen": {"type": "boolean", "description": "true for the collection or the document that is on the user's screen: "
+                                                                "this collection, this document, it. The app fills it in"},
+                "collection_id": {"type": "string", "description": "The whole ID of another collection that the user names, for all its documents"},
+                "documents": {"type": "array", "items": {"type": "string"},
+                              "description": "Documents, such as ['3f0c1a2b_v1']"},
+                "library": {"type": "boolean", "description": "true for every document of the library"},
+                **({"results": {"type": "object", "properties": {"job": {"type": "integer"}}, "required": ["job"],
+                                "description": "The labels or rows of an earlier job by its number, without reading the documents again. "
+                                               f"Only for {', '.join(using)}"}} if using else {}),
+            },
+        },
+        "options": {"type": "object", "properties": options, "description": "Only what the user asked for"},
+        **({"parts": {
+            "type": "object", "description": "Only some parts, such as {'kind': 'picture', 'select': 'all'} or, for one "
+                                             "document, {'kind': 'picture', 'numbers': [1, 6]}",
+            "properties": {"kind": {"type": "string", "enum": sorted({each.parts for each in offered if each.parts})},
+                           "select": {"type": "string", "enum": ["all"]},
+                           "numbers": {"type": "array", "items": {"type": "integer"}}},
+        }} if any(each.parts for each in offered) else {}),
+        "dry_run": {"type": "boolean", "description": "true to only show the overview, without Start"},
+    }
 
 
 async def propose_collection_change(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
@@ -1983,7 +2259,8 @@ AREA = {
 POINT = "A name such as 'Lyon, France', the id of a place, or coordinates such as '46.54, 10.14'."
 REPLACES = {
     "type": "string",
-    "description": "The asset_id of a table that was made in a chat, to save a new version of it, such as with more rows",
+    "description": "The asset_id of a table that is there, to save the result as its next version. Use this whenever the user asks "
+    "to change a table, such as to clean, filter or sort it. Not for the results of a search",
 }
 COLUMNS = {
     "type": "array", "description": "The columns, each with a name and a type. A choice also needs options",
@@ -2054,12 +2331,14 @@ TOOLS = {tool.name: tool for tool in (
     ),
     Tool(
         "show_markers", "Show markers", "Puts search results on the globe, as dots or as hexagons when there are many.",
-        "Show the results of find_features or search_wikidata on the globe, together with the outline of the "
+        "Show the rows of saved tables on the globe: results of find_features or search_wikidata, or any other table with "
+        "latitude and longitude or a coordinate column. When the user wants to see a table on the globe, call this: it "
+        "looks for the locations, and says so when there are none. With the results of a search comes the outline of the "
         "area if there is only one. Many results are grouped into hexagons until the user zooms in. Replaces earlier markers. To compare searches, pass several in one call.",
         {
             "assets": {
                 "type": "array", "items": {"type": "string"},
-                "description": "One or more asset_id values from earlier searches",
+                "description": "One or more asset_id values of tables",
             },
             "keep_existing": {"type": "boolean", "description": "True to keep the markers that are already shown"},
         },
@@ -2130,7 +2409,9 @@ TOOLS = {tool.name: tool for tool in (
         "called t1, t2 and so on, in the order of assets. Quote column names with special characters, such as "
         '"addr:city". distance_km(lat1, lon1, lat2, lon2) gives the distance in km. A coordinate column has '
         "coordinate.latitude and coordinate.longitude. Returns the first "
-        f"{MAX_PREVIEW_ROWS} rows. With save_as, the result becomes a new table. Keep latitude, longitude, name and "
+        f"{MAX_PREVIEW_ROWS} rows. With replaces, the result becomes the next version of a table "
+        "that is there: use this when the user asks to change it, in one statement if you can, and keep its other columns "
+        "with their names. With save_as, the result becomes a new table: only when the user wants another one. Keep latitude, longitude, name and "
         "url in it, so that show_markers can show it.",
         {
             "assets": {"type": "array", "items": {"type": "string"}, "description": "The asset_id of each table"},
@@ -2139,7 +2420,7 @@ TOOLS = {tool.name: tool for tool in (
                 "description": "Such as: SELECT name, latitude, longitude, url, round(distance_km(latitude, longitude, "
                 "46.54, 10.14), 1) AS distance_km FROM t1 WHERE distance_km <= 50 ORDER BY distance_km",
             },
-            "save_as": {"type": "string", "description": "A name, to save the result as a new table"},
+            "save_as": {"type": "string", "description": "A name, to save the result as a new table, next to the old one"},
             "replaces": REPLACES,
         },
         ("assets", "sql"), (), query_tables,
@@ -2204,15 +2485,21 @@ TOOLS = {tool.name: tool for tool in (
         "read_document", "Read document", "Reads more of a saved document, finds words in it, looks at its pictures, or turns its tables into tables.",
         "Read a document from the library: a part of its text, the passages with a word, one of its tables, or one of "
         "its pictures. A picture is a line such as [Picture 2, page 3: caption] in the text; with picture, a model that "
-        "can see images gets the image. With table and save_as, the table becomes a saved table with an asset_id, for "
-        "query_tables, make_chart and the globe.",
+        "can see images gets the image. [Description of picture 2: …] and [Description of table 1: …] were written by a "
+        "model that looked at it, and are not the words of the document: say so when you use them. With table and save_as, the table becomes a saved table with an asset_id, for "
+        "query_tables, make_chart and the globe. places says where the text comes from, such as e12 p3 (element 12, page "
+        "3); with place, you get that element exactly as the document has it. contents gives all headings with their places, "
+        "pages and levels, and section the text below one of them.",
         {
             "document": {"type": "string", "description": "The document_id"},
+            "contents": {"type": "integer", "description": "All headings of the document: which page of them, from 1"},
+            "section": {"type": "string", "description": "The place of a heading from contents, such as e40, to read its text. With part for the next parts"},
             "part": {"type": "integer", "description": "Which part of the text, from 1"},
             "find": {"type": "string", "description": "A word or name to find in the text"},
             "table": {"type": "integer", "description": "The number of a table, from the list of tables"},
             "save_as": {"type": "string", "description": "With table: a name, to save the table"},
             "picture": {"type": "integer", "description": "The number of a picture, from its [Picture N] line, to look at it"},
+            "place": {"type": "string", "description": "A place from places, such as e12, or a cell of a table, such as e40:r3c2"},
         },
         ("document",), (), read_document,
     ),
@@ -2304,7 +2591,7 @@ TOOLS = {tool.name: tool for tool in (
                 },
             },
         },
-        ("documents",), (), edit_document_metadata,
+        ("documents",), (), edit_document_metadata, asks=True,
     ),
     Tool(
         "propose_job_action", "Propose a job action",
@@ -2318,6 +2605,18 @@ TOOLS = {tool.name: tool for tool in (
             "action": {"type": "string", "enum": list(JOB_ACTIONS)},
         },
         ("job", "action"), (), propose_job_action,
+    ),
+    Tool(
+        "prepare_analysis_job", "Prepare an analysis job",
+        "Prepares a background job that asks a model about many documents. It waits for Start.",
+        "Prepare a background job that reads many documents with a model: a whole collection, some documents or the "
+        "library. Use it when the user asks for a job, for work in the background, or for the same work on more than a "
+        "few documents. The user sees an overview with the documents, the model and the most requests, and starts it "
+        "there. It changes nothing by itself. Don't read the documents one by one instead, and don't make the changes "
+        "of the job yourself. For what is on the user's screen, such as this collection, use the scope {'on_screen': true}.",
+        {}, ("scope", "operation"), (), prepare_analysis_job,
+        offered=lambda box: box.analysis is not None and bool(analysis_operations.OPERATIONS),
+        live_properties=analysis_properties, asks=True,
     ),
     Tool(
         "identify", "Identify an ID", "Tells what an ID is: a job, a collection, a document, a table or a session.",

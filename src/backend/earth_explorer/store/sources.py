@@ -60,10 +60,18 @@ def sources_of(db: sqlite3.Connection, asset_id: str) -> list[tuple[str, str]]:
         WHERE b.asset_id = ? AND b.unbound IS NULL ORDER BY s.locator""", (asset_id,))]
 
 
+def origin_number(asset: str, number: str) -> str:
+    """SQL: the converted version that a version of a document goes back to, which has its acquisition and conversion.
+    That is the version itself, unless it was made by changing another one (document_edits.py). asset and number: SQL
+    names of columns with their table, as a bare name would mean the inner one."""
+    return f"coalesce((SELECT e.origin_number FROM document_edits e WHERE e.asset_id = {asset} AND e.number = {number}), {number})"
+
+
 def current_digest(db: sqlite3.Connection, asset_id: str) -> str | None:
     """The SHA-256 of the original of the document's current version."""
-    row = db.execute("""
-        SELECT q.original_sha256 FROM assets a JOIN acquisitions q ON q.asset_id = a.asset_id AND q.number = a.current_number
+    row = db.execute(f"""
+        SELECT q.original_sha256 FROM assets a
+        JOIN acquisitions q ON q.asset_id = a.asset_id AND q.number = {origin_number("a.asset_id", "a.current_number")}
         WHERE a.asset_id = ?""", (asset_id,)).fetchone()
     return row[0] if row else None
 
@@ -71,9 +79,9 @@ def current_digest(db: sqlite3.Connection, asset_id: str) -> str | None:
 def with_digest(db: sqlite3.Connection, sha256: str) -> sqlite3.Row | None:
     """A document whose current version has this content: the one that changed last. A document that had it only in
     an older version is something else now, so the content becomes a new document (review L3)."""
-    return db.execute("""
+    return db.execute(f"""
         SELECT a.asset_id, a.title FROM acquisitions q
-        JOIN assets a ON a.asset_id = q.asset_id AND q.number = a.current_number AND a.kind = 'document'
+        JOIN assets a ON a.asset_id = q.asset_id AND q.number = {origin_number("a.asset_id", "a.current_number")} AND a.kind = 'document'
           AND a.state = 'live' AND a.origin_type IN ('file', 'web')
         WHERE q.original_sha256 = ? ORDER BY a.updated DESC LIMIT 1""", (sha256,)).fetchone()
 

@@ -13,13 +13,17 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import document_metadata, job_names, models, paths, services, tools
+from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, classify_pictures, classify_types
+from earth_explorer import document_edits, document_metadata, extract_metadata
+from earth_explorer import describe_pictures, describe_tables, extract_rows, gather_metrics, job_names, job_sessions, models, paths, repair_headings, services, speed, summarize, tools
+from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
 from earth_explorer.documents import archive_for_viewer, page_thumbnail
 from earth_explorer.geocoding import Geocoder
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import LibraryAdd, LibraryReconvert
+from earth_explorer.model_slots import slots
 from earth_explorer.place_cache import PlaceCache
 from earth_explorer.sessions import SessionStore
 from earth_explorer.settings import AppError
@@ -72,9 +76,14 @@ async def lifespan(app: FastAPI):
         app.state.library_reconvert = LibraryReconvert(app.state.library_add)
         # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
         app.state.toolbox.worker = app.state.library_add.worker
-        app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind],
-                              namer=job_names.name_for)
-        app.state.toolbox.jobs = app.state.jobs
+        for each in (extract_metadata, classify_types, classify_documents, extract_rows, gather_metrics, summarize, classify_pictures, describe_pictures,
+                     describe_tables, repair_headings):
+            analysis_operations.install(each.OPERATION)
+        app.state.analysis = AnalysisJobs(app.state.assets, app.state.toolbox.library)
+        app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind,
+                                          app.state.analysis.kind], speed.SpeedFile(), job_names.name_for, slots)
+        app.state.analysis.jobs = app.state.toolbox.jobs = app.state.jobs
+        app.state.toolbox.analysis = app.state.analysis
         # Downloads and originals of jobs that ended before this start go to the trash.
         app.state.library_add.tidy(app.state.jobs)
         app.state.jobs.start_runner()
@@ -169,6 +178,33 @@ async def use_model(payload: dict[str, Any]) -> dict[str, Any]:
 async def set_thinking(payload: dict[str, Any]) -> dict[str, Any]:
     models.set_thinking(payload.get("name"), payload.get("level"))
     return {"result": None}
+
+
+@app.post("/api/models/task")
+async def set_task(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    models.set_task(payload.get("task"), payload.get("role"), payload.get("model"))
+    return await list_models(request)
+
+
+@app.get("/api/settings")
+def read_settings(request: Request) -> dict[str, Any]:
+    now, problem = request.app.state.jobs.speed, None
+    try:
+        now = speed.read()
+    except AppError as error:
+        # The jobs go on with what they had: the page says so, and shows what counts.
+        problem = str(error)
+    return {"result": {
+        "file": str(speed.settings_file()), "problem": problem, "ranges": speed.RANGES,
+        "settings": vars(now), "default": vars(speed.default()), "activity": request.app.state.jobs.activity(),
+    }}
+
+
+@app.post("/api/settings/save")
+def save_settings(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    speed.save(payload.get("settings"))
+    request.app.state.jobs.wake()
+    return read_settings(request)
 
 
 @app.get("/api/services")
@@ -299,7 +335,7 @@ async def add_to_library(request: Request, payload: dict[str, Any]) -> dict[str,
 
 @app.post("/api/library/view")
 async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
-    """The DCLX file, for the DocLang viewer, with its tables."""
+    """The DCLX file, for the DocLang viewer, with its tables, pictures and contents."""
     asset, version = found_document(request, payload.get("reference"))
     box = request.app.state.toolbox
     path = box.assets.document_path(asset, version)
@@ -309,10 +345,18 @@ async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, 
         name = re.sub(r"[^\w .-]+", "_", asset["title"]).strip()[:100] or "document"
         return {
             "name": f"{name}.dclx", "pages": pages, "data": base64.b64encode(data).decode(),
-            "tables": box.library.tables(path), "pictures": box.library.pictures(path),
+            "tables": box.library.tables(path), "pictures": box.library.pictures(path), "contents": box.library.contents(path),
         }
 
     return {"result": await asyncio.to_thread(read)}
+
+
+@app.post("/api/library/section")
+async def document_section(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """The text below a heading, by its number in the contents, for a document without pages to go to."""
+    asset, version = found_document(request, payload.get("reference"))
+    box = request.app.state.toolbox
+    return {"result": await asyncio.to_thread(box.library.section, box.assets.document_path(asset, version), payload.get("heading"))}
 
 
 @app.post("/api/library/thumbnail")
@@ -362,7 +406,7 @@ async def document_table_rows(request: Request, payload: dict[str, Any]) -> dict
     def read() -> dict[str, Any]:
         rows = library.table(path, number)
         about = library.tables(path)[number - 1]
-        return {"table": number, "page": about["page"], "caption": about["caption"], "rows": rows[:MAX_SHOWN_ROWS + 1],
+        return {"table": number, "page": about["page"], "caption": about["caption"], "description": about.get("description"), "rows": rows[:MAX_SHOWN_ROWS + 1],
                 "total_rows": max(0, len(rows) - 1)}
 
     return {"result": await asyncio.to_thread(read)}
@@ -479,9 +523,33 @@ def list_jobs(request: Request, kind: str | None = None, cursor: str | None = No
     return {"result": request.app.state.jobs.list_page(kind, cursor, limit, hidden)}
 
 
+@app.get("/api/jobs/operations")
+def list_operations() -> dict[str, Any]:
+    """What the analysis jobs of this version can do, for the form in Jobs. Empty when there is nothing yet."""
+    return {"result": {"operations": analysis_operations.described()}}
+
+
+@app.post("/api/jobs/analysis")
+def prepare_analysis(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """The form in Jobs: {"request_id", "request", "session"}. The same request_id with the same request answers with
+    the job that it made first."""
+    session = payload.get("session")
+    number = request.app.state.analysis.prepare(
+        request.app.state.jobs, payload.get("request"), "jobs", payload.get("request_id"),
+        session if isinstance(session, str) else None)
+    return {"result": {"job": number}}
+
+
 @app.get("/api/jobs/{reference}")
 def read_job(request: Request, reference: str) -> dict[str, Any]:
     return {"result": request.app.state.jobs.read(job_number(request, reference))}
+
+
+@app.get("/api/jobs/sessions/{session}")
+def job_session(request: Request, session: str) -> dict[str, Any]:
+    """Everything that was asked and answered for one document of an analysis job."""
+    with request.app.state.jobs.catalogue.reading() as db:
+        return {"result": job_sessions.read(db, session)}
 
 
 @app.get("/api/jobs/{reference}/items")
@@ -493,6 +561,44 @@ def job_items(request: Request, reference: str, state: str | None = None, cursor
         kind = jobs.kinds.get(jobs.job_row(db, number)["kind"])
     describe = getattr(kind, "describe_items", None)
     return {"result": jobs.items_page(number, state, cursor, limit, describe)}
+
+
+@app.get("/api/jobs/{reference}/results")
+def job_results(request: Request, reference: str, state: str | None = None, cursor: str | None = None,
+                ordinal: int | None = None) -> dict[str, Any]:
+    """What an analysis found, by document, with what became of it. ordinal: only one document of the job."""
+    number = job_number(request, reference)
+    with request.app.state.jobs.catalogue.reading() as db:
+        return {"result": analysis_results.page(db, number, state, cursor, ordinal)}
+
+
+@app.get("/api/jobs/{reference}/results/{change}")
+def job_result(request: Request, reference: str, change: str) -> dict[str, Any]:
+    """One result with all its values and places, such as a whole list of references."""
+    number = job_number(request, reference)
+    with request.app.state.jobs.catalogue.reading() as db:
+        return {"result": analysis_results.one(db, number, change)}
+
+
+@app.get("/api/jobs/{reference}/headings")
+def job_headings(request: Request, reference: str, ordinal: int) -> dict[str, Any]:
+    """All headings of a document of a job that repairs them, with their levels before and after."""
+    number = job_number(request, reference)
+    return {"result": document_edits.headings(request.app.state.assets, request.app.state.toolbox.library, number, ordinal)}
+
+
+@app.get("/api/jobs/{reference}/written")
+def job_written(request: Request, reference: str) -> dict[str, Any]:
+    """The sentences of the document that a job made, each with the passages behind it, also those that were left out."""
+    number = job_number(request, reference)
+    with request.app.state.jobs.catalogue.reading() as db:
+        return {"result": analysis_outputs.written(db, number)}
+
+
+@app.get("/api/jobs/{reference}/evidence/{evidence}")
+def job_evidence(request: Request, reference: str, evidence: str) -> dict[str, Any]:
+    """A place in a document that a result points to, with its surroundings."""
+    return {"result": analysis_results.open_evidence(request.app.state.toolbox, job_number(request, reference), evidence)}
 
 
 @app.post("/api/jobs/change")
@@ -512,18 +618,42 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
         kind.select(jobs, number, payload.get("selection"))
     elif action in ("cancel", "stop"):
         getattr(jobs, action)(number)
-    elif action in ("resume", "retry"):
-        getattr(jobs, action)(number)
+    elif action == "resume":
+        jobs.resume(number)
+    elif action == "retry":
+        # approval: what the button said, for a job whose Retry sends requests to a model.
+        jobs.retry(number, payload.get("approval"))
+    elif action == "write_without":
+        # Without the documents that could not be read, for a job that makes one table or document.
+        request.app.state.analysis.write_without(number, payload.get("approval"))
+    elif action in analysis_results.ACTIONS:
+        with jobs.catalogue.reading() as db:
+            in_files = document_edits.in_files(db, number)
+        if in_files:
+            decided = document_edits.decide(request.app.state.assets, request.app.state.toolbox.library, number, action, payload.get("review"))
+            return {"result": {**jobs.read(number), "review": decided}}
+        decided = analysis_results.decide(jobs.catalogue, number, action, payload.get("review"))
+        # A row that was left out is not in the table that the job made either.
+        analysis_outputs.update_table(request.app.state.assets, number, payload["review"]["action_id"])
+        return {"result": {**jobs.read(number), "review": decided}}
+    elif action == "save_table":
+        table = analysis_tables.save(request.app.state.assets, number, payload.get("review"))
+        return {"result": {**jobs.read(number), "saved": table}}
+    elif action == "look_again":
+        jobs.look_again(number, payload.get("revision"))
     else:
-        raise AppError("Choose start, select, cancel, stop, resume, retry or hide.")
+        raise AppError("Choose start, select, look_again, cancel, stop, resume, retry, write_without, accept, reject, undo, reopen, save_table or hide.")
     return {"result": jobs.read(number)}
 
 
 @app.post("/api/chat")
 async def chat(request: Request, payload: dict[str, Any]) -> StreamingResponse:
     name = str(payload.get("model") or "")
+    # The session and the question, from the desktop app: it knows which window asks.
+    session, request_id = payload.get("session"), payload.get("request_id")
     events = models.chat(
         request.app.state.client, request.app.state.toolbox, name, payload.get("messages"), payload.get("screen"),
+        session if isinstance(session, str) else None, request_id if isinstance(request_id, str) else None,
     )
     return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
 

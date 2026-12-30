@@ -34,8 +34,9 @@ from uuid import uuid4
 
 import duckdb
 
-from earth_explorer import document_metadata, paths
+from earth_explorer import analysis_steps, document_metadata, paths
 from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
+from earth_explorer.jobs import ItemFailed
 from earth_explorer.settings import AppError
 from earth_explorer.store import pages, sources
 from earth_explorer.store.database import Catalogue, now
@@ -238,6 +239,9 @@ def write_table_facts(
                 **key, "ordinal": ordinal, "input_asset_id": item["id"], "input_number": item["version"],
                 "input_title": item["title"],
             })
+    # A table from an analysis job: every document of the job, and what it gave.
+    for source in details.get("sources") or []:
+        insert(db, "analysis_artifact_sources", {**key, **source})
 
 
 class PartialNotSaved(AppError):
@@ -250,11 +254,12 @@ def keep_complete(db: sqlite3.Connection, asset_id: str, details: dict[str, Any]
     then the only conversion there is."""
     if details.get("status") != "partial":
         return
-    row = db.execute("""
+    origin = sources.origin_number("a.asset_id", "a.current_number")
+    row = db.execute(f"""
         SELECT a.current_number FROM assets a
-        JOIN acquisitions q ON q.asset_id = a.asset_id AND q.number = a.current_number
+        JOIN acquisitions q ON q.asset_id = a.asset_id AND q.number = {origin}
         WHERE a.asset_id = ? AND a.state = 'live' AND q.original_sha256 = ?
-          AND NOT EXISTS (SELECT 1 FROM conversions c WHERE c.asset_id = a.asset_id AND c.number = a.current_number
+          AND NOT EXISTS (SELECT 1 FROM conversions c WHERE c.asset_id = a.asset_id AND c.number = {origin}
                           AND c.status = 'partial')""", (asset_id, details.get("original_sha256"))).fetchone()
     if row:
         warnings = details.get("warnings") or []
@@ -303,7 +308,7 @@ FACT_TABLES = (
     ("table_versions", ""), ("table_columns", "ordinal"), ("column_options", "column_ordinal, ordinal"),
     ("searches", ""), ("search_tags", "ordinal"), ("search_kinds", "ordinal"), ("areas", "ordinal"),
     ("recipes", ""), ("recipe_inputs", "ordinal"), ("document_versions", ""), ("acquisitions", ""),
-    ("conversions", ""),
+    ("conversions", ""), ("document_edits", ""),
 )
 # The columns of conversions that say how a version was made, as the converter reported them.
 MADE_BY = ("pipeline", "model", "model_repo", "model_revision", "engine", "engine_version", "reported")
@@ -365,10 +370,17 @@ def table_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
     return version
 
 
+def converted_key(asset_id: str, number: int, facts: dict[str, Any]) -> tuple[str, int]:
+    """The version whose acquisition and conversion count: an edited version has none (document_edits.py)."""
+    edit = next(iter(facts["document_edits"][asset_id, number]), None)
+    return asset_id, edit["origin_number"] if edit else number
+
+
 def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
     key = row["asset_id"], row["number"]
+    origin = converted_key(*key, facts)
     # The description of a collection was written by the app: it has no acquisition.
-    document, acquisition = facts["document_versions"][key][0], next(iter(facts["acquisitions"][key]), None)
+    document, acquisition = facts["document_versions"][key][0], next(iter(facts["acquisitions"][origin]), None)
     version = {
         "number": row["number"], "created": row["created"], "bytes": row["bytes"], "title": row["title"],
         "texts": document["texts"], "tables": document["tables"], "format": document["format"],
@@ -383,18 +395,21 @@ def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
     if document["pages"] is not None:
         version["pages"] = document["pages"]
     # How it was made. The Docling Serve address stays in the catalogue.
-    if conversion := next(iter(facts["conversions"][key]), None):
+    if conversion := next(iter(facts["conversions"][origin]), None):
         version["conversion"] = {
             name: conversion[name] for name in ("converter", "docling", "docling_core", "status", *MADE_BY)
             if conversion[name] is not None
         }
+    if edit := next(iter(facts["document_edits"][key]), None):
+        version["edited"] = {"from_version": edit["parent_number"], "converted_version": edit["origin_number"], "by": edit["made_by"],
+                             "job": edit["job_no"]}
     return version
 
 
 def origin_of(asset: sqlite3.Row, versions: list[sqlite3.Row], facts: dict[str, Any]) -> dict[str, Any]:
     """Where the asset came from: what its first version that is still here says."""
     origin = {"type": asset["origin_type"]}
-    first = (asset["asset_id"], versions[0]["number"])
+    first = converted_key(asset["asset_id"], versions[0]["number"], facts)
     if asset["origin_type"] == "search" and facts["searches"][first]:
         origin.update(key=asset["origin_key"], query=facts["searches"][first][0]["query_text"])
     elif asset["origin_type"] == "web" and facts["acquisitions"][first]:
@@ -682,13 +697,20 @@ class AssetStore:
 
     def publish(self, operation: dict[str, Any]) -> None:
         def change(db: sqlite3.Connection) -> None:
+            if operation["job_item"]:
+                analysis_steps.check_publication(db, operation["job_item"])
             key = (operation["asset_id"], operation["number"])
             db.execute("UPDATE versions SET state = 'live' WHERE asset_id = ? AND number = ?", key)
             # Also the title of a document, from its new version.
             refresh_asset(db, operation["asset_id"])
             set_state(db, operation, "committed")
 
-        self.catalogue.write(change)
+        try:
+            self.catalogue.write(change)
+        except ItemFailed:
+            # The files have already been placed. Keep them out of the library and release this item for Retry.
+            self.quarantine(operation)
+            raise
 
     def abandon(self, operation: dict[str, Any]) -> None:
         """Stops an operation before anything is in the catalogue. Its staged files, if any, go to the trash."""
@@ -701,7 +723,7 @@ class AssetStore:
         self.catalogue.write(lambda db: set_state(db, operation, "abandoned"))
 
     def quarantine(self, operation: dict[str, Any]) -> None:
-        """A version whose files are missing or changed: what there is goes to the trash, and it is not shown."""
+        """An unsafe or withdrawn version. Keep its files in the trash and leave the last live version current."""
         moved = None
         for name in ("target_folder", "source_folder"):
             folder = self.home / operation[name]
@@ -751,13 +773,16 @@ class AssetStore:
             files = [dict(row) for row in db.execute(
                 "SELECT name, bytes, sha256 FROM files WHERE asset_id = ? AND number = ?",
                 (operation["asset_id"], operation["number"]))]
-        if not source.exists() and matches(target, files):
-            self.publish(operation)
-        elif not target.exists() and matches(source, files):
+        if not target.exists() and matches(source, files):
             self.place(operation)
-            self.publish(operation)
-        else:
+        elif source.exists() or not matches(target, files):
             self.quarantine(operation)
+            return
+        try:
+            self.publish(operation)
+        except ItemFailed:
+            # publish quarantined the withdrawn output. The item will check its inputs on Resume.
+            return
 
     # The trash
 
@@ -845,7 +870,7 @@ class AssetStore:
         return found
 
     def busy_with(self, asset_id: str) -> str | None:
-        """The job that writes to a document now, such as “#12”, or None."""
+        """The job that writes to a document now, or that reads it for an analysis, such as “#12”, or None."""
         with self.catalogue.reading() as db:
             row = db.execute("""
                 SELECT i.job_no FROM library_add_items i
@@ -856,7 +881,11 @@ class AssetStore:
                 JOIN job_items j ON j.job_no = r.job_no AND j.ordinal = r.ordinal JOIN jobs b ON b.job_no = r.job_no
                 WHERE r.asset_id = ? AND b.state IN ('scanning', 'waiting_for_start', 'running')
                   AND j.state IN ('planned', 'waiting', 'running')
-                LIMIT 1""", (asset_id, asset_id)).fetchone()
+                UNION
+                -- Also a document that was read already: the rest of the job may still need it.
+                SELECT s.job_no FROM analysis_sources s JOIN jobs b USING (job_no)
+                WHERE s.asset_id = ? AND s.excluded IS NULL AND b.state = 'running'
+                LIMIT 1""", (asset_id, asset_id, asset_id)).fetchone()
             return f"#{row[0]}" if row else None
 
     def delete_documents(self, ids: Any, number: Any = None, expected: Any = None) -> int:
@@ -878,7 +907,7 @@ class AssetStore:
             for asset, _ in found:
                 job = self.busy_with(asset["id"])
                 if job:
-                    raise AppError(f"Job {job} writes to “{asset['title']}”. Wait for it, or stop it, and delete then.")
+                    raise AppError(f"Job {job} uses “{asset['title']}”. Wait for it, or stop it, and delete then.")
             moved = 0
             for asset, numbers in found:
                 for version_number in numbers:
@@ -924,14 +953,21 @@ class AssetStore:
     def add(
         self, title: str, origin: dict[str, Any], license_text: str, write: Callable[[Path], Any], *,
         areas: list[dict[str, Any]], details: dict[str, Any], replaces: str | None = None,
-        schema: list[dict[str, Any]] | None = None,
+        schema: list[dict[str, Any]] | None = None, job_item: str | None = None,
+        check: Callable[[sqlite3.Connection], None] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Saves a table as a new asset, or as a new version of one.
 
         That is the asset to replace, or else the one with the results of the same search.
         The schema has the kinds of column that the Parquet file can't tell, such as a choice and its options.
-        A search has its request and query in origin.
+        A search has its request and query in origin. job_item: the ID of what saves it, which saves only once (saved_by).
+        check: called in the transaction that saves; when it raises, nothing is saved.
         """
+        def facts(db: sqlite3.Connection, key: dict[str, Any], measured: dict[str, Any]) -> None:
+            if check:
+                check(db)
+            write_table_facts(db, key, measured, details, search, areas)
+
         with self.lock:
             asset = self.read(replaces) if replaces else self.find(origin["key"]) if "key" in origin else None
 
@@ -944,8 +980,7 @@ class AssetStore:
 
             search = origin if origin["type"] == "search" else None
             return self.save(
-                asset, "table", title, origin, license_text, stage,
-                lambda db, key, measured: write_table_facts(db, key, measured, details, search, areas),
+                asset, "table", title, origin, license_text, stage, facts, job_item,
             )
 
     def table_path(self, asset: dict[str, Any], version: dict[str, Any]) -> Path:
@@ -981,13 +1016,15 @@ class AssetStore:
 
     def add_table(
         self, title: str, columns: list[dict[str, Any]], rows: list[list[Any]], recipe: dict[str, Any],
-        license_text: str = "", replaces: str | None = None,
+        license_text: str = "", replaces: str | None = None, job_item: str | None = None,
+        sources: list[dict[str, Any]] | None = None, check: Callable[[sqlite3.Connection], None] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Saves a table that was made or changed in the app or the chat. The rows must fit the columns."""
         try:
             return self.add(
                 title, {"type": recipe["type"]}, license_text, writer(columns, rows), areas=[], replaces=replaces,
-                details={"what": title, "source": None, "by_area": [], "extra": {}, "recipe": recipe}, schema=schema(columns),
+                details={"what": title, "source": None, "by_area": [], "extra": {}, "recipe": recipe, "sources": sources},
+                schema=schema(columns), job_item=job_item, check=check,
             )
         except OSError as error:
             raise AppError("The table could not be saved.") from error
@@ -1244,7 +1281,7 @@ class AssetStore:
         for column, value in (("model", model), ("pipeline", pipeline)):
             if value:
                 chosen += (f" AND EXISTS (SELECT 1 FROM conversions c WHERE c.asset_id = assets.asset_id"
-                           f" AND c.number = assets.current_number AND c.{column} = ?)")
+                           f" AND c.number = {sources.origin_number('assets.asset_id', 'assets.current_number')} AND c.{column} = ?)")
                 values.append(value)
         condition, page_values = chosen, list(values)
         if after:

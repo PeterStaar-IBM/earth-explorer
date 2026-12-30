@@ -31,6 +31,7 @@ Each line is one JSON object with `time` (UTC, ISO 8601) and `type`:
 | `system` | The system prompt and the tools that the model gets. Saved when a model is chosen or the app starts, and again only when they change |
 | `model_load`, `warm_up` | Ollama loaded the model, and the model read the prompt before the first question |
 | `screen` | What was open left of the chat when you asked, once for each question: `outcome` (`absent`, `invalid`, `unsupported`, `missing`, `partial`, `resolved`, or `failed` when it could not be described: the question goes on without a note), and when known `view`, `mode`, `status`, the references that were found in `subject`, and the `note` that the model got. A payload that was rejected is never saved, only a fixed `reason` |
+| `metadata` | At the end of an answer that changed titles or metadata: how many documents were `saved`, and how many `not_saved`, such as in an answer that also prepared a job |
 | `model_request` | A request to the model. The complete request is in `data` |
 | `thinking`, `answer` | What the model thought and wrote, as separate entries in the order they arrived |
 | `model_response` | The end of the model's reply: the reason, the duration and, if the server says so, the tokens used |
@@ -65,3 +66,21 @@ A search with many results can take several megabytes.
 ## What is not saved
 
 API keys are not saved. Map tiles and the status checks in `/services` are not logged.
+
+## Sessions of jobs
+
+A job that asks a model about documents works on each document as an agent with a session of its own. Each has a UUID and one file: `.local/sessions/jobs/<UUID of the job>/<UUID of the session>.jsonl`. In Jobs, open the job and open **Session** under a document. **Resume** and **Retry** go on in the same file. `/sessions` doesn't list these files, as a job can have thousands.
+
+The backend writes them (`src/backend/earth_explorer/job_sessions.py`): a request before it is sent, and an answer as soon as it is there. They have the text of your documents that was sent, and never the key of a server. The app never deletes them. Jobs from before 29 December 2026 have none.
+
+| Type | Contents |
+| --- | --- |
+| `session` | Always first: the UUID in `id`, the `job`, its `number` and the `ordinal` of the document in it, the `document` with its version, its `title`, and the `operation` with its `options` |
+| `attempt` | The app starts to work on the document. Another one follows after Resume, Retry, or a wait |
+| `step` | A step starts, such as one part of a list of references |
+| `request` | The complete request in `body`, with all messages. Of an image it has only the name and the SHA-256. `call` is its number in the catalogue, and `repair` says whether it asks again after an answer that could not be used |
+| `answer` | The answer as it came in `text`, the `thinking` if the server gives it apart, how it ended, the seconds and the tokens |
+| `check` | Whether the answer could be used (`usable`), and else the `reason` that the model got |
+| `no_answer` | A request that failed or was stopped: `outcome`, `code`, the `status` of the server and what it said in `body` |
+| `step_result` | What was kept of the step in `result`, or why it failed |
+| `finished` | The end of the attempt: `done`, `failed`, `stopped`, or `again` when it is tried again later |

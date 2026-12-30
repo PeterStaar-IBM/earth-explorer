@@ -28,6 +28,20 @@ Good to know:
 - A new message stops the reply that is being written.
 - Your conversation is sent to the server you choose.
 
+### Threads and agents
+
+Jobs work in the background. `/settings` says how much they do at the same time, and shows what they do now:
+
+- **Threads** is work on this computer. The default is the number of processor cores minus 2.
+- **Agents** is how many documents a model works on at the same time, in all jobs. Agents that no waiting document needs help with the others: the pictures, tables or parts of one document are then read at the same time. The default is 16. With a model that runs elsewhere it can be much higher than the threads, because an agent mostly waits.
+- **A server on this computer gets one request of the jobs at a time,** and your questions in the chat go first. For another number, edit the server in `/model`: **Requests of jobs at the same time**.
+
+A change counts at once. With fewer agents, those that are working finish first. The jobs of the library convert documents, which has its own limits: agents are for the [jobs that ask a model about documents](#jobs-that-ask-a-model-about-documents).
+
+When a server answers that it gets too many requests, the jobs wait as long as it asks, and then send it half as many at the same time. The number goes up again with each round that works.
+
+**Tasks** in `/model` chooses the model for work that the app asks for by itself. It is the chat's model, unless you choose another for all tasks or for one. If a chosen model is gone, the panel says so, and no other model takes its place. **Extract metadata and references** is the model for that [job](#extract-metadata-and-references). **Name jobs** gives a new job a short name. It only uses a model that runs on this computer, so that the names of your files don't leave it.
+
 <details>
 <summary><b>Edit the settings file by hand</b></summary>
 
@@ -54,7 +68,7 @@ Type `/model` again after changing the file.
 
 Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved as a table. Type `/assets` to see the tables, 50 at a time and the latest first: one row each, as in the Library, with its rows, columns, size and source, and its collections. **Show more** shows the next 50; if a table was saved in the meantime, **Refresh** shows it at the top.
 
-- **Click a row** to open the table, also from the chat. Click a column to sort by it. **Details**, above its rows, shows its whole ID, license, rows, columns and how it was made, its versions, the sessions that use it and its collections. The ⋯ menu of a row has Show on the globe, Add to a collection…, the versions, the sessions, Copy the ID, and Move to the trash….
+- **Click a row** to open the table, also from the chat. Click a column to sort by it. **Details**, above its rows, shows its whole ID, license, rows, columns and how it was made, its versions, the sessions that use it and its collections. The ⋯ menu of a row has Add to a collection…, the versions, the sessions, Copy the ID, and Move to the trash….
 - **Ask for new tables in the chat,** such as "make a table of these hospitals with their distance to Livigno", or "create a table of properties with name, date, address, coordinate, price, type: apartment|house|ground and url". A table with the columns `latitude` and `longitude`, or a `coordinate` column, can be shown on the globe.
 - **Make your own tables with New table,** then add columns and rows. Columns can hold text, numbers, whole numbers, yes or no, dates, dates with a time, links, coordinates such as `46.54, 10.13`, or a choice of fixed options such as `rent, buy`. Values that don't fit are refused when you save, with the row and the column.
 - **Edit** changes the cells, adds and deletes rows, and renames, adds, deletes or changes columns. **Save** makes a new version; **Cancel** throws the changes away. In the app you can edit tables of up to 5,000 rows; in the chat ("raise the price of Casa Rossa to 450,000", "delete the rentals") up to 50,000.
@@ -65,7 +79,8 @@ Each search with `find_features`, `search_wikidata` or `query_wikidata` is saved
 - **The same search is instant for a day.** The chat then shows how old the results are. Ask the model for the latest data to search again.
 - **A new search adds a version.** Sessions keep the version they used. Versions stay until you delete them.
 - **Move to the trash** moves a version to `.local/trash/` (Versions… in the ⋯ menu), or all of them (Move to the trash… in the ⋯ menu). The app never empties this folder. To put a version back, see [data.md](data.md#the-trash).
-- **Any session can use a table:** click **Show on the globe**.
+- **Refresh,** above an open table, shows its latest version, such as after you asked the chat to change it ("remove the reference numbers from the model names in this table"). The versions from before stay.
+- **Ask the chat to show a table on the globe.** It looks for the locations in it, and says so when there are none.
 - **If a new search fails,** the model gets the older results, and is told so.
 
 Each version of a table is a folder in `.local/assets/<id>/v<n>/` with a `data.parquet`, and `areas.json.gz` for the shapes of the areas of a search. Python, R and DuckDB can read Parquet files. Each search result has its position, area and link. OpenStreetMap results also have all their tags, with a column for each common one. What is known of each table, such as its title, its columns and the search that made it, is in the catalogue (see [database.md](database.md)).
@@ -140,6 +155,142 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 - **A restart doesn't lose work.** A job that was running continues where it was, and an item that was saved is not saved again.
 - **Clear finished jobs** hides them from the view. The jobs stay in the catalogue.
 - A model can see the jobs and why items failed (`list_jobs`). It can propose to start, stop or retry one (`propose_job_action`), but only your click on its button does it.
+- A document that a running job writes to or reads can't go to the trash. Stop the job first, or wait.
+
+### Jobs that ask a model about documents
+
+Eight do the same with each document: [extract metadata and references](#extract-metadata-and-references), [say what type of document it is](#types-of-documents), [classify it with your labels](#classify-documents), [extract a table](#extract-a-table), [classify its pictures](#classes-of-pictures), [describe its pictures or its tables](#describe-pictures-and-tables), and [repair its headings](#repair-headings). Two read all documents and make one new thing: [gather values](#gather-values-about-one-thing) and [summarize](#summarize-many-documents). This is how they work:
+
+- **You ask once,** in the chat ("do … for this collection, as a job") or with **Analyse documents** in Jobs. The job writes down the exact versions of the documents. What you add to the collection later is not read, and asking the same thing twice in one question makes one job. When the job is for something else than what you have open, the overview begins with **Not what is on screen**. If you have one document open, check this warning before starting a job for a collection, additional documents or the whole library.
+- **The overview says what Start allows:** the documents, and those that are left out with the reason; the model, why it is that one, and whether it runs on this computer or where the text is sent; how many requests it needs, and the most that it may send; and what it writes. Until Start, no model reads anything. If something changed since then, such as a new version or another model, Start says so, and **Look again** makes a new overview.
+- **Only the overview starts it.** `/jobs start` and a proposal in the chat open the overview first, if it was not on screen.
+- **The bar counts steps,** such as the parts of a long document, and says what is read now and the time left. The time comes from the steps that are done, so at first it says "estimating the time".
+- **Each document has a box with its state:** grey is queued, blue is in progress, green is done and red is failed. The numbers of each are above the list. Under a document, **Result** shows what came out of it, also while the job still runs, and **Session** what the model was asked and answered.
+- **When you remove a document** from the collection or move it to the trash, the job checks for the change before sending the next request body and before publishing its output. Requests already in flight may reach the model. Earlier saved versions stay available.
+- **Stop, Resume and a restart** keep every answer. They never send more than Start allowed.
+- **Retry** asks again for what failed, and its button says what that allows: "Retry 3 documents · up to 24 requests". A document of which a step fails is left as it was.
+- **A job stops by itself** when its server doesn't take the key, doesn't have the model, or fails five times in a row for the same reason. It says why, and **Resume** goes on.
+
+### Extract metadata and references
+
+Open a collection and ask "extract the metadata and references of this collection, as a job", or click **Analyse documents** in Jobs. The job reads the first pages of each document and its lists of references, also lists without a heading and in other languages.
+
+- **Every value has its place in the document.** A value counts only when the model gives the words that say it, and the app finds these words in the document. Under **Result**, click **p. 3** to see them with what is around them.
+- **The text of a reference comes from the document, not from the model.** The model only says where each entry starts and ends.
+- **Empty fields are filled in at once, without a review.** Where something is uncertain, the result says so: the model concluded it itself, such as the type or the language, a number is missing in a list of references, or not all of the document could be read.
+- **When a document is converted again while the job reads it,** the result may be about something that changed. It is not saved by itself, says so, and waits for you. New descriptions, classes or levels of headings don't matter here, as the text stays the same.
+- **What is there stays.** When the document already has another value, the result is **Kept what was there**, and shows both. Click **Use this instead** to take the one that was found.
+- **To overwrite what is there,** say so in the chat ("… and overwrite everything"), or choose **overwrite what is there** in Jobs. The overview says how many documents have values that can be overwritten. What you typed yourself always stays, and so does a field for which the job finds nothing. A value that a model set stays only without this choice, also when you asked for it in the chat. The result shows the old value crossed out, and **Undo** gives it back.
+- **Undo** gives back the value from before. If somebody changed the field meanwhile, it stays as it is. What you undo or reject, a later job doesn't fill in again; **Review again** takes that back.
+- **To choose:** only some fields, or only the references. If you want to check everything first, say so in the chat, or choose **only after your review** in Jobs: then nothing is saved until you open the line "5 results wait for your review" above the documents, select results, and click **Accept** or **Reject**.
+- What is longer than a field can hold, such as an abstract of more than 2,000 characters, is shown and never cut.
+- **Sessions**, under the job in the chat, has every document with its state. Open one to follow what the model is asked and answers while it works, or to read it later.
+- **Session**, under each document of the job in Jobs, shows everything that the model was asked about it and answered, also answers that could not be used. Each has its own UUID and a file on your computer; see [Session logs](sessions.md#sessions-of-jobs).
+- The documents themselves don't change, and get no new version. Only [classes of pictures](#classes-of-pictures), [descriptions](#describe-pictures-and-tables) and [repaired headings](#repair-headings) make one.
+
+### Types of documents
+
+Ask "classify the documents of this collection by type, as a job", or choose **Classify documents by type** in the form.
+
+- **The type comes from a fixed list** with three levels, such as *Technical, Engineering & Product › Geoscience & Subsurface › Well Report / Log*. When the exact type isn't clear, the document gets only the first one or two. One that fits nothing gets none, with the reason.
+- **It is in the metadata,** as **Type of document**, with the words of the document that show it. **Reference type** is something else: the BibTeX type, such as `article`.
+- **A type that is there stays,** unless you choose to overwrite it. One that you typed always stays. **Undo** gives back what was there.
+
+For labels of your own, use [Classify](#classify-documents).
+
+### Classify documents
+
+Ask "classify this collection as a job: does a paper introduce a model, a dataset or neither?", or choose **Classify** in the form, with one label on each line:
+
+```text
+model: Introduces a new model
+benchmark: Introduces a dataset or a metric
+```
+
+- **Each document gets one label of your list,** or several when you ask for that. Under it are the reason and the words of the document that show it. A document that fits no label is **unclear**, with the reason.
+- **The model reads the start of each document,** its headings and the start of each section, not every word.
+
+### Extract a table
+
+Ask "make a table of all results in these papers, as a job: the model, the dataset and the score", or choose **Extract a table** in the form, with one column on each line:
+
+```text
+Model*: The name of the model
+Dataset: What it was measured on
+Score, number (%): As printed
+```
+
+After the name come the type when it isn't text (number, whole number or yes/no), and a unit in brackets. A `*` is for a value that every row needs. The model in the chat can suggest labels and columns.
+
+- **Every value is what the document prints.** The model says where a value is, and the app reads it there. What isn't there is left out, and the result says so. The whole text and all tables are read, but not the pictures and the lists of references.
+- **A number is never converted or rounded.** What is printed as a limit, a range or in another unit, such as `<5`, `3–5` or `250 °F` in a column of °C, is no number: the cell stays empty, and **Notes** has what is printed.
+- **The app reads the unit** after the number or in the table header, including a header such as `ft` on its own or `Depth ft`. A letter or a word that is more often a name, such as the `K` of potassium or the `min` of *Depth min*, is no unit there. It recognizes common forms such as `m per second`, `m/s` and `Pa·s`. Capitals matter for symbols such as `mW` and `MW`. If the units conflict, the number stays blank and Notes keeps the measurement. The app never converts values. When it cannot find a printed unit, it can use a unit suggested by the model. Some words, such as *points*, are outside the unit list.
+- **A job can miss a row.** Compare with the document where every row counts.
+
+### The table of labels or rows
+
+When the documents are read, the job makes one new table in Assets by itself. The chat says so, with **Open table**. You can filter, change, chart and export it as any other. **Name of the table** in the form gives it a name; else it has that of the job.
+
+- **Leave out** under a result takes it out of the table, and **Take in again** brings it back. Each makes a new version of the table. When you or the chat changed the table meanwhile, it stays as it is, and the job makes another one.
+- **A document that can't be read** is left out, and the chat says how many there are. **Retry** reads them again, and adds their rows to the table.
+- **A job that was stopped** makes no table. **Make the table** above its documents makes one of what was read.
+- **Each row can be traced back:** it has the document with its version, the page and the ID of its result.
+
+### Gather values about one thing
+
+Ask "gather all metrics of ExampleOCR in this collection in a table, as a job", or choose **Gather values** in the form. The job makes one new table in Assets when all documents are read.
+
+- **This computer first looks for the name** in the text and tables of each document, also written as Example-OCR or Example OCR. Give other names under **Also called**. Documents without any of them are not read, and the list says so. That doesn't mean that they have no values: pictures and lists of references are not searched. **Also documents without the name** reads them too.
+- **Every value is a row,** with the metric, the unit, what it was measured on, the conditions, and the document with its page. Nothing is converted or averaged.
+- **When documents report different values for the same,** all stay, and **Notes** says what the others report. It also says when a row calls the thing otherwise, such as "our model": check these.
+
+### Classes of pictures
+
+Ask "classify the pictures of this collection, as a job", or choose **Classify pictures** in the form. Each picture gets one class, such as map, line chart, photograph or logo.
+
+- **Pictures that have a class are skipped.** Many get one when a document is converted. To classify them too, ask for it, or choose **Classify again pictures that have a class**.
+- **Each document gets one new version** with its classes, which the Library shows under **Classified as**. **Undo** takes one back, unless somebody changed it since. A class that was there already, such as from another job, is **Unchanged**, and has no Undo.
+- **It needs a model that sees images,** as descriptions do. The same image in one document, such as a logo on every page, is asked about once.
+- **Nothing can check a class.** Look at the picture where it counts.
+
+### Describe pictures and tables
+
+Ask "describe all pictures of this collection, as a job", or choose **Describe pictures** or **Describe tables** in the form. For one document you can give numbers, such as 1, 4.
+
+- **Each document gets one new version** with all its descriptions, also with forty pictures. Nothing else in the file changes, and the earlier version stays. The Library shows the descriptions in the lists of pictures and tables, and under **Details** what a version was made from.
+- **Pictures need a model that sees images.** When the app doesn't know whether yours does, the job first shows it a small test image. A model that can't say what is on it stops the job, before it sees a document. Choose another one for the task in `/model`.
+- **Pictures without an image,** or with one that can't be read, are left out, and the others keep their numbers. The result names them. A document with an image that can't be read can't be opened in the Library, with or without descriptions.
+- **Numbers in the description of a table** must be printed in the table: a sentence with another number is left out. A description of a picture can't be checked like this. Names and numbers in it can be wrong, so look at the picture where they count.
+- **Descriptions that are there stay,** unless you choose to overwrite them. **Undo** takes one back, in a new version.
+- **The chat reads the descriptions too,** marked as descriptions and not as words of the document.
+- **`/library reconvert`** makes a version from the original, without descriptions. Run the job again for that one.
+
+### Repair headings
+
+A converter often gives all headings the same level, or puts 3.1 next to 3. Ask "repair the headings of this collection, as a job", or choose **Repair headings** in the form.
+
+- **Each document gets one new version** with the new levels. Only levels change: no words, no order, and no text becomes a heading. A printed table of contents stays as it is.
+- **Result** shows the contents before and after, next to each other. **Undo** takes one level back, and **Undo all** gives back what was there, in a new version.
+- **The rules are checked:** 3.1 is right below 3, a repeated heading keeps its level, and a heading is at most one level below the one before it. Where these overrule the model, or the model was unsure, the result says so. Without numbers, two levels can both be right, so look at these.
+- **The first heading becomes the title** only when nothing comes before it. Otherwise it stays with the highest sections.
+- **To check first,** choose **only after your review**, and accept all or some. A level that would leave a gap in the contents waits until you accept the headings around it too.
+- **A document without headings** is left out. When it shows some, convert it again with another model.
+- **`/library reconvert`** makes a version from the original, with its old levels. Run the job again for that one.
+
+To see the contents of any document, open it in the Library and click **127 headings** below its title. A heading goes to its page. In a document without pages, it shows the text of the section.
+
+### Summarize many documents
+
+Ask "summarize this collection as a job: how do the papers read tables?", or choose **Summarize** in the form. The job makes one new document in the library, by theme, with where the documents disagree and a list of the sources.
+
+- **Every sentence cites its documents,** and is compared with the passages by a model. What they don't say, or say otherwise, is left out, and so is a sentence with a number that is not in them. **Sentences and their sources**, in the job, shows all of them, with the exact places, and why some were left out. The check can be wrong too.
+- **Reading and writing can use different models:** choose them for the task in `/model`, such as a small one to read and a large one to write.
+- **Summarizing earlier results** starts with **What an earlier job found** and the job number. The checker uses source passages and cited table cells with their original headers. A label definition helps interpret the passage. For example, a bridge opened in 1907 qualifies as *old* under a rule of *opened before 1915*. The date in the rule cannot supply a missing date in the document. Leaving a result out before publication counts as a missing document for that summary.
+- Documents that a job wrote are left out of later jobs on a collection or the library, unless you name them.
+
+### When a document can't be read
+
+A job that makes one table or document writes nothing when a document fails, and asks you: **Retry**, or **Write without 1 document**, which says so in the document. The same goes for a document that left the collection, or went to the trash, before the summary was saved: put it back and click **Retry**, which doesn't read it again, or write without it. When a later **Retry** does read it, the job makes a new version of the same table or document. If you changed it, or put it in the trash, the job makes a new one and leaves yours as it is.
 
 ## Sessions
 

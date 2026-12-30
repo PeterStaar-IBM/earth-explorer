@@ -23,6 +23,8 @@ ENTRY_TYPES = ("article", "book", "inbook", "incollection", "inproceedings", "pr
 FIELDS: dict[str, tuple[str, str]] = {
     "title": (TEXT, "The title, such as 'Lekhwair Field, Mender-Lekhwair Arch, Oman'"),
     "entry_type": (CHOICE, "The kind of document, as a BibTeX entry type: " + ", ".join(ENTRY_TYPES)),
+    "document_type": (TEXT, "The type of document: its domain, family and type, such as 'Research, Academic & Intellectual Property › "
+                            "Academic Literature › Journal Article'"),
     "subtitle": (TEXT, "A subtitle"),
     "authors": (AUTHORS, "The authors in their order, each with last_name, first_name and, when the document shows "
                          "them, orcid, affiliations (each one in full, as written), equal_contribution and "
@@ -57,8 +59,8 @@ FIELDS: dict[str, tuple[str, str]] = {
 LONGEST = {"title": 300, "subtitle": 300, "booktitle": 300, "url": 1000, "summary": 2000, "note": 500}
 LONGEST_TEXT = 200
 MOST_ITEMS = 50
-# A list of references is longer, and so is each item.
-LIST_LIMITS = {"references": (1000, 1000)}
+# A list of references is longer, and so is each item: some name every one of a thousand authors.
+LIST_LIMITS = {"references": (1000, 20_000)}
 # An author, as PubMed has them: names, an ORCID, and the affiliations of this author.
 MOST_AUTHORS, MOST_AFFILIATIONS, LONGEST_NAME, LONGEST_AFFILIATION = 500, 20, 100, 300
 AUTHOR_KEYS = ("last_name", "first_name", "orcid", "affiliations", "equal_contribution", "corresponding")
@@ -207,10 +209,95 @@ def converted_title(db: sqlite3.Connection, asset_id: str) -> str | None:
     return row["title"] if row else None
 
 
+def apply(db: sqlite3.Connection, asset_id: str, new: dict[str, Any], remove: list[str], set_by: str) -> list[dict[str, Any]]:
+    """Sets (new, checked before) and removes fields in a transaction that is open. Returns what changed, each with the
+    number of its entry in metadata_changes."""
+    before = read(db, [asset_id]).get(asset_id, {})
+    changes = []
+    time = now()
+    for field, value in [*new.items(), *((field, None) for field in remove)]:
+        old = before.get(field)
+        if old == value:
+            continue
+        if value is None:
+            db.execute("DELETE FROM document_metadata WHERE asset_id = ? AND field = ?", (asset_id, field))
+        else:
+            db.execute("INSERT INTO document_metadata VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET "
+                       "value = excluded.value, set_by = excluded.set_by, updated = excluded.updated",
+                       (asset_id, field, json.dumps(value, ensure_ascii=False), set_by, time))
+        number = db.execute(
+            "INSERT INTO metadata_changes (asset_id, field, old, new, set_by, time) VALUES (?, ?, ?, ?, ?, ?) RETURNING change_no",
+            (asset_id, field, None if old is None else json.dumps(old, ensure_ascii=False),
+             None if value is None else json.dumps(value, ensure_ascii=False), set_by, time)).fetchone()[0]
+        changes.append({"field": field, "old": old, "new": value, "change_no": number})
+    if any(item["field"] == "title" for item in changes):
+        # assets.title is what lists show and search: the given title, or else the one the converter read.
+        db.execute("UPDATE assets SET title = coalesce(?, ?, title) WHERE asset_id = ?",
+                   (new.get("title"), converted_title(db, asset_id), asset_id))
+    if changes:
+        pages.raise_revision(db, "assets")
+    return changes
+
+
 def change(catalogue: Catalogue, wanted: Any, values: Any = None, remove: Any = None,
            set_by: str = "model") -> dict[str, Any]:
     """Sets fields (values) and removes fields (remove) of one document. Returns its id, its title and the changes,
     each with the value before and after. Removing the title gives back the one that the converter read."""
+    return catalogue.write(lambda db: change_in(db, wanted, values, remove, set_by))
+
+
+class Rehearsed(Exception):
+    """Takes back a transaction that was only a try."""
+
+
+def replay(db: sqlite3.Connection, edits: list[dict[str, Any]]) -> list[dict[str, Any] | AppError]:
+    """Apply only the fields that changed in rehearsal. Compare with history as it was at the start of this
+    transaction, so successive changes in this answer can build on each other. A conflict leaves that edit out."""
+    through = db.execute("SELECT coalesce(max(change_no), 0) FROM metadata_changes").fetchone()[0]
+    results = []
+    protected: dict[str, set[str]] = {}
+    for edit in edits:
+        try:
+            asset_id = document_id(db, edit["id"])
+            fields = {each["field"]: each["new"] for each in edit["changes"]}
+            # A later round of the same answer cannot override a conflict in an earlier round.
+            changed = protected.setdefault(asset_id, set())
+            changed.update(field for (field,) in db.execute(
+                "SELECT DISTINCT field FROM metadata_changes WHERE asset_id = ? AND change_no > ? AND change_no <= ?",
+                (asset_id, edit["revision"], through)) if field in fields)
+            if conflicts := changed.intersection(fields):
+                raise AppError(f"Newer changes to {', '.join(sorted(conflicts))} were kept. Check these fields before trying again.")
+            results.append(change_in(db, asset_id, {key: value for key, value in fields.items() if value is not None},
+                                     [key for key, value in fields.items() if value is None]))
+        except AppError as error:
+            results.append(error)
+    return results
+
+
+def rehearse(catalogue: Catalogue, before: list[dict[str, Any]], edits: list[dict[str, Any]]) -> list[dict[str, Any] | AppError]:
+    """What each of these edits {document, set, remove} would change, after those before them. Nothing is saved."""
+    found: list[dict[str, Any] | AppError] = []
+
+    def attempt(db: sqlite3.Connection) -> None:
+        revision = db.execute("SELECT coalesce(max(change_no), 0) FROM metadata_changes").fetchone()[0]
+        replay(db, before)
+        for edit in edits:
+            try:
+                change = change_in(db, edit.get("document"), edit.get("set"), edit.get("remove"))
+                found.append({**change, "revision": revision})
+            except AppError as error:
+                found.append(error)
+        raise Rehearsed
+
+    try:
+        catalogue.write(attempt)
+    except Rehearsed:
+        pass
+    return found
+
+
+def change_in(db: sqlite3.Connection, wanted: Any, values: Any, remove: Any, set_by: str = "model") -> dict[str, Any]:
+    """change, in a transaction that is open. Everything is checked before anything is written."""
     values = values if values is not None else {}
     remove = remove if remove is not None else []
     if not isinstance(values, dict) or not isinstance(remove, list) or not all(isinstance(item, str) for item in remove):
@@ -223,37 +310,10 @@ def change(catalogue: Catalogue, wanted: Any, values: Any = None, remove: Any = 
     for field in remove:
         checked(field, {YEAR: 2000, CHOICE: "misc"}.get(FIELDS.get(field, (TEXT,))[0], "x"))
     new = {field: checked(field, value) for field, value in values.items()}
-
-    def write(db: sqlite3.Connection) -> dict[str, Any]:
-        asset_id = document_id(db, wanted)
-        before = read(db, [asset_id]).get(asset_id, {})
-        changes = []
-        time = now()
-        for field, value in [*new.items(), *((field, None) for field in remove)]:
-            old = before.get(field)
-            if old == value:
-                continue
-            if value is None:
-                db.execute("DELETE FROM document_metadata WHERE asset_id = ? AND field = ?", (asset_id, field))
-            else:
-                db.execute("INSERT INTO document_metadata VALUES (?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET "
-                           "value = excluded.value, set_by = excluded.set_by, updated = excluded.updated",
-                           (asset_id, field, json.dumps(value, ensure_ascii=False), set_by, time))
-            db.execute("INSERT INTO metadata_changes (asset_id, field, old, new, set_by, time) VALUES (?, ?, ?, ?, ?, ?)",
-                       (asset_id, field, None if old is None else json.dumps(old, ensure_ascii=False),
-                        None if value is None else json.dumps(value, ensure_ascii=False), set_by, time))
-            changes.append({"field": field, "old": old, "new": value})
-        if any(item["field"] == "title" for item in changes):
-            # assets.title is what lists show and search: the given title, or else the one the converter read.
-            given = new.get("title")
-            db.execute("UPDATE assets SET title = coalesce(?, ?, title) WHERE asset_id = ?",
-                       (given, converted_title(db, asset_id), asset_id))
-        if changes:
-            pages.raise_revision(db, "assets")
-        title = db.execute("SELECT title FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()["title"]
-        return {"id": asset_id, "title": title, "changes": changes}
-
-    return catalogue.write(write)
+    asset_id = document_id(db, wanted)
+    changes = [{name: each[name] for name in ("field", "old", "new")} for each in apply(db, asset_id, new, remove, set_by)]
+    title = db.execute("SELECT title FROM assets WHERE asset_id = ?", (asset_id,)).fetchone()["title"]
+    return {"id": asset_id, "title": title, "changes": changes}
 
 
 def history(catalogue: Catalogue, wanted: Any, limit: int = 50) -> list[dict[str, Any]]:

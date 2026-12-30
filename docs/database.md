@@ -58,7 +58,7 @@ One row for each table or document, live or in the trash. Written by `AssetStore
 | `created` | When the first version was made |
 | `updated` | When the current version was made. The order of the lists |
 | `license` | The license notice of the data, such as "© OpenStreetMap contributors, ODbL 1.0 …", or empty |
-| `origin_type` | How it was made: `search`, `web`, `derived`, `edited`, `copy`, `extracted`, `app`, `chat`, `file` (from `/library add`) or `collection` (the description of a collection). Migration 4 made the table again to add the last two |
+| `origin_type` | How it was made: `search`, `web`, `derived`, `edited`, `copy`, `extracted`, `app`, `chat`, `file` (from `/library add`), `collection` (the description of a collection) or `analysis` (saved from the results of an analysis job). Migrations 4 and 22 made the table again to add the last three |
 | `origin_key` | What makes a new version of this asset, not a new asset: `search:<sha256>` for a search, the address for a web page. Unique among live assets of a kind (index `assets_origin`) |
 | `last_number` | The highest version number given, also to a version that was never finished or is in the trash. Numbers are never used twice |
 | `current_number` | The version that is shown. Empty while the first version is written |
@@ -77,7 +77,7 @@ One row for each version.
 | `title` | The title of a document version. Empty for a table version |
 | `folder` | Where its files are now: `assets/<id>/v<n>`, or a folder in `trash/` |
 | `bytes` | The size of its files |
-| `state` | `pending` (written, not yet in its folder), `live`, `trash`, or `quarantined` (its files were missing or changed, and went to the trash) |
+| `state` | `pending` (written and awaiting publication), `live`, `trash`, or `quarantined` (files were missing or changed, or an analysis input was withdrawn before publication) |
 
 ### `files`
 
@@ -101,7 +101,7 @@ Each change of files: a new version, or a move to or from the trash. See [data.m
 | `asset_id`, `number` | The version |
 | `source_folder` | Where the files come from: `staging/<operation_id>` for a new version |
 | `target_folder` | Where they go |
-| `state` | `reserved` → `staged` → `committed`; or `abandoned` (stopped before anything changed) or `quarantined` |
+| `state` | `reserved` → `staged` → `committed`, or `abandoned` (stopped before staging) or `quarantined`. For analysis jobs the store checks the inputs again in the transaction that makes a version live, including during startup recovery. A withdrawn output goes to quarantine and the last live version stays current. |
 | `created`, `updated` | When it started, and its last change |
 | `job_item` | The `operation_id` of the job item that saved this version, or empty. Index `storage_operations_by_job_item` lets one item commit once: saving the item again, such as after a crash, finds its version and saves nothing |
 
@@ -216,7 +216,7 @@ How a table version was made when it was not a search.
 | Column | Meaning |
 | --- | --- |
 | `asset_id`, `number` | Primary key |
-| `type` | `derived` (by SQL), `edited`, `copy`, `extracted` (from a document), `app` (New table) or `chat` (`create_table`) |
+| `type` | `derived` (by SQL), `edited`, `copy`, `extracted` (from a document), `app` (New table), `chat` (`create_table`) or `analysis` (the documents are in `analysis_artifact_sources`) |
 | `sql` | The SQL of a derived table |
 | `from_number` | The version that was edited or copied |
 | `table_number` | The table of the document that was extracted |
@@ -259,6 +259,27 @@ Where the original of a document came from, and when.
 | `bytes` | The size of the original |
 | `retrieved` | When it was read |
 
+### `document_edits`
+
+Versions that were made by changing an earlier version, and not by converting the original (`document_edits.py`). They have no row in `acquisitions` and `conversions`: those of the origin count.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number` | Primary key |
+| `parent_number` | The version whose file was changed |
+| `origin_number` | The converted version that it goes back to |
+| `made_by` | The operation of the job, such as `describe_pictures`, or what the user decided about its results |
+| `job_no` | The job, or empty |
+
+### `document_edit_changes`
+
+The descriptions of pictures and tables, the classes of pictures, and the levels of headings, that differ from the parent.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `kind`, `item_number` | Primary key: the version, `picture`, `table`, `class` (of a picture) or `heading`, and its number in the document. The headings are those of the running text |
+| `before`, `after` | The description or the class, or empty for none. For a heading its level, such as `3` |
+
 ### `conversions`
 
 How the original became a DocLang document.
@@ -296,7 +317,7 @@ the current version, also after a new version: `assets.title` is a copy of it, f
 
 | Column | Meaning |
 | --- | --- |
-| `asset_id`, `field` | Primary key. `field` is one of `FIELDS` in `document_metadata.py`, such as `title`, `entry_type`, `authors`, `year`, `journal`, `doi`. Rows of fields that are no longer offered (`regions`, `countries`, `basins`, `fields`, `formations`, `ages`, from before the BibTeX fields) stay, unseen |
+| `asset_id`, `field` | Primary key. `field` is one of `FIELDS` in `document_metadata.py`, such as `title`, `entry_type`, `document_type`, `authors`, `year`, `journal`, `doi`. Rows of fields that are no longer offered (`regions`, `countries`, `basins`, `fields`, `formations`, `ages`, from before the BibTeX fields) stay, unseen |
 | `value` | JSON: a text, a year or a list of texts |
 | `set_by` | `model` or `user` |
 | `updated` | When it was set |
@@ -313,6 +334,23 @@ Every change of a title or a field, so that it can be looked up and undone.
 | `old`, `new` | The value before and after, as JSON; empty when there was none |
 | `set_by` | `model` or `user` |
 | `time` | When |
+
+### `analysis_evidence`
+
+Exact places in versions of documents, checked once against the file (`evidence.py`). What analysis jobs find points to them (`analysis_finding_evidence`). A place in a new version of a document is new evidence.
+
+| Column | Meaning |
+| --- | --- |
+| `evidence_id` | Primary key, a UUID |
+| `asset_id`, `number` | The version that says it. No foreign key, so that citations never stop a version from being removed |
+| `archive_sha256` | The DCLX file that was read. Evidence opens only from the same file |
+| `index_revision` | How its elements were read (`REVISION` in `document_index.py`) |
+| `kind` | `text`, `cell` or `picture` |
+| `selector` | Where, as JSON: `spans` of element paths with start and end in their texts (Unicode code points from 0, the end not included), a `cell` of a `table` with its `row` and `column` from 1, or a `picture` with a `box` in pixels. Unique in a version and index revision |
+| `excerpt` | The words there, as they are written. Empty for a picture |
+| `content_sha256` | SHA-256 of the elements, or of the image |
+| `page` | The page, from 1 |
+| `created` | When |
 
 ### `sources`
 
@@ -333,6 +371,229 @@ Which document a source belongs to. The same content from two places is one docu
 | `asset_id` | The document |
 | `unbound` | When the source moved to another document, or empty. Index `source_bindings_open` allows one open binding for each source; `source_bindings_by_asset` finds the sources of a document |
 
+### `analysis_requests`
+
+What a job that asks a model about documents was asked for, one row for each job (`analysis_jobs.py`). `origin`, `request_id` and `intent` are unique together, so the same request finds its job again.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no` | Primary key, the job |
+| `origin` | `chat` or `jobs` (the form) |
+| `request_id` | A UUID from the app: the question in the chat, or one use of the form. Never from a model |
+| `intent` | SHA-256 of the request with its defaults filled in |
+| `call_id` | The tool call that asked, or empty |
+| `operation`, `operation_revision` | What it does (`analysis_operations.py`), and the revision that the overview was made with |
+| `index_revision` | How the places in documents were counted (`REVISION` in `document_index.py`) |
+| `request` | JSON: scope, options, parts, models and `dry_run` |
+| `routes` | JSON: for each part of the operation its model, why it is that one, where it runs, and a digest of its address. Never a key |
+| `basis` | SHA-256 of the operation and its models. Index `analysis_requests_by_basis` finds earlier jobs whose times can be compared |
+
+### `analysis_sources`
+
+The versions that a job reads, written down when it is asked for.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `position` | Primary key |
+| `asset_id`, `number` | The version, once in a job. No foreign key. Index `analysis_sources_by_asset` finds the jobs that use a document |
+| `title` | Its title then |
+| `sha256` | Of its DCLX file. Another file is not read. Empty for a table |
+| `baseline` | JSON: the metadata that the operation may change, with the latest change of each field |
+| `excluded` | Why it is not read, or empty |
+
+### `document_analysis_items`
+
+One row for each document of such a job, and for each step after them, beside its row in `job_items`.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal` | Primary key |
+| `position` | The document in `analysis_sources`. Empty for a step (migration 23) |
+| `part` | `read` (a document), or a step after the documents: `combine` (puts results of others together) or `write` (makes the new document or table) |
+| `label` | The name of a step, such as "Combine documents 1 to 8" |
+| `coverage` | JSON: what of it can be read, and what not. Empty when it is skipped |
+
+### `analysis_units`
+
+The steps of a document, with their answers. A step with an answer is not asked for again.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal`, `position` | Primary key: the document, and the step in it. Index `analysis_units_by_state` counts them |
+| `stage` | The stage of the operation, such as `read`, or `finish` |
+| `key`, `label` | Its name in the document, unique there, and for people |
+| `selector` | JSON: what it reads |
+| `state` | `waiting`, `answered` (the answer is kept, the document is not saved yet), `done`, `failed`, or `excluded` (no longer wanted) |
+| `run_revision`, `generation` | The run and the attempt of the document that settled it |
+| `result` | JSON: the answer, after its check |
+| `seconds` | How long it took, without waiting for its turn |
+| `code`, `reason` | Why it failed |
+| `updated` | When it changed |
+
+### `analysis_runs`
+
+What was approved: one row for Start, and one for each Retry.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `run_revision` | Primary key |
+| `documents` | How many documents it was approved for |
+| `max_calls` | The most requests that it may send |
+| `calls` | Those that it took, counted before each is sent. One that the server turned away for its rate limit is given back |
+| `approved` | When |
+
+### `analysis_calls`
+
+Every request that was sent to a model, also without an answer. What was asked and said is in the [session](sessions.md#sessions-of-jobs) of the document.
+
+| Column | Meaning |
+| --- | --- |
+| `call_no` | Primary key |
+| `job_no`, `ordinal`, `position` | The step. Index `analysis_calls_by_unit` counts its requests |
+| `run_revision`, `generation` | The run and the attempt of the document |
+| `role` | The part of the operation whose model it asked |
+| `repair` | 1 when it asks again after an answer that could not be used |
+| `started`, `ended` | When. Index `analysis_calls_open` has those without an end |
+| `outcome` | `answered`, `invalid` (an answer that could not be used), `limited` (turned away), `failed`, or `uncertain`: sent, and nobody knows whether it was answered and paid for |
+| `code`, `status` | Why, and the HTTP status |
+| `seconds`, `input_tokens`, `output_tokens` | How long it took, and what the server counted |
+
+### `analysis_findings`
+
+One value that a job found in a version of a document (`analysis_results.py`). It never changes.
+
+| Column | Meaning |
+| --- | --- |
+| `finding_id` | Primary key, a UUID |
+| `job_no`, `ordinal`, `unit` | The document in the job, and the step that found it |
+| `run_revision` | The approved run |
+| `asset_id`, `number` | The version that was read |
+| `field`, `position` | What it is about, such as `references`, and its place in the list, from 1. Unique in a document of a job |
+| `value` | JSON |
+| `method` | `transcribed`: the words are in the document. `inferred`: the model concluded it |
+| `model`, `operation_revision` | Who found it: the name of the model, and the revision of the operation with its prompts |
+| `created` | When |
+
+### `analysis_finding_evidence`
+
+| Column | Meaning |
+| --- | --- |
+| `finding_id`, `position` | Primary key |
+| `evidence_id` | The place, in `analysis_evidence`. Index `analysis_finding_evidence_by_evidence` finds what cites a place |
+
+### `analysis_changes`
+
+What a job made of its findings for one field of a document. One row for each field.
+
+| Column | Meaning |
+| --- | --- |
+| `change_id` | Primary key, a UUID |
+| `job_no`, `ordinal`, `field` | Unique together |
+| `asset_id`, `number` | The version that was read |
+| `before`, `baseline` | JSON: what the document said, and the number of the latest change of the field then |
+| `after` | JSON: what was found, or empty |
+| `digest` | Of the value as it is compared. Index `analysis_changes_by_value` finds what was rejected before |
+| `state` | `saved`, `unchanged`, `kept` (the document has another value, which stays; migration 21), `pending` (waits for the user, in a job that was asked to), `accepted`, `rejected`, `undone`, `unsavable` (too long, or too many), `none_found` or `found` (a label or a row that stays in the job; migration 22). `rejected` then means left out. Index `analysis_changes_by_state` |
+| `reason` | Why it isn't saved, or what to know about it |
+| `change_no` | The change in `metadata_changes` that it made |
+
+### `analysis_result_revisions`
+
+Counted up with each document that is saved and each decision. A view and a decision name the revision that they mean.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `revision` | Primary key |
+| `action` | `document`, or what the user did: `accept`, `reject`, `undo` or `reopen` |
+| `action_id`, `asked`, `result` | For a decision: a UUID for the click, unique; the digest of what it asked; and what came out, as JSON, for a click that comes twice |
+| `created` | When |
+
+### `analysis_decisions`
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `revision`, `change_id` | Primary key: the decision and the result. Index `analysis_decisions_by_change` has the history of a result |
+| `state_before`, `state_after` | Its states |
+| `change_no` | The change in `metadata_changes` that it made, or empty |
+
+### `analysis_receipts`
+
+Written in the transaction that saves the results of a document, so that a document is saved once, also when the app stops right after.
+
+| Column | Meaning |
+| --- | --- |
+| `operation_id` | Primary key, from `job_items` |
+| `job_no`, `ordinal`, `revision` | The document, and the revision of the results that it made |
+| `notes` | JSON: the fields that were not found, how the list of references was found, and whether the document could be read in full |
+| `created` | When |
+
+### `analysis_artifact_sources`
+
+The documents behind a table or a document that an analysis job made (`analysis_tables.py`, `analysis_outputs.py`): every document of the job, also those that gave nothing. Each row of the table has the `change_id` of its result in the column **Result ID**.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `ordinal` | Primary key: the version of the table, and the document in the job |
+| `job_no` | The job. Index `analysis_artifact_sources_by_job` finds the tables of a job |
+| `revision` | The revision of the results that was saved |
+| `disposition` | `used`, `none` (nothing was found, or everything was left out), `failed` or `excluded` (not read) |
+| `rows` | How many of its results are in the table, or how many sentences cite it |
+
+### `analysis_step_inputs`
+
+What a step of a job needs before it can run (`analysis_steps.py`): items before it in the same job.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal`, `input` | Primary key: the step, and the item that it needs. Index `analysis_step_inputs_by_input` finds the steps after an item |
+
+### `analysis_gaps`
+
+Documents that could not be read, and that the user chose to write without.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal`, `run_revision` | Primary key: the document, and the run that the decision started |
+| `reason` | Why it could not be read |
+| `accepted` | When the user decided |
+| `withdrawn` | When a later Retry did read it. The decision counts until then |
+
+### `analysis_outputs`
+
+What a job made of many documents (`analysis_outputs.py`), a row for each time that it wrote. The latest counts.
+
+| Column | Meaning |
+| --- | --- |
+| `operation_id` | Primary key: `job_items.operation_id` of the step that wrote. The version has it in `storage_operations.job_item`, so a restart doesn't write twice |
+| `job_no`, `ordinal`, `run_revision` | The job, the step and the run. Index `analysis_outputs_by_job` |
+| `outcome` | `published`, `published_with_gaps` (without documents that could not be read) or `no_results` (nothing was made) |
+| `asset_id`, `number` | The version that was made |
+| `notes` | JSON: how many documents were used, and how many sentences or rows there are |
+| `created` | When |
+
+### `analysis_statements`
+
+The sentences that a model wrote for a document, also those that were left out after the check.
+
+| Column | Meaning |
+| --- | --- |
+| `statement_id` | Primary key, a UUID |
+| `operation_id`, `position` | What it was written for, and its place there. Unique together |
+| `heading`, `text` | Its section, and the sentence |
+| `verdict` | `supported`, `contradicted` or `insufficient`. Only supported ones are in the document |
+| `reason` | Why it was left out |
+| `place` | JSON: where it is in the document that was saved, as `selector` in `analysis_evidence` |
+
+### `analysis_statement_sources`
+
+The passages behind a sentence. With `analysis_findings`, each sentence leads to exact places in the first documents, also when steps in between put them together.
+
+| Column | Meaning |
+| --- | --- |
+| `statement_id`, `position` | Primary key |
+| `finding_id` | What was found in the document |
+| `evidence_id` | The exact place |
+
 ## Jobs
 
 Background work of all kinds, such as adding a folder to the library. Written by `Jobs` (`jobs.py`). Each job waits for **Start** after its scan; see [the plan of the library](https://github.com/PeterStaar-IBM/earth-explorer/blob/main/.plans/completed/2026-12-25-library-add-v2.md), §5.
@@ -342,7 +603,7 @@ Background work of all kinds, such as adding a folder to the library. Written by
 | Column | Meaning |
 | --- | --- |
 | `job_no` | The number that `/jobs` shows, such as `#12`. Primary key, never used again |
-| `name` | Its name for people, such as "Carbonate reservoir field reports": the chat model in use proposes it when the scan ends, from the given folder's name and the file names, if the model runs on this computer and the job is not a dry run; or else "8 PDFs from update111" (`job_names.py`). Empty until it is named |
+| `name` | Its name for people, such as "Carbonate reservoir field reports": the chat model in use proposes it when the scan ends, from the given folder's name and the file names, if the model runs on this computer (not one of Ollama's cloud models) and the job is not a dry run; or else "8 PDFs from update111" (`job_names.py`). Empty until it is named |
 | `job_id` | A UUID (version 4), unique: the number counts up in this catalogue, the UUID names the job anywhere. Migration 15 gave the jobs from before a random one |
 | `kind` | What the job does, such as `library_add`. The kind adds its own tables for its options |
 | `state` | `scanning` → `waiting_for_start` (or `dry_run`, `failed`, `cancelled`) → `running` → `done`, `done_with_errors`, `failed` or `stopped` |
@@ -363,7 +624,7 @@ Index `jobs_by_kind (kind, job_no DESC)` gives `/library jobs` its pages, and `j
 | --- | --- |
 | `job_no`, `ordinal` | Primary key. The ordinal counts from 1 in the order of the scan |
 | `state` | `planned` or `skipped` (with the reason) before Start; then `waiting` → `running` → `done`, `failed`, `stopped`, `retry_wait` or `needs_review` (it changed since Start) |
-| `operation_id` | A UUID, the same for each attempt. The version that the item saves names it (`storage_operations.job_item`) |
+| `operation_id` | A UUID, the same for each attempt. In an analysis job it is also the UUID of the [session](sessions.md#sessions-of-jobs) of the document. The version that the item saves names it (`storage_operations.job_item`) |
 | `attempts` | How often it was given out |
 | `generation` | Raised each time it is given out: an answer of an older generation is not kept |
 | `lease_until` | The runner extends it while the item runs. On restart, unfinished work returns to waiting under a running job or stopped under a stopped job. A committed version can restore the result without another conversion. Pending collection writes finish when the item runs again |

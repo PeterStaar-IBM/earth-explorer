@@ -11,11 +11,14 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from uuid import uuid4
 
 import samples
-from earth_explorer import jobs, models, tools
+from earth_explorer import document_edits, jobs, models, tools
+from earth_explorer.archive_editor import Edit
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
+from earth_explorer.documents import Library
 from earth_explorer.editing import checked_columns
 from earth_explorer.jobs import Jobs
 from earth_explorer.library_add import LibraryAdd, LibraryReconvert
@@ -202,7 +205,7 @@ class LibraryMoreTest(unittest.TestCase):
         notes = self.library_file("md")
         job_no = self.reconverting.create(self.jobs, {"ids": [notes["id"][:8]]})
         self.jobs.wait(job_no)
-        with self.assertRaisesRegex(AppError, f"Job #{job_no} writes to"):
+        with self.assertRaisesRegex(AppError, f"Job #{job_no} uses"):
             self.assets.delete_documents([notes["id"][:8]])
         self.jobs.cancel(job_no)
         self.assertEqual(self.assets.delete_documents([notes["id"][:8]]), 1)
@@ -231,7 +234,7 @@ class LibraryMoreTest(unittest.TestCase):
         other = self.library_file("docx")
         job_no = self.reconverting.create(self.jobs, {"ids": [other["id"][:8]]})
         self.jobs.wait(job_no)
-        with self.assertRaisesRegex(AppError, f"Job #{job_no} writes to"):
+        with self.assertRaisesRegex(AppError, f"Job #{job_no} uses"):
             delete_document(request, {"id": other["id"], "version": 1})
         self.jobs.cancel(job_no)
         with mock.patch("earth_explorer.main.asset_page", return_value={"result": "page"}):
@@ -459,6 +462,21 @@ class LibraryMoreTest(unittest.TestCase):
         job_no = self.reconverting.create(self.jobs, {"ids": [imported["id"][:8]]})
         self.jobs.wait(job_no)
         self.assertEqual(self.jobs.read(job_no)["message"], "Nothing to do.")
+
+    def test_reconvert_a_document_with_descriptions(self):
+        """The original is that of the converted version. The new conversion has no descriptions, and the old versions keep theirs."""
+        notes = self.library_file("html")
+        library = Library()
+        done = document_edits.publish(self.assets, library, notes["id"], 1, [Edit("table", 1, None, "What the table says.")], "describe_tables", None, str(uuid4()))
+        self.assertEqual((done.number, len(done.done), done.refused), (2, 1, []))
+        job_no = self.reconverting.create(self.jobs, {"ids": [notes["id"][:8]]})
+        self.jobs.wait(job_no)
+        job = self.run_job(job_no)
+        self.assertEqual((job["state"], job["overview"]["outcomes"]), ("done", {"version": 1}))
+        after = self.assets.read(notes["id"])
+        self.assertEqual([version["number"] for version in after["versions"]], [1, 2, 3])
+        said = [library.descriptions(self.assets.document_path(after, {"number": number})) for number in (1, 2, 3)]
+        self.assertEqual(said, [{}, {("table", 1): "What the table says."}, {}])
 
 
 if __name__ == "__main__":

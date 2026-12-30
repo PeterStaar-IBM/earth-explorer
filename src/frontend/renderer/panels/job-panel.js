@@ -1,6 +1,6 @@
 // The Jobs view: background work of all kinds. A job shows its overview and waits for Start; then its progress.
 // The view asks the backend again once a second while it is open and a job is active, and never when it is hidden.
-const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScreen } = (() => {
+const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScreen, countsByState } = (() => {
   const POLL_MS = 1000;
   const ACTIVE = new Set(["scanning", "waiting_for_start", "running"]);
 
@@ -37,17 +37,67 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     }[state] ?? state;
   }
 
+  // A job that counts its steps, such as an analysis (analysis_jobs.py).
+  const inSteps = (job) => job.progress?.unit === "steps";
+
+  // "about 6 min left", or why nobody knows.
+  function timeLeft(job) {
+    const { stages, wait_reason: reason } = job.progress;
+    if (job.state !== "running") {
+      return null;
+    }
+    const waiting = reason?.replace(/\.$/, "");
+    if (job.seconds_left) {
+      return [`about ${duration(job.seconds_left)} left`, waiting].filter(Boolean).join(" · ");
+    }
+    if (waiting) {
+      return waiting;
+    }
+    const part = stages.find(({ seconds_left: left }) => left);
+    return part ? `about ${duration(part.seconds_left)} left of ${part.title.toLowerCase()}, the rest is not known yet`
+      : "estimating the time";
+  }
+
+  // "Reading references · 84 of 120 windows · 19 of 27 documents · about 6 min left"
+  function stepsOf(job) {
+    const { progress } = job;
+    const { documents, stages } = progress;
+    const stage = stages.find(({ done, total }) => done < total);
+    const counts = job.counts ?? {};
+    // A step that waits for a decision did not fail.
+    const failed = (counts.failed ?? 0) + (progress.makes ? 0 : counts.needs_review ?? 0);
+    const parts = [
+      ...(progress.run_revision > 1 ? [`Run ${progress.run_revision}`] : []),
+      ...(job.state === "running" && stage && stage.stage !== "finish"
+        // Not "2 of 6 documents · 2 of 6 documents", for a stage with one step in each document.
+        ? [stage.title, ...(stage.done === documents.done && stage.total === documents.total && stage.unit[1] === "documents"
+          ? [] : [`${stage.done.toLocaleString("en")} of ${plural(stage.total, stage.unit)}`])] : []),
+      `${documents.done.toLocaleString("en")} of ${plural(documents.total, ["document", "documents"])}`,
+      ...(failed ? [`${failed.toLocaleString("en")} failed`] : []),
+    ];
+    const left = timeLeft(job);
+    const more = progress.active - progress.current.length;
+    const current = progress.current.map(({ name, label }) => (label ? `${name} (${label})` : name));
+    return {
+      value: progress.done, max: Math.max(1, progress.total), text: [...parts, ...(left ? [left] : [])].join(" · "),
+      current: current.length ? `Now: ${current.join(", ")}${more > 0 ? ` and ${more.toLocaleString("en")} more` : ""}` : "",
+    };
+  }
+
   // One line for a job, for the list and the chat: "#12 · ~/papers · 34 of 166 · 2 failed · 3 min left".
   function jobLine(job) {
     const counts = job.counts ?? {};
     const finished = (counts.done ?? 0) + (counts.failed ?? 0) + (counts.needs_review ?? 0) + (counts.stopped ?? 0);
     const parts = [`#${job.number}`, job.title];
+    if (job.state === "running" && inSteps(job)) {
+      return [...parts, stepsOf(job).text].join(" · ");
+    }
     if (job.state === "running") {
       parts.push(`${finished.toLocaleString("en")} of ${plural(job.total, job.items_name)}`);
     } else if (job.state === "waiting_for_start") {
       parts.push(`waiting for Start · ${plural(job.total, job.items_name)}`);
     } else {
-      parts.push(jobStateText(job.state));
+      parts.push(job.stopping ? `stopping, ${plural(job.stopping, job.items_name)} still ending` : jobStateText(job.state));
       if (counts.done) {
         parts.push(`${counts.done.toLocaleString("en")} done`);
       }
@@ -67,6 +117,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
   // The progress of a job: pages finished of the pages to convert when the backend counts them, else files.
   // { value, max, text, current }: text such as "184 of 397 pages · 4 of 8 files · 21 min left".
   function progressOf(job) {
+    if (inSteps(job)) {
+      return stepsOf(job);
+    }
     const counts = job.counts ?? {};
     const files = (counts.done ?? 0) + (counts.failed ?? 0) + (counts.needs_review ?? 0);
     const pages = job.progress?.unit === "pages" ? job.progress : null;
@@ -103,19 +156,50 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
 
   // A mark for each state of an item.
   const MARKS = { done: "✓", running: "●", waiting: "○", planned: "○", failed: "!", needs_review: "!", stopped: "–",
-    skipped: "–" };
+    skipped: "–", retry_wait: "○" };
 
-  function createJobPanel({ element, call, onOpenItem, onChange }) {
+  // How many items are in each state, in the colours of their marks: "● 4 done ● 2 in progress ● 21 queued".
+  const STATE_GROUPS = [["done", "done", ["done"]], ["running", "in progress", ["running"]],
+    ["waiting", "queued", ["planned", "waiting", "retry_wait"]], ["failed", "failed", ["failed"]],
+    ["needs_review", "to review", ["needs_review"]], ["stopped", "stopped", ["stopped"]], ["skipped", "skipped", ["skipped"]]];
+
+  function countsByState(counts) {
+    return STATE_GROUPS.map(([mark, name, states]) => [mark, name, states.reduce((sum, state) => sum + (counts[state] ?? 0), 0)])
+      .filter(([, , count]) => count);
+  }
+
+  // makes: a job with steps after its documents, which wait for a decision when a document failed.
+  function stateCounts(counts, makes = false) {
+    return create("p", "job-states", ...countsByState(counts).map(([mark, name, count]) =>
+      create("span", `job-state ${mark}`, `${count.toLocaleString("en")} ${makes && mark === "needs_review" ? "waiting for you" : name}`)));
+  }
+
+  function createJobPanel({ element, call, onOpenItem, onOpenDocument, onOpenTable, onDecided, onChange }) {
     const list = element.querySelector(".card-list");
     const message = element.querySelector(".page-message");
     const filter = element.querySelector(".job-kind");
+    const analysis = createAnalysisForm({ element, call, onPrepared: (number) => openJob(number) });
+    // Every result that waits, of a job that was asked to wait for a review: folded above its documents.
+    const review = createAnalysisResults({ call, onOpenDocument, onDecided: () => decided() });
+    const reviewTitle = create("summary", "", "");
+    const reviewFold = create("details", "job-review", reviewTitle, review.element);
+    let reviewJob = null;
+    reviewFold.addEventListener("toggle", () => {
+      if (reviewFold.open && reviewJob) {
+        review.show(reviewJob);
+      }
+    });
     const details = element.querySelector(".job-details");
     const listBox = element.querySelector(".job-list");
     const pager = createListPager(list, { onMore: (cursor) => loadList(cursor), onRefresh: () => loadList() });
+    // What is folded under the documents of the open job (foldOf).
+    const folds = new Map();
     let opened = null;
     let itemCursor = null;
     let onlyFailed = false;
     let timer = null;
+    // The message on screen is about a refresh that failed: the next one that works takes it away.
+    let pollFailed = false;
     // What is drawn, for the chat, and which request may draw it (screen-context.js). A refresh while a job runs, and
     // more rows, keep what is shown; another job or the list replaces it.
     const state = screenContext.createViewState({ mode: "list" });
@@ -133,9 +217,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
 
     function actions(job) {
       const buttons = [];
-      const act = (action, label, primary = false) => buttons.push(button(label, primary ? "" : "secondary", async () => {
+      const act = (action, label, primary = false, approval = null) => buttons.push(button(label, primary ? "" : "secondary", async () => {
         try {
-          const changed = await call("changeJob", action, job.number, job.revision);
+          const changed = await call("changeJob", action, job.number, job.revision, null, null, approval);
           onChange?.(changed);
           await openJob(job.number);
         } catch (error) {
@@ -144,6 +228,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       }));
       if (job.state === "waiting_for_start") {
         act("cancel", "Cancel");
+        if (job.look_first) {
+          act("look_again", "Look again");
+        }
         act("start", "Start", true);
       } else if (job.state === "running") {
         act("stop", "Stop");
@@ -151,8 +238,14 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       if (job.state === "stopped" && job.counts.stopped) {
         act("resume", "Resume", true);
       }
-      if (["done_with_errors", "failed", "stopped"].includes(job.state) && (job.counts.failed || job.counts.needs_review)) {
+      if (job.retry) {
+        // The button says what the click approves, and the click sends exactly that.
+        act("retry", retryLabel(job.retry), true, job.retry);
+      } else if (!job.look_first && ["done_with_errors", "failed", "stopped"].includes(job.state) && (job.counts.failed || job.counts.needs_review)) {
         act("retry", "Retry the failed");
+      }
+      if (job.progress?.gap) {
+        act("write_without", gapLabel(job.progress.gap), false, job.progress.gap);
       }
       return create("div", "form-actions", ...buttons);
     }
@@ -171,6 +264,15 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
         onOpen: () => openJob(job.number),
         className: "job",
       });
+    }
+
+    // The kinds to choose from, and the form, only for what this version can do.
+    async function loadAnalysis() {
+      const operations = await analysis.load();
+      const there = [...filter.options].some(({ value }) => value === "document_analysis");
+      if (operations.length && !there) {
+        filter.append(new Option("Analysing documents", "document_analysis"));
+      }
     }
 
     async function loadList(cursor = null, quiet = false) {
@@ -204,6 +306,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       } catch (error) {
         message.textContent = error.message;
         state.failed(current);
+        if (quiet) {
+          schedule(true);
+        }
       }
     }
 
@@ -257,12 +362,13 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
 
     // One row, as in the Library: the first page once it is converted, else a mark of its state; the name; what
     // differs from file to file, and the state when it is not done; and why it failed, below.
-    function drawItem(item) {
+    function drawItem(item, inJob) {
       const name = item.label ?? `Item ${item.ordinal}`;
-      const state = { running: "converting", waiting: "", planned: "", done: "" }[item.state] ?? jobStateText(item.state);
+      const state = { running: inJob.look_first ? "working" : "converting", waiting: inJob.look_first ? "queued" : "", planned: "", done: "", ...(inJob.progress?.makes ? { needs_review: "waits for you" } : {}) }[item.state] ?? jobStateText(item.state);
       const failed = item.reason && !["done", "waiting", "planned", "running"].includes(item.state);
-      return listRow({
-        picture: item.asset && item.state === "done"
+      const row = listRow({
+        // A job that reads documents shows the state of each: their pages say nothing about it.
+        picture: item.asset && item.state === "done" && !inJob.look_first
           ? drawPicture({ reference: item.asset, pages: item.pages }, (item.format ?? "").slice(0, 4).toUpperCase() || "✓")
           : labelPicture(MARKS[item.state] ?? "·", `job-mark ${item.state}`),
         title: name,
@@ -271,12 +377,112 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
         note: failed ? create("p", "job-item-reason", item.reason) : null,
         className: `job-item ${item.state}`,
       });
+      const under = foldsOf(item, inJob);
+      if (under.length) {
+        row.extra.hidden = false;
+        row.extra.append(create("div", "job-folds", ...under));
+      }
+      return row;
+    }
+
+    // One fold under a document. make: its content, an element with load(), which is called when it opens and when the
+    // job is drawn again. The fold stays the same node, so that what is open stays open.
+    function foldOf(key, title, about, make, refresh) {
+      let fold = folds.get(key);
+      if (!fold) {
+        const node = create("details", "job-fold");
+        const line = create("span", "model-detail", "");
+        node.append(create("summary", "", title, " ", line));
+        fold = { node, line, view: null, refresh };
+        node.addEventListener("toggle", () => {
+          if (node.open) {
+            if (!fold.view) {
+              fold.view = make();
+              node.append(fold.view.element);
+            }
+            fold.refresh(fold.view);
+          }
+        });
+        folds.set(key, fold);
+      }
+      fold.refresh = refresh;
+      fold.line.textContent = about;
+      if (fold.node.open && fold.view) {
+        refresh(fold.view);
+      }
+      return fold.node;
+    }
+
+    // Under a document of an analysis: what came out of it, and what the model was asked and answered.
+    function foldsOf(item, job) {
+      const running = job.state === "running";
+      return [
+        ...(item.results ? [foldOf(`result:${item.ordinal}`, "Result",
+          keeps(job) ? keptLine(item, job.overview?.operation === "summarize" ? "note" : "row") : resultsLine({ states: item.results }),
+          () => createAnalysisResults({ call, onOpenDocument, onDecided: decided, ordinal: item.ordinal }),
+          // While the job runs, the results of the other documents change nothing here.
+          (view) => view.show(job, running ? JSON.stringify(item.results) : `ended ${job.progress?.results?.revision}`))] : []),
+        ...(item.session ? [foldOf(`session:${item.ordinal}`, "Session", "",
+          () => createJobSession({ call, id: item.session }), (view) => view.load())] : []),
+      ];
+    }
+
+    // Whether the results of a job stay in it, such as labels and rows, next to the table or document that it makes.
+    const keeps = (job) => job.progress?.makes || ["classify", "extract"].includes(job.overview?.operation);
+
+    // What the job made of its documents, with the sentences and their places folded under it; or what it waits for.
+    function outputLine(job) {
+      const text = madeText(job.progress ?? {});
+      if (!text) {
+        return [];
+      }
+      const { output } = job.progress;
+      const open = output?.title && output.available
+        ? button(output.title, "text-button", () => (output.kind === "table" ? onOpenTable : onOpenDocument)(output.reference)) : output?.title;
+      return [
+        create("p", "job-output", ...(open ? ["Made: ", open, ` ${text}${output.available ? "" : " · in the trash"}`] : [text])),
+        ...(output?.notes.statements !== undefined ? [create("div", "job-folds", foldOf("written", "Sentences and their sources", "",
+          () => createStatements({ call, onOpenDocument, job: job.number }), (view) => view.show(output.operation)))] : []),
+      ];
+    }
+
+    // For a job that made no table by itself, as it was stopped or is from before jobs did: a button that makes it, and
+    // the tables that were made that way. One click makes one table, also when it is sent twice.
+    function tableLine(job) {
+      const { can_save: canSave, results } = job.progress ?? {};
+      if (ACTIVE.has(job.state) || !keeps(job) || (!canSave && !results?.tables?.length)) {
+        return null;
+      }
+      const actionId = crypto.randomUUID();
+      const save = button("Make the table", "secondary", async () => {
+        save.disabled = true;
+        try {
+          const { saved } = await call("changeJob", "save_table", job.number, null, null, null, null, { action_id: actionId, revision: results.revision });
+          onDecided();
+          await openJob(job.number, true);
+          onOpenTable(saved.table);
+        } catch (error) {
+          message.textContent = error.message;
+          save.disabled = false;
+        }
+      });
+      return create("div", "job-tables", ...(canSave ? [save] : []), ...(results?.tables?.length ? [create("span", "model-detail", "Made: "),
+        ...results.tables.map(({ table, title }) => button(title, "text-button", () => onOpenTable(table)))] : []));
+    }
+
+    function decided() {
+      onDecided();
+      openJob(opened, true);
     }
 
     async function openJob(number, quiet = false) {
       const current = quiet ? state.more() : state.begin({ mode: "detail" });
       if (current === null) {
         return;
+      }
+      if (opened !== number) {
+        folds.clear();
+        reviewFold.open = false;
       }
       opened = number;
       try {
@@ -327,11 +533,11 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
         });
         failedToggle.append(box, " Only the failed");
         failedToggle.hidden = !failures && !onlyFailed;
-        const itemList = create("div", "card-list document-rows job-items", ...items.items.map(drawItem));
+        const itemList = create("div", "card-list document-rows job-items", ...items.items.map((item) => drawItem(item, job)));
         const more = button("Show more", "text-button", async () => {
           const next = await call("jobItems", number, onlyFailed ? "failed" : null, itemCursor);
           itemCursor = next.next_cursor;
-          itemList.append(...next.items.map(drawItem));
+          itemList.append(...next.items.map((item) => drawItem(item, job)));
           more.hidden = !next.has_more;
         });
         more.hidden = !items.has_more;
@@ -342,6 +548,13 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           tools: [actions(job)],
         });
         const focused = details.contains(document.activeElement);
+        const waits = ACTIVE.has(job.state) ? 0 : job.progress?.results?.states.pending ?? 0;
+        reviewJob = job;
+        reviewFold.hidden = !waits;
+        reviewTitle.textContent = `${plural(waits, ["result waits", "results wait"])} for your review`;
+        if (waits && reviewFold.open) {
+          review.show(job);
+        }
         details.replaceChildren(
           bar,
           ...(job.started ? [progressBlock(job)] : []),
@@ -349,8 +562,10 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           overviewBox,
           ...(job.state === "waiting_for_start" && overview.formats?.length ? [formatChoices(job)] : []),
           ...(job.state === "waiting_for_start" && job.kind === "library_add" ? [collectionChoice(job)] : []),
-          create("div", "job-items-head", create("h4", "", plural(job.total ?? 0, job.items_name ?? ["item", "items"])),
-            failedToggle),
+          reviewFold, ...outputLine(job), tableLine(job) ?? "",
+          create("div", "job-items-head", create("h4", "", job.progress?.makes
+            ? `${plural(job.progress.documents.total, ["document", "documents"])}, and the steps after them` : plural(job.total ?? 0, job.items_name ?? ["item", "items"])),
+            stateCounts(counts, job.progress?.makes), failedToggle),
           itemList, more,
         );
         openDetail(element, () => loadList());
@@ -360,8 +575,11 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           // A refresh drew the page again: keep the focus in it.
           bar.back.focus({ preventScroll: true });
         }
-        if (!quiet) {
+        // Its overview was on screen: /jobs start can start it now.
+        noteOverview(job);
+        if (!quiet || pollFailed) {
           message.textContent = "";
+          pollFailed = false;
         }
         schedule(ACTIVE.has(job.state));
         // The job and the revision of its overview that the user sees. Its items are rows, never a selection.
@@ -369,6 +587,10 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       } catch (error) {
         message.textContent = error.message;
         state.failed(current);
+        if (quiet) {
+          pollFailed = true;
+          schedule(true);
+        }
       }
     }
 
@@ -386,6 +608,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       // kind: only the jobs of one kind, such as library_add for /library jobs.
       load(kind = "") {
         filter.value = kind;
+        loadAnalysis().catch(() => {});
         return loadList();
       },
       open: (number) => openJob(number),
@@ -410,9 +633,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     return { mode, status, job, ...(Number.isInteger(revision) ? { revision } : {}), ...(items ? { items } : {}) };
   }
 
-  return { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScreen };
+  return { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScreen, countsByState };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { jobLine, jobStateText, progressOf, jobScreen };
+  module.exports = { jobLine, jobStateText, progressOf, jobScreen, countsByState };
 }
