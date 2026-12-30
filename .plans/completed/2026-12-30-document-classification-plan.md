@@ -469,7 +469,7 @@ Monitor changes in input mix, OCR quality, unknown rate, confidence distribution
 
 ## 16. Post-implementation · 30 December 2026
 
-Built in [pull request #5](https://github.com/PeterStaar-IBM/earth-explorer/pull/5), as phase 9 of the [analysis jobs](../active/2026-12-28-document-analysis-jobs.md). Sections 1 to 15 are the plan as it was proposed.
+Built in [pull request #5](https://github.com/PeterStaar-IBM/earth-explorer/pull/5), as phase 9 of the [analysis jobs](2026-12-28-document-analysis-jobs.md). Sections 1 to 15 are the plan as it was proposed.
 
 ### 16.1 What was built, in short
 

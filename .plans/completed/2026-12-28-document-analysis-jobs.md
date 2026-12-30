@@ -1,6 +1,6 @@
 # Background document analysis from chat
 
-28 December 2026, revised 29 December 2026 · Active plan · Earth Explorer
+28 December 2026, revised 29 December 2026 · Completed 30 December 2026 in [pull request #5](https://github.com/PeterStaar-IBM/earth-explorer/pull/5) · Earth Explorer
 
 **Goal.** Ask once from an open collection, review one overview and click **Start** once. The backend processes the approved document versions, shows progress and time left, and keeps the results available after the conversation ends. A reader can trace any extracted value or summary statement back to the exact evidence used to produce it.
 
@@ -12,7 +12,7 @@
 
 A chat session asked for a backend job on **ocr-models**. The two saved requests expose `list_jobs`, `propose_job_action` and `edit_document_metadata`. The first two inspect or propose actions on existing jobs. The last can change metadata directly during a conversation. [Backend startup](../../src/backend/earth_explorer/main.py#L75) registers only `library_add` and `library_reconvert`. The model lacked both an analysis job kind and a way to prepare one.
 
-The [left-pane plan](../completed/2026-12-28-chat-screen-context.md) resolves “this collection”. Explicit UUIDs work independently. Do not make a model enumerate a collection through paginated chat calls or keep a chat alive to run a loop.
+The [left-pane plan](2026-12-28-chat-screen-context.md) resolves “this collection”. Explicit UUIDs work independently. Do not make a model enumerate a collection through paginated chat calls or keep a chat alive to run a loop.
 
 **Local sizing check, 28 December.** A read-only count of live members and their current DCLX files found 27 documents at v1 with DocLang 0.11, 647 picture elements across 26 documents, 348 table elements and 1,551 headings. Four members already had saved references. These are XML element counts before checking image availability or eligibility. No extraction was run. Use the shape of this case in synthetic tests. Do not ship the local papers, logs or identifiers as fixtures.
 
@@ -356,7 +356,7 @@ Return only existing heading locators, proposed positive levels, supporting evid
 The job over the maps of many documents moved to [Processing geological maps and cross-sections](../planned/process-geological-maps.md#33-many-documents-as-a-job), since it needs the fitting and the tables of that plan.
 
 - `classify_pictures` writes the class of each picture into the document, with the classes of Docling's classifiers. A picture that has a class is skipped, unless the user asks to classify it again.
-- `classify_types` gives each document its domain, family and type from one list ([document_types.py](../../src/backend/earth_explorer/document_types.py)), as the metadata field `document_type`. When the exact type is not clear, it stays at the family or the domain. The [plan for document classification](../completed/2026-12-30-document-classification-plan.md) says what was built of it and what was not.
+- `classify_types` gives each document its domain, family and type from one list ([document_types.py](../../src/backend/earth_explorer/document_types.py)), as the metadata field `document_type`. When the exact type is not clear, it stays at the family or the domain. The [plan for document classification](2026-12-30-document-classification-plan.md) says what was built of it and what was not.
 - Steps of one document that don't need each other run at the same time, such as its pictures. They meet once, before the document is changed.
 
 ### 6.5 Classify and extract

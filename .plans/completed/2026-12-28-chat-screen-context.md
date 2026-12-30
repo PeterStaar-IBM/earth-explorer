@@ -4,7 +4,7 @@
 
 **Recommendation.** Refactor the code that describes the left pane. Keep the chat pipeline, panels, view switching and session model. At send time, every question should carry a small snapshot of the visible view, its subject and any confirmed selection. The model should know the difference between viewing one collection, browsing collections and reading a document that happens to belong to one.
 
-This plan stands alone. [Background document analysis](../planned/2026-12-28-document-analysis-jobs.md) consumes these references but can also work with explicit IDs.
+This plan stands alone. [Background document analysis](2026-12-28-document-analysis-jobs.md) consumes these references but can also work with explicit IDs.
 
 ## 1. What happened in session `788a6663-6d3c-4725-bd94-c5425ba39020`
 
@@ -106,7 +106,7 @@ The diagnosis holds: request 1 carried no screen context, so no prompt change co
 | 1 | §5 starts with a failing renderer test, but the frontend tests cover only pure exported helpers. Panel state (`shown`, `opened`, `shownPart`) lives in closures. Only `job-card.test.js` fakes `document`. | Each panel keeps its displayed subject in a small pure reporter, testable without a DOM. A coverage test reads the `.view` ids from `index.html` and fails when one has no provider. No jsdom. *Revised in §10: the reporter is a pure function of the state the panel draws from.* |
 | 2 | The embedded-selection event needs a viewer change. `vendor/` is ignored by Git and fetched at a fixed commit by `src/scripts/fetch-doclang-viewer.sh`, so this is an upstream change and a commit bump. | Deferred to a follow-up plan. This plan reports the document and an isolated part only after it rendered. |
 | 3 | The globe row depends on [map display and acknowledgement](../planned/process-geological-maps.md#4-tool-2--show_map_overlay), which is not built. | The globe reports what exists today: displayed place, visible result assets, selected marker. Layers come with the map plan. |
-| 4 | “Pass the scope explicitly per invocation”: `Toolbox.run(name, arguments, notify)` has no such parameter, and no tool in this plan consumes it. | Add an optional `scope` to `Toolbox.run`, resolved from the same object as the note. No tool reads it yet; the [analysis jobs plan](../planned/2026-12-28-document-analysis-jobs.md) is its first consumer. Existing write tools never act on screen scope. *Revised in §10: no change to `Toolbox.run` in this plan.* |
+| 4 | “Pass the scope explicitly per invocation”: `Toolbox.run(name, arguments, notify)` has no such parameter, and no tool in this plan consumes it. | Add an optional `scope` to `Toolbox.run`, resolved from the same object as the note. No tool reads it yet; the [analysis jobs plan](2026-12-28-document-analysis-jobs.md) is its first consumer. Existing write tools never act on screen scope. *Revised in §10: no change to `Toolbox.run` in this plan.* |
 | 5 | Legacy translation “while older clients exist”: renderer and backend ship together, nothing else calls `/api/chat`, and restored sessions sample the live view again. Only two tests send the old shape. | Drop the legacy shapes. Migrate `tests/integration/documents.test.js` and `tests/backend/test_library_more.py` to the versioned payload. One shape, one code path. *Revised in §10: the backend accepts both shapes in step 1; step 2 removes the old one.* |
 | 6 | §4 spells out the note for collection detail only. Without the others the model still cannot tell browsing collections from viewing one. | Write the note for every view and mode, including the collections list (“browsing, none selected”), a library filtered by collection, and loading or error (“say what is missing”). Tested as text. |
 
@@ -253,7 +253,7 @@ The [viewer handshake](../../src/frontend/renderer/panels/library-panel.js#L57) 
 
 ### 9.3 Keep each migration step working
 
-1. **Backend contract.** Resolve one immutable context per turn and derive both the prompt note and safe trace from it. Keep the current renderer working during this step. Defer changes to [Toolbox.run](../../src/backend/earth_explorer/tools.py#L238) and handler signatures until the [analysis jobs plan](../planned/2026-12-28-document-analysis-jobs.md) introduces a consumer. Screen context alone never authorizes a write.
+1. **Backend contract.** Resolve one immutable context per turn and derive both the prompt note and safe trace from it. Keep the current renderer working during this step. Defer changes to [Toolbox.run](../../src/backend/earth_explorer/tools.py#L238) and handler signatures until the [analysis jobs plan](2026-12-28-document-analysis-jobs.md) introduces a consumer. Screen context alone never authorizes a write.
 2. **Renderer migration.** Introduce the active view registry and migrate existing document, isolated part and saved table payloads together. Remove legacy decoding in this same step. Update the [API contract](../../docs/api.md#L31) and migrate the backend and integration fixtures. Keep `screen` optional.
 3. **Collections.** Deliver detail, list, topic, edit, Back and pagination with the exact-ID path from §9.1.
 4. **Library and Assets.** Complete filter, loading, failure and out-of-order response handling.
@@ -380,7 +380,7 @@ The user reported success in the app. The implementation record in §8 Step 7 al
 | 2 | Screen resolution and reading mode · R3, R5 | An unusable stored label cannot abort chat. The effective reading mode reaches the model and trace. |
 | 3 | Globe reporting, shared view state and Electron acceptance · R6–R8 | Selection and loading reflect the display. The §9.4 scenarios have recorded results. |
 
-Resolve R1–R5 before building [background document analysis](../planned/2026-12-28-document-analysis-jobs.md). A batch job can multiply the impact of a wrong target or incomplete collection.
+Resolve R1–R5 before building [background document analysis](2026-12-28-document-analysis-jobs.md). A batch job can multiply the impact of a wrong target or incomplete collection.
 
 ## 12. Claude's reply to §11: R1–R4 fixed · 28 December 2026
 

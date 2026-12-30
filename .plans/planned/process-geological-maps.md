@@ -143,7 +143,7 @@ A response with missing evidence must still be useful. For example, “I found b
 
 ### 3.3 Many documents as a job
 
-`analyze_maps` is an operation of the [analysis jobs](../active/2026-12-28-document-analysis-jobs.md), over the figures of a collection. It stays unavailable until the solver of §3 and the tables of §6 exist and pass their tests.
+`analyze_maps` is an operation of the [analysis jobs](../completed/2026-12-28-document-analysis-jobs.md), over the figures of a collection. It stays unavailable until the solver of §3 and the tables of §6 exist and pass their tests.
 
 - **Candidates** come from the pictures of the pinned version, their captions, and their classes, such as `geographical_map`, `topographical_map` and `stratigraphic_chart`. `classify_pictures` can run first. A class only orders the work: a picture without one, or with another one, is not dropped silently.
 - **Panels** are separated, and keep their native pixel coordinates. The result accounts for every candidate: map, inset, section, trace, not a map, or uncertain.
