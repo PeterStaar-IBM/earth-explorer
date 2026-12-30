@@ -356,7 +356,7 @@ Return only existing heading locators, proposed positive levels, supporting evid
 The job over the maps of many documents moved to [Processing geological maps and cross-sections](../planned/process-geological-maps.md#33-many-documents-as-a-job), since it needs the fitting and the tables of that plan.
 
 - `classify_pictures` writes the class of each picture into the document, with the classes of Docling's classifiers. A picture that has a class is skipped, unless the user asks to classify it again.
-- `classify_types` gives each document its domain, family and type from one list ([document_types.py](../../src/backend/earth_explorer/document_types.py)), as the metadata field `document_type`. When the exact type is not clear, it stays at the family or the domain. The full routing service of a later plan is not part of this.
+- `classify_types` gives each document its domain, family and type from one list ([document_types.py](../../src/backend/earth_explorer/document_types.py)), as the metadata field `document_type`. When the exact type is not clear, it stays at the family or the domain. The [plan for document classification](../completed/2026-12-30-document-classification-plan.md) says what was built of it and what was not.
 - Steps of one document that don't need each other run at the same time, such as its pictures. They meet once, before the document is changed.
 
 ### 6.5 Classify and extract
