@@ -391,7 +391,7 @@ wheels = [
 [[package]]
 name = "docling"
 version = "2.159.2"
-source = { git = "https://github.com/docling-project/docling?subdirectory=packages%2Fdocling&branch=fix%2Fflat-document-structure#f20b68625c26b4ebec4ea9bebf63daf3e7cd2c07" }
+source = { git = "https://github.com/docling-project/docling?subdirectory=packages%2Fdocling&branch=fix%2Fflat-document-structure#d840c65a429ee6436c9ffad609ed13fda4196557" }
 dependencies = [
     { name = "docling-slim", extra = ["standard"] },
 ]
@@ -399,7 +399,7 @@ dependencies = [
 [[package]]
 name = "docling-core"
 version = "2.110.0"
-source = { git = "https://github.com/docling-project/docling-core?branch=fix%2Fflatten-keep-heading-notes#35b9f2e416962e19722ad79227e774bc7f5996e8" }
+source = { git = "https://github.com/docling-project/docling-core?branch=fix%2Fflatten-keep-heading-notes#95d1f094d769d2e4aa70d78d30650355a6575a3b" }
 dependencies = [
     { name = "defusedxml" },
     { name = "doclang" },
@@ -493,7 +493,7 @@ wheels = [
 [[package]]
 name = "docling-slim"
 version = "2.159.2"
-source = { git = "https://github.com/docling-project/docling?branch=fix%2Fflat-document-structure#f20b68625c26b4ebec4ea9bebf63daf3e7cd2c07" }
+source = { git = "https://github.com/docling-project/docling?branch=fix%2Fflat-document-structure#d840c65a429ee6436c9ffad609ed13fda4196557" }
 dependencies = [
     { name = "certifi" },
     { name = "docling-core" },
