@@ -273,12 +273,12 @@ Versions that were made by changing an earlier version, and not by converting th
 
 ### `document_edit_changes`
 
-The descriptions of pictures and tables, and the levels of headings, that differ from the parent.
+The descriptions of pictures and tables, the classes of pictures, and the levels of headings, that differ from the parent.
 
 | Column | Meaning |
 | --- | --- |
-| `asset_id`, `number`, `kind`, `item_number` | Primary key: the version, `picture`, `table` or `heading`, and its number in the document. The headings are those of the running text |
-| `before`, `after` | The description, or empty for none. For a heading its level, such as `3` |
+| `asset_id`, `number`, `kind`, `item_number` | Primary key: the version, `picture`, `table`, `class` (of a picture) or `heading`, and its number in the document. The headings are those of the running text |
+| `before`, `after` | The description or the class, or empty for none. For a heading its level, such as `3` |
 
 ### `conversions`
 
@@ -317,7 +317,7 @@ the current version, also after a new version: `assets.title` is a copy of it, f
 
 | Column | Meaning |
 | --- | --- |
-| `asset_id`, `field` | Primary key. `field` is one of `FIELDS` in `document_metadata.py`, such as `title`, `entry_type`, `authors`, `year`, `journal`, `doi`. Rows of fields that are no longer offered (`regions`, `countries`, `basins`, `fields`, `formations`, `ages`, from before the BibTeX fields) stay, unseen |
+| `asset_id`, `field` | Primary key. `field` is one of `FIELDS` in `document_metadata.py`, such as `title`, `entry_type`, `document_type`, `authors`, `year`, `journal`, `doi`. Rows of fields that are no longer offered (`regions`, `countries`, `basins`, `fields`, `formations`, `ages`, from before the BibTeX fields) stay, unseen |
 | `value` | JSON: a text, a year or a list of texts |
 | `set_by` | `model` or `user` |
 | `updated` | When it was set |

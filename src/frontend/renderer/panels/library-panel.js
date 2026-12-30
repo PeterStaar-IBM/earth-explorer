@@ -101,7 +101,7 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
   // How a version was made (plan of Docling's models, §3.6): the pipeline, the model and engine, and Docling's version.
   // The model's repository and revision go in the tooltip.
   // Of a version that a job or a decision made from an earlier one (document_edits.py): what is new in it.
-  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", repair_headings: "other levels of headings",
+  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", classify_pictures: "classes of pictures", repair_headings: "other levels of headings",
     undo: "changes undone", accept: "accepted changes" };
   function editedLine({ edited }) {
     return edited ? `Version ${edited.from_version} with ${EDITS[edited.by] ?? "changes"}${edited.job ? `, job #${edited.job}` : ""}` : null;
@@ -141,7 +141,8 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
   const ENTRY_TYPES = ["article", "book", "inbook", "incollection", "inproceedings", "proceedings", "phdthesis",
     "mastersthesis", "techreport", "manual", "unpublished", "misc"];
   const METADATA_FIELDS = [
-    ["title", "Title", "text"], ["entry_type", "Type", "choice"], ["subtitle", "Subtitle", "text"],
+    ["title", "Title", "text"], ["entry_type", "Reference type", "choice"],
+    ["document_type", "Type of document", "text"], ["subtitle", "Subtitle", "text"],
     ["authors", "Authors", "authors"], ["editors", "Editors", "list"], ["year", "Year", "year"], ["month", "Month", "text"],
     ["journal", "Journal", "text"], ["booktitle", "Book or proceedings", "text"], ["publisher", "Publisher", "text"],
     ["address", "Place", "text"], ["volume", "Volume", "text"], ["number", "Number", "text"],

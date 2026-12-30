@@ -33,7 +33,7 @@ Good to know:
 Jobs work in the background. `/settings` says how much they do at the same time, and shows what they do now:
 
 - **Threads** is work on this computer. The default is the number of processor cores minus 2.
-- **Agents** is how many items a model works on at the same time, in all jobs. The default is 16. With a model that runs elsewhere it can be much higher than the threads, because an agent mostly waits.
+- **Agents** is how many documents a model works on at the same time, in all jobs. Agents that no waiting document needs help with the others: the pictures, tables or parts of one document are then read at the same time. The default is 16. With a model that runs elsewhere it can be much higher than the threads, because an agent mostly waits.
 - **A server on this computer gets one request of the jobs at a time,** and your questions in the chat go first. For another number, edit the server in `/model`: **Requests of jobs at the same time**.
 
 A change counts at once. With fewer agents, those that are working finish first. The jobs of the library convert documents, which has its own limits: agents are for the [jobs that ask a model about documents](#jobs-that-ask-a-model-about-documents).
@@ -159,7 +159,7 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 
 ### Jobs that ask a model about documents
 
-Six do the same with each document: [extract metadata and references](#extract-metadata-and-references), [classify documents](#classify-documents), [extract a table](#extract-a-table), [describe its pictures or its tables](#describe-pictures-and-tables), and [repair its headings](#repair-headings). Two read all documents and make one new thing: [gather values](#gather-values-about-one-thing) and [summarize](#summarize-many-documents). This is how they work:
+Eight do the same with each document: [extract metadata and references](#extract-metadata-and-references), [say what type of document it is](#types-of-documents), [classify it with your labels](#classify-documents), [extract a table](#extract-a-table), [classify its pictures](#classes-of-pictures), [describe its pictures or its tables](#describe-pictures-and-tables), and [repair its headings](#repair-headings). Two read all documents and make one new thing: [gather values](#gather-values-about-one-thing) and [summarize](#summarize-many-documents). This is how they work:
 
 - **You ask once,** in the chat ("do … for this collection, as a job") or with **Analyse documents** in Jobs. The job writes down the exact versions of the documents. What you add to the collection later is not read, and asking the same thing twice in one question makes one job.
 - **The overview says what Start allows:** the documents, and those that are left out with the reason; the model, why it is that one, and whether it runs on this computer or where the text is sent; how many requests it needs, and the most that it may send; and what it writes. Until Start, no model reads anything. If something changed since then, such as a new version or another model, Start says so, and **Look again** makes a new overview.
@@ -184,7 +184,17 @@ Open a collection and ask "extract the metadata and references of this collectio
 - What is longer than a field can hold, such as an abstract of more than 2,000 characters, is shown and never cut.
 - **Sessions**, under the job in the chat, has every document with its state. Open one to follow what the model is asked and answers while it works, or to read it later.
 - **Session**, under each document of the job in Jobs, shows everything that the model was asked about it and answered, also answers that could not be used. Each has its own UUID and a file on your computer; see [Session logs](sessions.md#sessions-of-jobs).
-- The documents themselves don't change, and get no new version. Only [descriptions](#describe-pictures-and-tables) and [repaired headings](#repair-headings) make one.
+- The documents themselves don't change, and get no new version. Only [classes of pictures](#classes-of-pictures), [descriptions](#describe-pictures-and-tables) and [repaired headings](#repair-headings) make one.
+
+### Types of documents
+
+Ask "classify the documents of this collection by type, as a job", or choose **Classify documents by type** in the form.
+
+- **The type comes from a fixed list** with three levels, such as *Technical, Engineering & Product › Geoscience & Subsurface › Well Report / Log*. When the exact type isn't clear, the document gets only the first one or two. One that fits nothing gets none, with the reason.
+- **It is in the metadata,** as **Type of document**, with the words of the document that show it. **Reference type** is something else: the BibTeX type, such as `article`.
+- **A type that is there stays,** unless you choose to overwrite it. One that you typed always stays. **Undo** gives back what was there.
+
+For labels of your own, use [Classify](#classify-documents).
 
 ### Classify documents
 
@@ -230,6 +240,15 @@ Ask "gather all metrics of ExampleOCR in this collection in a table, as a job", 
 - **This computer first looks for the name** in the text and tables of each document, also written as Example-OCR or Example OCR. Give other names under **Also called**. Documents without any of them are not read, and the list says so. That doesn't mean that they have no values: pictures and lists of references are not searched. **Also documents without the name** reads them too.
 - **Every value is a row,** with the metric, the unit, what it was measured on, the conditions, and the document with its page. Nothing is converted or averaged.
 - **When documents report different values for the same,** all stay, and **Notes** says what the others report. It also says when a row calls the thing otherwise, such as "our model": check these.
+
+### Classes of pictures
+
+Ask "classify the pictures of this collection, as a job", or choose **Classify pictures** in the form. Each picture gets one class, such as map, line chart, photograph or logo.
+
+- **Pictures that have a class are skipped.** Many get one when a document is converted. To classify them too, ask for it, or choose **Classify again pictures that have a class**.
+- **Each document gets one new version** with its classes, which the Library shows under **Classified as**. **Undo** takes one back.
+- **It needs a model that sees images,** as descriptions do. The same image in one document, such as a logo on every page, is asked about once.
+- **Nothing can check a class.** Look at the picture where it counts.
 
 ### Describe pictures and tables
 

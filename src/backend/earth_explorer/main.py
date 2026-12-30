@@ -13,9 +13,9 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, describe_pictures, describe_tables
+from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, classify_pictures, classify_types
 from earth_explorer import document_edits, document_metadata, extract_metadata
-from earth_explorer import extract_rows, gather_metrics, job_names, job_sessions, models, paths, repair_headings, services, speed, summarize, tools
+from earth_explorer import describe_pictures, describe_tables, extract_rows, gather_metrics, job_names, job_sessions, models, paths, repair_headings, services, speed, summarize, tools
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
@@ -76,7 +76,8 @@ async def lifespan(app: FastAPI):
         app.state.library_reconvert = LibraryReconvert(app.state.library_add)
         # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
         app.state.toolbox.worker = app.state.library_add.worker
-        for each in (extract_metadata, classify_documents, extract_rows, gather_metrics, summarize, describe_pictures, describe_tables, repair_headings):
+        for each in (extract_metadata, classify_types, classify_documents, extract_rows, gather_metrics, summarize, classify_pictures, describe_pictures,
+                     describe_tables, repair_headings):
             analysis_operations.install(each.OPERATION)
         app.state.analysis = AnalysisJobs(app.state.assets, app.state.toolbox.library)
         app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind,

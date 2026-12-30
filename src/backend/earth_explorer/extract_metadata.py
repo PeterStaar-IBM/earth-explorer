@@ -23,8 +23,9 @@ from earth_explorer.document_index import DocumentIndex, Element, PlaceNotFound,
 from earth_explorer.settings import AppError
 
 NAME = "extract_metadata"
-# All but the references, which have their own option, and notes, which only a person can write.
-FIELDS = tuple(name for name in document_metadata.FIELDS if name not in ("references", "note"))
+# All but the references, which have their own option, notes, which only a person can write, and the type of document, which
+# has a job of its own (classify_types.py).
+FIELDS = tuple(name for name in document_metadata.FIELDS if name not in ("references", "note", "document_type"))
 # What a model concludes, as no document says it in these words.
 CONCLUDED = ("entry_type", "language")
 

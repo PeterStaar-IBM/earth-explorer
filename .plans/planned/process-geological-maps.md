@@ -141,6 +141,17 @@ These are synthetic values. Validate finite numbers, pixel bounds, coordinate ra
 
 A response with missing evidence must still be useful. For example, “I found both survey boxes and measured the scale. Click a known point on this map and its counterpart on the globe to place them.” Keep the local preview editable. Do not fly to a guessed centre or replace a rectangle with a circle.
 
+### 3.3 Many documents as a job
+
+`analyze_maps` is an operation of the [analysis jobs](../active/2026-12-28-document-analysis-jobs.md), over the figures of a collection. It stays unavailable until the solver of §3 and the tables of §6 exist and pass their tests.
+
+- **Candidates** come from the pictures of the pinned version, their captions, and their classes, such as `geographical_map`, `topographical_map` and `stratigraphic_chart`. `classify_pictures` can run first. A class only orders the work: a picture without one, or with another one, is not dropped silently.
+- **Panels** are separated, and keep their native pixel coordinates. The result accounts for every candidate: map, inset, section, trace, not a map, or uncertain.
+- **The same backend** as `georeference_map` does the controls, the fit, the residuals and the uncertainty. When a placement is underdetermined, the job keeps the local geometry and names the smallest missing observation. It can't invent coordinates, or accept its own approximate solution.
+- **Results** go to the tables of §6: panel references, observations, proposed revisions of a fit, features and ties of sections. The receipts of the job link to their IDs. No transform goes into the description of a picture.
+- **The globe doesn't change** while the job runs. Later, the user shows a reviewed result with `show_map_overlay` or `show_geological_section`.
+- **The panels of one document** are steps that run at the same time, and meet once before they are saved.
+
 ## 4. Tool 2 — show_map_overlay
 
 ```json
@@ -235,6 +246,7 @@ Use the existing SQLite catalogue and the next available numbered migration. Kee
 | 7 | Implement calibrated 3D curtains, vertical exaggeration and safe fallback. | A synthetic depth grid and wells align at true scale and at 5×. Unknown datum or time-only data retain the inset. | 3–5 days |
 | 8 | Add OCR and feature proposals, place resolution and cross-figure links. | Review detected boxes and station symbols. Reject a wrong-country match and a restaurant confused with an oil field. | 3–6 days |
 | 9 | Exercise performance, session replay, exports, tool and UI documentation and end-to-end release checks. | Run backend and Node suites, strict docs and an interactive globe walkthrough. Record actual errors and unresolved assumptions. | 2–3 days |
+| 10 | Add the job `analyze_maps` of §3.3 over many documents. | Reopen the exact panel evidence offline. Uncertainty and linked sections are stored. Every candidate is accounted for, also in the fixtures with a map that has only a scale and with a linked section. Nothing is placed or shown by itself. | – |
 
 **Planning estimate 20–36 engineering days.** Steps 1–4 deliver the first useful answer to the original request. Step 6 completes the interactive line-and-inset workflow. Treat automated interpretation as an aid that can be evaluated against manual picks. Defer general 3D volume reconstruction, automatic velocity inference and arbitrary non-rigid rectification.
 

@@ -404,6 +404,8 @@ class AnalysisJobs:
                 "SELECT s.*, (SELECT status FROM conversions c WHERE c.asset_id = s.asset_id AND "
                 f"c.number = {origin_number('s.asset_id', 's.number')}) AS conversion "
                 "FROM analysis_sources s WHERE job_no = ? ORDER BY position", (job_no,))]
+            for source in found:  # The fields that the user typed, which no job changes.
+                source["typed"] = [name for name in operation.fields if analysis_results.typed(db, source["asset_id"], name)]
             for source in found if RESULTS in request["scope"] else ():
                 source["texts"] = [text for _, text, _ in analysis_results.result_texts(db, request["scope"][RESULTS]["job"], source["asset_id"])]
         seeing = [self.routes.find(route) for role, route in self.routes_in(row).items() if role in operation.seeing_roles]
@@ -977,7 +979,8 @@ class AnalysisJobs:
             shown["eta_basis"] = "estimated" if guessed else "measured"
             return
         for each in shown["stages"]:
-            if each["stage"] in times and each["done"] < each["total"]:
+            # Not for a step that is over at once, such as saving: that says nothing about the rest.
+            if each["stage"] in times and each["done"] < each["total"] and operation.stage(each["stage"]).seconds is None:
                 part = analysis_progress.seconds_left(self.pieces(db, job_no, times, pause, each["stage"]), places)
                 each["seconds_left"] = max(1, round(part)) if part else None
 

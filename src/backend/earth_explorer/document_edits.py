@@ -1,10 +1,10 @@
-"""New versions of documents with other descriptions of their pictures and tables, or other levels of their headings: made from the version that is there
-then, saved once, and traced to the conversion that they come from (plan of the analysis jobs, §8).
+"""New versions of documents with other descriptions of their pictures and tables, other classes of their pictures, or
+other levels of their headings: made from the version that is there then, saved once, and traced to the conversion that they come from (plan of the analysis jobs, §8).
 
 A version never changes, so an edit makes the next one. Two that come at the same time can't overwrite each other: a
 description is only put where the one is that was seen before, in the version that is current at that moment, and what
 somebody else changed stays. After a new conversion the pictures and tables can be others, so nothing is put in them.
-Undo is an edit too: it gives back the earlier descriptions, and keeps everything else. The same goes for levels. Those
+Undo is an edit too: it gives back the earlier descriptions, and keeps everything else. The same goes for classes and levels. Those
 that are accepted must also make a tree, with the headings around them as they are.
 """
 
@@ -18,7 +18,7 @@ from uuid import UUID, uuid4, uuid5
 from earth_explorer import analysis_results, archive_editor, document_index
 from earth_explorer.analysis_operations import digest
 from earth_explorer.analysis_results import Found
-from earth_explorer.archive_editor import HEADING, Edit, same, said
+from earth_explorer.archive_editor import CALLED, HEADING, KINDS, OF, Edit, same, said
 from earth_explorer.contents import jumps
 from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
@@ -41,8 +41,8 @@ class Edited:
 
 @dataclass
 class Proposed:
-    """What a job says about a picture, a table or a heading: its description, or its level. value: None when it could not
-    be described. reason: why, or what else there is to know."""
+    """What a job says about a picture, a table or a heading: its description, its class, or its level. value: None when it
+    could not be said. reason: why, or what else there is to know."""
     kind: str
     number: int
     value: str | int | None
@@ -97,12 +97,12 @@ def publish(assets: Any, library: Any, asset_id: str, base: int, edits: list[Edi
         for each in edits:
             element = archive_editor.element_of(index, each.kind, each.number)
             if element is None:
-                result.refused.append((each, f"The document has no {each.kind} {each.number}.", None))
-            elif same(said(element), each.after):
+                result.refused.append((each, f"The document has no {OF.get(each.kind, each.kind)} {each.number}.", None))
+            elif same(there := said(element, each.kind), each.after):
                 result.done.append(each)
-            elif not same(said(element), each.before):
-                what = "level" if each.kind == HEADING else "description"
-                result.refused.append((each, f"Somebody else changed this {what} meanwhile. It stays as it is.", said(element)))
+            elif not same(there, each.before):
+                what = CALLED.get(each.kind, "description")
+                result.refused.append((each, f"Somebody else changed this {what} meanwhile. It stays as it is.", there))
             else:
                 todo.append(each)
         if tree:
@@ -182,11 +182,12 @@ def write(assets: Any, asset_id: str, parent: int, origin: int, path: Path, inde
 
 # What a job found
 
-def save(context: Any, proposed: list[Proposed], notes: dict[str, Any], nothing: tuple[str, str] | None = None) -> None:
+def save(context: Any, proposed: list[Proposed], notes: dict[str, Any], nothing: tuple[str, str] | None = None, mode: str | None = None) -> None:
     """Saves what a job says about a document: at most one new version, and the results. Called in the guarded step of
     its item (Jobs.side_effect). Both have the ID of the item, so that a stop between them does nothing twice. nothing: the
-    field and the reason of the only result when all is right already."""
-    item, source, mode = context.item, context.source, context.request["options"]["write"]
+    field and the reason of the only result when all is right already. mode: fill_missing, overwrite or review, when the
+    option write says something else."""
+    item, source, mode = context.item, context.source, mode or context.request["options"]["write"]
     with context.jobs.catalogue.reading() as db:
         if analysis_results.has_receipt(db, item.operation_id):
             return
@@ -194,13 +195,13 @@ def save(context: Any, proposed: list[Proposed], notes: dict[str, Any], nothing:
     results: dict[tuple[str, int], tuple[str, str | None, str | int | None]] = {}
     edits = []
     for each in proposed:
-        before, key = said(archive_editor.element_of(context.index, each.kind, each.number)), (each.kind, each.number)
+        before, key = said(archive_editor.element_of(context.index, each.kind, each.number), each.kind), (each.kind, each.number)
         if each.value is None:
             results[key] = "none_found", each.reason, before
         elif same(before, each.value):
             results[key] = "unchanged", None, before
         elif mode == "review" or before and mode != "overwrite":
-            results[key] = "pending" if mode == "review" else "kept", each.reason if mode == "review" else "It already had another description.", before
+            results[key] = "pending" if mode == "review" else "kept", each.reason if mode == "review" else f"It already had another {CALLED.get(each.kind, 'description')}.", before
         else:
             edits.append(Edit(each.kind, each.number, before, each.value))
     if edits:
@@ -261,12 +262,12 @@ def headings(assets: Any, library: Any, job_no: int, ordinal: int) -> dict[str, 
 
 def in_files(db: sqlite3.Connection, job_no: int) -> bool:
     """Whether the results of a job are in the files of the documents, and not in the catalogue."""
-    return db.execute("SELECT 1 FROM analysis_changes WHERE job_no = ? AND (field LIKE 'picture:%' OR field LIKE 'table:%' OR field LIKE 'heading:%') LIMIT 1",
-                      (job_no,)).fetchone() is not None
+    return db.execute(f"SELECT 1 FROM analysis_changes WHERE job_no = ? AND ({' OR '.join('field LIKE ?' for _ in KINDS)}) LIMIT 1",
+                      (job_no, *(f"{kind}:%" for kind in KINDS))).fetchone() is not None
 
 
 def decide(assets: Any, library: Any, job_no: int, action: str, review: Any) -> dict[str, Any]:
-    """analysis_results.decide for descriptions and levels. Accept and undo make one new version of each document. The lock lets
+    """analysis_results.decide for descriptions, classes and levels. Accept and undo make one new version of each document. The lock lets
     one decision after the other in, as the new versions come before what is written about them."""
     with assets.lock:
         with assets.catalogue.reading() as db:

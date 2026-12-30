@@ -46,8 +46,8 @@ test("threads, agents and the models of tasks are saved and count at once", { ti
   const chosen = await backend.setTask("name_jobs", null, "Gateway");
   assert.deepEqual(chosen.tasks.map(({ task, model, missing }) => [task, model, missing]),
     [["default", null, false], ["name_jobs", "Gateway", false], ["extract_metadata", null, false],
-      ["classify", null, false], ["extract", null, false], ["gather_metrics", null, false], ["summarize", null, false], ["summarize", null, false],
-      ["describe_pictures", null, false], ["describe_tables", null, false], ["repair_headings", null, false]]);
+      ["classify_types", null, false], ["classify", null, false], ["extract", null, false], ["gather_metrics", null, false], ["summarize", null, false], ["summarize", null, false],
+      ["classify_pictures", null, false], ["describe_pictures", null, false], ["describe_tables", null, false], ["repair_headings", null, false]]);
   const changed = await backend.saveServer("Gateway", { name: "Mine", url: "http://127.0.0.1:9/v1", model: "small", parallel: 3 });
   assert.equal(changed.servers[0].parallel, 3);
   assert.equal(changed.tasks[1].model, "Mine");

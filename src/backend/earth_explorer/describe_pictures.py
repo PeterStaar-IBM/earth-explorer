@@ -7,6 +7,7 @@ Else it could describe a picture that it never saw, from the caption alone.
 """
 
 import re
+from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -89,14 +90,15 @@ def description_of(answer: Any) -> tuple[str | None, str | None]:
     return text, None
 
 
-def wanted(kind: str, request: dict[str, Any], elements: list[Element]) -> tuple[list[Element], list[int]]:
-    """The elements of a kind that a job describes, each number once, and those that have a description, which stay."""
-    parts, found, there = request.get("parts") or {}, {}, []
+def wanted(kind: str, request: dict[str, Any], elements: list[Element], stays: Callable[[Element], Any] | None = None) -> tuple[list[Element], list[int]]:
+    """The elements of a kind that a job is about, each number once, and those that stay as they are: that have a
+    description, unless something else tells."""
+    stays = stays or (lambda element: request["options"]["write"] == "fill_missing" and element.description)
+    parts, found = request.get("parts") or {}, {}
     for element in elements:
         if element.kind == kind and element.number and element.number not in found and ("numbers" not in parts or element.number in parts["numbers"]):
             found[element.number] = element
-    if request["options"]["write"] == "fill_missing":
-        there = sorted(number for number, element in found.items() if element.description)
+    there = sorted(number for number, element in found.items() if stays(element))
     return [found[number] for number in sorted(found) if number not in there], there
 
 
@@ -177,8 +179,8 @@ async def check_eyes(context: Any) -> dict[str, Any]:
             {"type": "text", "text": "Which number is in this image? Answer with the number only."},
             context.image(await context.local(test_image, digits), "a made image with a number")]}], read)
     except StepFailed as failure:
-        raise Halt(f"{context.step.route.name} doesn't see images: it could not read a number from one. No picture was described. "
-                   "Choose another model for Describe pictures in /model, and ask for a new job.") from failure
+        raise Halt(f"{context.step.route.name} doesn't see images: it could not read a number from one. No picture was looked at. "
+                   f"Choose another model for {context.operation.title} in /model, and ask for a new job.") from failure
     return {"stage": CHECK}
 
 

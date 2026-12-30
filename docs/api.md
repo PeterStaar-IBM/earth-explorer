@@ -111,7 +111,7 @@ The same numbers in the list, in one job, in the chat and in `list_jobs`:
 }
 ```
 
-A step counts once it is settled: done, failed or no longer wanted. A job that runs is never at its total. `seconds_left` is empty while the time of a stage is not known (then a stage that is known has its own), while the job waits for something without an end, and when it doesn't run. `run_revision` goes up with Retry, not with Resume.
+A step counts once it is settled: done, failed or no longer wanted. A job that runs is never at its total. `seconds_left` is empty while the time of a stage is not known (then a stage that is known has its own), while the job waits for something without an end, and when it doesn't run. `run_revision` goes up with Retry, not with Resume. `current` has one entry for each document that is read now; when several of its steps run at the same time, `label` names the first two and counts the rest.
 
 ### Collections
 

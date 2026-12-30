@@ -528,6 +528,23 @@ class StopTest(AnalysisTest):
         self.assertEqual(self.rows("SELECT outcome, count(*) FROM analysis_calls GROUP BY 1"), [("answered", 6), ("uncertain", 2)])
         self.assertEqual(self.rows("SELECT run_revision, calls FROM analysis_runs"), [(1, 8)])
 
+    def test_a_stop_right_after_a_document_was_given_out_ends_it(self):
+        number = self.ready({"documents": [self.add("A", "one", "two")]})
+        # The event loop is busy, so the document and its Stop come to it at once.
+        held = threading.Event()
+        self.jobs.loop.call_soon_threadsafe(held.wait)
+        self.jobs.start(number, self.jobs.read(number)["revision"])
+        until(lambda: self.jobs.running)
+        stopping = threading.Thread(target=self.jobs.stop, args=(number,))
+        stopping.start()
+        until(lambda: self.jobs.stopping(number))
+        stopping.join()
+        held.set()
+        until(lambda: not self.jobs.running)
+        self.assertEqual(self.server.requests, [])
+        self.jobs.resume(number)
+        self.assertEqual(self.jobs.wait(number), "done")
+
     def test_a_crash_leaves_no_open_request_and_a_scan_starts_again(self):
         document = self.add("A", "one", "two")
         number = self.begin({"documents": [document]})

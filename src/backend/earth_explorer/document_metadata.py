@@ -23,6 +23,8 @@ ENTRY_TYPES = ("article", "book", "inbook", "incollection", "inproceedings", "pr
 FIELDS: dict[str, tuple[str, str]] = {
     "title": (TEXT, "The title, such as 'Lekhwair Field, Mender-Lekhwair Arch, Oman'"),
     "entry_type": (CHOICE, "The kind of document, as a BibTeX entry type: " + ", ".join(ENTRY_TYPES)),
+    "document_type": (TEXT, "The type of document: its domain, family and type, such as 'Research, Academic & Intellectual Property › "
+                            "Academic Literature › Journal Article'"),
     "subtitle": (TEXT, "A subtitle"),
     "authors": (AUTHORS, "The authors in their order, each with last_name, first_name and, when the document shows "
                          "them, orcid, affiliations (each one in full, as written), equal_contribution and "

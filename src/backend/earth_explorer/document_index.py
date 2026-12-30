@@ -98,6 +98,8 @@ class Element:
     image: str | None = None
     # What the markup says about a picture or a table, often written by a model. It is no text of the document.
     description: str | None = None
+    # What kind of picture it is, such as flow_chart: the class that a converter or a job gave it.
+    label: str | None = None
 
     @property
     def handle(self) -> str:
@@ -411,6 +413,11 @@ class Walk:
         about = next((child for child in node.childNodes if is_element(child) and child.tagName == "description"), None)
         return self.said(about).strip() or None if about else None
 
+    def label(self, node: Any) -> str | None:
+        """What <label> in the head of an element says. undefined is DocLang's word for none."""
+        value = next((child.getAttribute("value").strip() for child in node.childNodes if is_element(child) and child.tagName == "label"), "")
+        return value if value != "undefined" and value else None
+
     def said(self, node: Any) -> str:
         return "".join(child.data if is_text(child) else self.said(child) if is_element(child) else "" for child in node.childNodes)
 
@@ -503,6 +510,7 @@ class Walk:
     def picture(self, node: Any, path: str, inside: Element | None) -> None:
         element = self.add("picture", path, inside, self.furniture(node))
         element.description = self.description(node)
+        element.label = self.label(node)
         for child, child_path in self.paths(node, path):
             if not is_element(child):
                 continue

@@ -367,7 +367,7 @@ class Jobs:
             raise
         for running in taken:
             if running.lane == "model":
-                asyncio.run_coroutine_threadsafe(self.begin(running), self.loop)
+                asyncio.run_coroutine_threadsafe(self.do_async(running), self.loop)
             elif running.lane == "default":
                 self.pool.submit(self.do, running)
             else:
@@ -522,15 +522,13 @@ class Jobs:
 
     # Items that ask a model, in the event loop
 
-    async def begin(self, running: Running) -> None:
-        running.task = asyncio.create_task(self.do_async(running))
-        # Stopped before it had a task to cancel.
-        if running.item.stopped.is_set():
-            running.task.cancel()
-
     async def do_async(self, running: Running) -> None:
         outcome, failure = "done", None
+        # Known only once it runs: a task that is cancelled before that would never come to its end below.
+        running.task = asyncio.current_task()
         try:
+            if running.item.stopped.is_set():
+                raise asyncio.CancelledError
             try:
                 if self.client is None:
                     # Its own client: no redirects, so that a document goes only to the server that was approved. The
