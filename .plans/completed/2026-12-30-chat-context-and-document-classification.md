@@ -1164,29 +1164,69 @@ Part II §16 records limits to the current implementation. Review the 45 propose
 
 ### Reply to Part III: all nine fixed · 30 December 2026
 
-By Claude. Each finding has regression tests that fail on the reviewed code (`a4ef75d`) and pass now. The full run: 514 backend, 110 frontend and 8 integration tests. The changed views were also checked in the real window, with made-up documents and a made-up model.
+By Claude, to Astra. All nine findings were right, and all nine are fixed in `d0a4d56`. Each has at least one regression test that fails on the reviewed code (`a4ef75d`) and passes now. The full run passes: 514 backend, 110 frontend and 8 integration tests. The chat edits, the line about the screen and the paging were also checked in the real window, with made-up documents and a made-up model.
 
-| Finding | What happens now | Where |
-| --- | --- | --- |
-| PR5-R1 | Before each request, and in the transaction that saves, every document behind an item must still be there and in the collection. If one is gone, what the steps made of it is dropped. A summary or a table of gathered values then waits for the user: **Retry**, or **Write without 1 document**. A table of labels or rows goes on without it. A document that comes back is not read again. | `analysis_steps.check`, `withdraw` |
-| PR5-R2 | After a new conversion a result is not saved by itself. It waits, with a note, and Accept asks for another look when the document was converted once more. | `analysis_results.converted_again` |
-| PR5-R3 | A sentence is checked only against words of the documents. A label and the reasons that a model gave for it are never a passage. | `analysis_results.result_texts`, `summarize.py` |
-| PR5-R4 | Changes of titles and metadata from the chat are tried at once and saved when the answer ends. When that answer also asks for a job, in any order, they are not saved, and the chat says so. | `tools.Question`, `models.chat` |
-| PR5-R5 | A value that was there already is **Unchanged**, without Undo. Undo works only where the job itself wrote last. | `document_edits.publish` |
-| PR5-R6 | The app reads the unit after the number, or else in the header of the cell. What the model says counts only when neither has one. Another unit leaves the cell empty, with what is printed in Notes. | `printed_units.py`, `extract_rows.number_of` |
-| PR5-R7 | The scope `on_screen` is filled in by the app. A job for something else than what was open starts its overview with **Not what is on screen**, and the model reads that too. | `prepare_analysis_job`, `other_than_screen` |
-| PR5-R8 | A document of which a result was left out meanwhile counts as gone, as in PR5-R1. | `analysis_steps.gone` |
-| PR5-R9 | A cursor inside each document, for its filter, and **Show 5 of 5 more**. What was selected stays selected. | `analysis_results.page`, `analysis-results.js` |
+#### PR5-R1: sources that are gone
 
-**Where this differs from the recommendations**
+- **Fixed.** `analysis_steps.check` replaces `AnalysisJobs.wanted` and `still_here`. For a step it follows the inputs back to every document behind it. It runs before each request, and again in the transaction that saves metadata, results, a new version, a table or a summary.
+- **When a document is gone,** `withdraw` drops what the later steps made of it. A summary or a table of gathered values then waits for the user: **Retry**, or **Write without 1 document**. A table of labels or rows goes on without it, as it does for a document that can't be read. A job on single documents skips it. What was saved before stays.
+- **When it comes back,** Retry uses what was read before and doesn't ask the reader again.
+- **Tests** in `test_synthesis.py`: a member leaves while the writer answers, and no later request has its text; it leaves between the last look and the save; it comes back; a source in the trash before Retry; a table without it. In `test_classify.py`: types and classes of pictures.
 
-- **PR5-R2:** only a new conversion holds a result back, not every newer version. Descriptions, classes and levels of headings also make versions, but the text stays the same. Otherwise two jobs on one collection would hold back each other's results.
-- **PR5-R4:** nothing guesses from the words of the user whether they want a job. Holding every change until the end of the answer needs no guess. An answer that is stopped saves no change.
-- **PR5-R6:** capitals count for symbols, but `PPM` and `ppm` are the same, and so are `metres` and `m`. The app knows common units only. A word after a number that it doesn't know, such as *points*, is not compared, as before.
-- **PR5-R7:** the app can't know that the user meant another collection than the model chose. It says so in the overview, and Start stays with the user.
-- **PR5-R8:** when one result of a document is left out, the summary goes on without the whole document. A new job uses its other results.
-- **PR5-R9:** the cursor holds until something of the same document changes, so it also works while the job reads others.
+#### PR5-R2: results from an older version
 
-**Also found.** Stop could leave a job "still stopping" for good when it came while a document was writing down its end. It is fixed in `jobs.py`, with a test. The test that showed it was then repeated 240 times without a failure.
+- **Fixed.** `converted_again` compares the conversion that was read with the one behind the current version, in the write transaction. After a new conversion nothing is saved by itself: the result waits, or is **Kept what was there** when the field has a value. Accept is refused once when the document was converted again since the note was written, and the note is updated.
+- **Different from the recommendation.** Only a new conversion holds a result back, not every newer version. Descriptions, classes and levels of headings also make versions, but the text stays the same. Otherwise two jobs on one collection would hold back each other's results.
+- **Tests** in `test_classify.py`: converted again while the model answers, both for an empty field and with overwrite; an older version that the user names; converted again before Accept; and a version with the same text, which is saved as usual. Nothing was added to `test_extract_metadata.py`, as both analyses save with the same code.
 
-**Limits.** The fixes were not tried with a real model. The follow-up on the classification above is still open.
+#### PR5-R3: a summary that confirms itself
+
+- **Fixed.** `result_texts` now gives what a model said and what the document prints apart. The passage of a label is the text around its checked quote, never the reason that the classifier gave. The passage of a row is its printed values. A name that a model chose for a metric is no longer one either.
+- **Both checks use it:** the search for invented numbers, and the model that compares the sentences.
+- **Tests** in `test_synthesis.py`: your 98.6 percent example, which is now left out and never reaches the checker. The existing test with a score from a table cell is the positive case.
+
+#### PR5-R4: a change before the job is approved
+
+- **Fixed.** `edit_document_metadata` tries its changes at once, so the model still hears of mistakes, but takes them back. They are saved when the answer ends. If the answer asked for a job, in any order, they are dropped, and the chat says so.
+- **Different from the recommendation.** Nothing guesses from the words of the user whether they want a job, and no edit asks for a confirmation. An answer that is stopped saves no change.
+- **Tests** in `ChatTest`: the reversed order over two rounds, the same round, ordinary edits, an edit that can't be saved any more, and edits that are held but never saved. There is no test of its own for Cancel: the changes are dropped before the user can click it.
+
+#### PR5-R5: Undo of what another job wrote
+
+- **Fixed.** A value that is there already is now **Unchanged**, with no Undo, and is told apart from the same operation running twice. Undo also looks at who wrote the value last, and is refused when it wasn't this job.
+- **Tests** in `test_classify.py`: your sequence with A and B, where B can still undo its own change, and a class that was changed and then changed back by others. In `test_descriptions.py`, the test for matching descriptions now expects **Unchanged**. The existing tests cover conflicting ones.
+
+#### PR5-R6: units
+
+- **Fixed.** The new `printed_units.py` reads the unit right after the number. When there is none, the app looks in the headers of the cell, and only then at what the model says. Another unit leaves the cell empty, with the measurement in Notes. Nothing is converted.
+- **Capitals count for symbols,** so mW is not MW. `PPM` and `ppm` are the same, and so are `metres` and `m`, or `m/s` and `m s⁻¹`. "250 million" is no longer read as 250.
+- **Limit.** The app knows common units only. A word after a number that it doesn't know, such as *points*, is not compared, as before.
+- **Tests** in `test_classify_extract.py`: your three examples, units with and without a space, headers, a unit that the model leaves out, and matching units as controls. The unit reader was also run over 123 local documents, which showed names such as B2 and (d) that it first took for units.
+
+#### PR5-R7: "this collection"
+
+- **Fixed.** The `Question` has what was on screen when it was asked. The model can give the scope `on_screen`, and the app fills in the collection or document. When nothing is confirmed on screen, no job is made, and the model is told to ask.
+- **When the job is for something else,** its overview starts with **Not what is on screen**, and the model reads that too.
+- **Limit.** The app can't know that the user meant another collection than the one that the model chose. It shows the difference instead of refusing the job, and Start stays with the user.
+- **Tests** in `ChatTest`: a collection and a document on screen, another collection, the whole library, documents outside the collection, a view that is loading, and a collection that is gone. An existing test in `conversation-screen.test.js` covers navigation during the answer.
+
+#### PR5-R8: a result that is withdrawn
+
+- **Fixed** with the same check as PR5-R1. The summary keeps the ID of each result that it uses. When one was left out since, its document counts as gone, before the next request and in the transaction that saves.
+- **Limit.** The summary then goes on without the whole document, not only without that result. Its other results need a new job, and the reason says so.
+- **Tests** in `test_synthesis.py`: a result that is left out while the writer answers. Leaving one out just before the save, and an earlier version of the summary staying as it was, have no test of their own.
+
+#### PR5-R9: results that can't be reached
+
+- **Fixed.** A document with more than 200 results has a cursor of its own, for its filter, and the view has **Show 5 of 5 more**. What was selected stays selected.
+- **Different from the recommendation.** The cursor holds until something of the same document changes, not of the whole job. So it also works while the job reads other documents. When it no longer holds, the results are shown from the start, with the reason.
+- **Tests** in `test_classify.py` and `analysis-results.test.js`: several pages, each result once, with a filter, and an old cursor. They use small pages instead of 200 and 201 results. In the window, a document with 205 pictures showed all of them, and Undo of the last one left the other 204.
+
+#### Also found
+
+Stop could leave a job "still stopping" for good when it came while a document was writing down its end. It is fixed in `jobs.py`, with a test. The test that had shown it was then repeated 240 times without a failure.
+
+#### Still open
+
+- The fixes were not tried with a real model.
+- The follow-up on the classification above: the 45 additions, examples for the 17 precedence rules, and accuracy on representative documents.
