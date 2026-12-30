@@ -130,7 +130,8 @@ def extremes(elements: list[Element]) -> list[str]:
 
 def units(index: DocumentIndex, request: dict[str, Any], source: dict[str, Any]) -> list[Unit]:
     elements, there = wanted("table", request, index.elements)
-    found = []
+    # What is told of a whole table needs all its parts, so it comes after those of every table.
+    found, wholes = [], []
     for number in (element.number for element in elements):
         parts = parts_of(index, number)
         if not parts or len(parts) > MOST_PARTS:
@@ -140,12 +141,12 @@ def units(index: DocumentIndex, request: dict[str, Any], source: dict[str, Any])
             continue
         found += [Unit(f"table:{number}:{place}", "part", f"table {number}, part {place} of {len(parts)}", {"number": number, "parts": part})
                   for place, part in enumerate(parts, 1)]
-        found.append(Unit(f"table:{number}:whole", "whole", f"table {number}, the whole", {"number": number, "count": len(parts)}))
+        wholes.append(Unit(f"table:{number}:whole", "whole", f"table {number}, the whole", {"number": number, "count": len(parts)}))
     if not found:
         if there and len(there) == len({element.number for element in index.elements if element.kind == "table" and element.number}):
             raise Skip("Its tables have descriptions already.", "described")
         raise Skip("It has no table to describe.", "nothing_found")
-    return found
+    return [*found, *wholes]
 
 
 def check_numbers(text: str, said: list[str], again: bool) -> str:
@@ -221,9 +222,9 @@ def finish(context: Any, results: list[dict[str, Any]]) -> None:
 
 OPERATION = Operation(
     NAME, "Describe tables", "Reads each table of each document, and writes a description of it into a new version of the document", 1,
-    (Stage("table", "Reading tables", ("table", "tables"), input_characters=60_000, output_tokens=6_000, timeout=240),
-     Stage("part", "Reading long tables", ("part", "parts"), input_characters=60_000, output_tokens=6_000, timeout=240),
-     Stage("whole", "Describing long tables", ("table", "tables"), input_characters=90_000, output_tokens=6_000, timeout=240)),
+    (Stage("table", "Reading tables", ("table", "tables"), input_characters=60_000, output_tokens=6_000, timeout=240, together="tables"),
+     Stage("part", "Reading long tables", ("part", "parts"), input_characters=60_000, output_tokens=6_000, timeout=240, together="tables"),
+     Stage("whole", "Describing long tables", ("table", "tables"), input_characters=90_000, output_tokens=6_000, timeout=240, together="wholes")),
     units, run, finish, options={"write": WRITE, "focus": FOCUS}, writes="Each document gets one new version with the descriptions.",
     writes_for=writes("tables"), skips={"described": "Their tables have descriptions already"}, parts="table",
 )

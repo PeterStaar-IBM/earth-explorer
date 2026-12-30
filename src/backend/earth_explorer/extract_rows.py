@@ -333,7 +333,7 @@ def remarks(request: dict[str, Any], baselines: list[dict[str, Any]]) -> list[st
 OPERATION = Operation(
     NAME, "Extract a table", "Reads the whole text and the tables of each document, and collects rows with the columns that the user "
     "chooses, such as the model, dataset and score of each experiment, each value with its place in the document", 1,
-    (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300),
+    (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300, together="reading"),
      analysis_outputs.JOIN),
     units, run, finish,
     writes="Makes one new table in Assets. The documents don't change.",

@@ -249,7 +249,7 @@ OPERATION = Operation(
     NAME, "Describe pictures",
     "Looks at each picture of each document, and writes a description of it into a new version of the document. It needs a model that sees images", 1,
     (Stage(CHECK, "Checking the model", ("check", "checks"), input_characters=1_000, output_tokens=4_000, timeout=120, images=1),
-     Stage("picture", "Looking at pictures", ("picture", "pictures"), input_characters=12_000, output_tokens=6_000, timeout=240, images=1)),
+     Stage("picture", "Looking at pictures", ("picture", "pictures"), input_characters=12_000, output_tokens=6_000, timeout=240, images=1, together="pictures")),
     units, run, finish, options={"write": WRITE, "focus": FOCUS}, writes="Each document gets one new version with the descriptions.",
     writes_for=writes("pictures"), skips={"described": "Their pictures have descriptions already"}, parts="picture",
 )

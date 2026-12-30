@@ -12,6 +12,7 @@ The runner is one thread. It looks for items that can run, fairly between the jo
 allows. Conversions have a few threads of their own, which mostly wait for Docling. Scans and other work on this
 computer share the threads of /settings (local_pool.py). Items that ask a model are tasks of one event loop, so that
 many can wait for answers without a thread each; what they do on this computer goes to those threads too (local).
+Such an item can have parts that several agents do at the same time (together): it gets the agents that no item needs.
 Both limits can change while jobs run (speed.py): more start at once, and fewer as the ones that run end.
 
 The runner records the end of each item. An item's generation rises each time it is given out, so the answer of an older attempt is
@@ -25,7 +26,8 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections import deque
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -180,6 +182,12 @@ class Running:
     endpoint: Endpoint | None = None
     # The task of a model item, to cancel it.
     task: asyncio.Task[None] | None = None
+    # The parts of a model item that wait (Jobs.together), how many agents it has besides its own, and how many of
+    # these have not begun yet. help starts a part with an agent that it got. Changed with Jobs.crew held.
+    parts: deque[Any] = field(default_factory=deque)
+    helpers: int = 0
+    granted: int = 0
+    help: Callable[[], None] | None = None
 
 
 def later(delta: timedelta) -> str:
@@ -228,6 +236,8 @@ class Jobs:
         # What runs now, by job and ordinal; and the scans by job.
         self.running: dict[tuple[int, int], Running] = {}
         self.scanning: set[int] = set()
+        # Held while the parts and the helpers of a model item change, which two threads do.
+        self.crew = threading.Lock()
         # Why items of a job wait, by job, as the runner last saw it.
         self.waiting: dict[int, str] = {}
         self.changed = threading.Condition()
@@ -345,8 +355,10 @@ class Jobs:
                 started = True
         # Looked for while others can write, and taken in one short transaction.
         found = self.runnable()
-        if not found or self.closing:
+        if self.closing:
             return started
+        if not found:
+            return self.give_help() or started
         try:
             taken = self.catalogue.write(lambda db: [running for each in found if (running := self.claim(db, *each))])
         except BaseException:
@@ -360,23 +372,51 @@ class Jobs:
                 self.pool.submit(self.do, running)
             else:
                 self.conversions.submit(self.do, running)
-        return started or bool(taken)
+        return self.give_help() or started or bool(taken)
+
+    def give_help(self) -> bool:
+        """Gives the agents that no item needs to items with parts that can be done at the same time, in turn to the one
+        that has the fewest. Each is given for one part, so that an item that waits is never kept waiting for long."""
+        free, given = self.free_lanes()["model"], False
+        asked = self.asked_now()
+        while free > 0:
+            with self.crew:
+                wanting = [each for each in list(self.running.values()) if each.help and len(each.parts) > each.granted
+                           and not each.item.stopped.is_set() and not (each.endpoint and (
+                               self.slots.pause(each.endpoint) or asked.get(each.endpoint.key, 0) >= self.slots.limit(each.endpoint)))]
+                if not wanting:
+                    break
+                chosen = min(wanting, key=lambda each: (each.helpers, each.item.job_no, each.item.ordinal))
+                chosen.helpers += 1
+                chosen.granted += 1
+                help_ = chosen.help
+            if chosen.endpoint:
+                asked[chosen.endpoint.key] = asked.get(chosen.endpoint.key, 0) + 1
+            free, given = free - 1, True
+            self.loop.call_soon_threadsafe(help_)
+        return given
+
+    def asked_now(self) -> dict[str, int]:
+        """How many agents work with each server now."""
+        asked: dict[str, int] = {}
+        for each in list(self.running.values()):
+            if each.endpoint:
+                asked[each.endpoint.key] = asked.get(each.endpoint.key, 0) + 1 + each.helpers
+        return asked
 
     def free_lanes(self) -> dict[str, int]:
         """How many more items each lane takes now. Fewer than none, after a limit was lowered, is none."""
         busy = dict.fromkeys(LANES, 0)
         for running in list(self.running.values()):
-            busy[running.lane] += 1
+            busy[running.lane] += 1 + running.helpers
         free = {lane: limit - busy[lane] for lane, limit in CONVERSIONS.items()}
         return {**free, "default": self.pool.free(), "model": max(0, self.speed.agents - busy["model"])}
 
     def runnable(self) -> list[tuple[int, int, str, Endpoint | None]]:
         """The items to start now: in turn from the job that runs the fewest, the oldest first."""
-        free, asked, running = self.free_lanes(), {}, {}
+        free, asked, running = self.free_lanes(), self.asked_now(), {}
         for (job_no, _), each in list(self.running.items()):
-            running[job_no] = running.get(job_no, 0) + 1
-            if each.endpoint:
-                asked[each.endpoint.key] = asked.get(each.endpoint.key, 0) + 1
+            running[job_no] = running.get(job_no, 0) + 1 + each.helpers
         self.waiting = {}
         found: list[tuple[int, int, str, Endpoint | None]] = []
         with self.catalogue.reading() as db:
@@ -510,6 +550,60 @@ class Jobs:
         # Not in the threads of /settings: they can all be busy.
         await self.loop.run_in_executor(None, self.ended, running, outcome, failure)
 
+    async def together(self, item: Item, parts: Sequence[Callable[[], Awaitable[None]]]) -> None:
+        """Does parts of a model item, several at the same time: one after the other with the agent of the item, and
+        more with agents that are free (give_help). When one raises, no other begins, and those that run end first, so
+        that no answer is lost."""
+        running, waiting = self.running[item.job_no, item.ordinal], deque(parts)
+        tasks: set[asyncio.Task[None]] = set()
+        failures: list[Exception] = []
+        ended = False
+
+        async def one(part: Callable[[], Awaitable[None]]) -> None:
+            try:
+                await part()
+            except Exception as error:  # noqa: BLE001 - raised below, when the others have ended.
+                failures.append(error)
+                waiting.clear()
+
+        async def own() -> None:
+            while waiting:
+                await one(waiting.popleft())
+
+        def give_back(_task: Any = None) -> None:
+            with self.crew:
+                running.helpers -= 1
+            self.wake()
+
+        def help_() -> None:
+            with self.crew:
+                running.granted -= 1
+            if ended or not waiting:
+                give_back()
+                return
+            task = asyncio.create_task(one(waiting.popleft()))
+            task.add_done_callback(give_back)
+            tasks.add(task)
+
+        with self.crew:
+            running.parts, running.help = waiting, help_
+        self.wake()
+        tasks.add(asyncio.create_task(own()))
+        try:
+            while tasks:  # A helper adds its own.
+                tasks -= (await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED))[0]
+        finally:
+            ended = True
+            with self.crew:
+                running.parts, running.help = deque(), None
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+        if failures:
+            # What ends the item for good says more than what is only asked for again later.
+            raise next((error for error in failures if not (isinstance(error, ItemFailed) and error.after is not None)), failures[0])
+
     async def record(self, change: Callable[..., Any], *values: Any) -> Any:
         """A short change or look in the catalogue for a model item, outside the event loop and the threads of
         /settings. It ends before the item does, also when that is told to stop meanwhile."""
@@ -534,10 +628,10 @@ class Jobs:
             if each.endpoint:
                 server = servers.setdefault(each.endpoint.key, {
                     "name": each.endpoint.name, "active": 0, "limit": self.slots.limit(each.endpoint)})
-                server["active"] += 1
+                server["active"] += 1 + each.helpers
         return {
             "threads": {"active": self.pool.active(), "limit": self.speed.threads},
-            "agents": {"active": sum(each.lane == "model" for each in running), "limit": self.speed.agents},
+            "agents": {"active": sum(1 + each.helpers for each in running if each.lane == "model"), "limit": self.speed.agents},
             "conversions": sum(each.lane in CONVERSIONS for each in running),
             "servers": list(servers.values()),
             "waiting": [{"job": job_no, "reason": reason} for job_no, reason in sorted(self.waiting.items())],

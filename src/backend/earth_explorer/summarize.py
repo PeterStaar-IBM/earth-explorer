@@ -652,11 +652,11 @@ def places_of(index: DocumentIndex, paragraphs: list[dict[str, Any]]) -> dict[in
 OPERATION = Operation(
     NAME, "Summarize", "Reads each document, puts what they say together, and writes one new document about all of them, by theme, with "
     "where they disagree. Every sentence cites its documents", 1,
-    (Stage("read", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=8_000, timeout=240),
+    (Stage("read", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=8_000, timeout=240, together="reading"),
      Stage("load", "Taking the results", ("document", "documents"), None, seconds=0.2),
      Stage("combine", "Combining", ("step", "steps"), input_characters=100_000, output_tokens=16_000, timeout=300),
      Stage("draft", "Writing", ("text", "texts"), WRITE, input_characters=100_000, output_tokens=24_000, timeout=420),
-     Stage("check", "Checking the sentences", ("part", "parts"), input_characters=160_000, output_tokens=8_000, timeout=300)),
+     Stage("check", "Checking the sentences", ("part", "parts"), input_characters=160_000, output_tokens=8_000, timeout=300, together="checking")),
     units, run, finish,
     writes="Makes one new document in the library. The documents that it is about don't change.",
     remarks=lambda request, baselines: [

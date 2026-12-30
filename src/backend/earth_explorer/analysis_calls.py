@@ -236,7 +236,8 @@ class Caller:
     @staticmethod
     async def note(jobs: Jobs, step: Step, kind: str, **entry: Any) -> None:
         if step.session:
-            await jobs.record(lambda: step.session.write(kind, **entry))
+            # Steps that run at the same time write between each other: the position says which one it is.
+            await jobs.record(lambda: step.session.write(kind, position=step.position, **entry))
 
     async def ask(self, jobs: Jobs, step: Step, messages: list[dict[str, Any]], read: Callable[[str], Any]) -> Any:
         """What read makes of the answer. read raises Unusable for one that can't be used, which is asked for again."""

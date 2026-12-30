@@ -13,7 +13,8 @@ import json
 import re
 import sqlite3
 import time
-from dataclasses import asdict, dataclass, field
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -33,11 +34,13 @@ KIND = "document_analysis"
 REFERENCE = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)(?:_v([1-9]\d{0,8}))?")
 # How many documents that are read now a view names.
 SHOWN_NOW = 3
+# And how many of the steps of each.
+STEPS_NOW = 2
 # How many steps the time of a step is taken from, and from how many earlier jobs.
 SAMPLES = 30
 EARLIER_JOBS = 5
 MOST_NAMED = 20
-# The most time for one document: its steps come one after the other, and one can have hundreds of pictures.
+# The most time for one document: it can have hundreds of pictures, and only one agent when all others are busy.
 DOCUMENT_SECONDS = 4 * 3600.0
 
 
@@ -47,11 +50,25 @@ def plural(count: int, name: str) -> str:
 
 @dataclass
 class Active:
-    """A document that is worked on now: the step, for the views."""
+    """A document that is worked on now, and its steps that run, by their position: more than one when they don't need
+    each other."""
     title: str
-    stage: str = ""
-    label: str = ""
+    steps: dict[int, "ActiveStep"] = field(default_factory=dict)
+
+
+@dataclass
+class ActiveStep:
+    stage: str
+    label: str
     step: Step | None = None
+
+
+def doing_now(steps: list[ActiveStep], titles: dict[str, str]) -> dict[str, Any]:
+    """What a document does now, for the views: "picture 3, picture 4 and 6 more"."""
+    first = steps[0] if steps else ActiveStep("", "")
+    more = len(steps) - STEPS_NOW
+    label = ", ".join(each.label for each in steps[:STEPS_NOW]) + (f" and {more:,} more" if more > 0 else "")
+    return {"stage": first.stage, "title": titles.get(first.stage), "label": label}
 
 
 @dataclass
@@ -672,7 +689,7 @@ class AnalysisJobs:
             "AND state IN ('waiting', 'answered', 'failed')", (reason, now(), item.job_no, item.ordinal)))
 
     async def run(self, jobs: Jobs, item: Item) -> None:
-        """One document: its steps one after the other, and then its result."""
+        """One document: its steps, several at the same time where they don't need each other, and then its result."""
         key = (item.job_no, item.ordinal)
         sessions: list[JobSession] = []
         end: dict[str, Any] = {"state": "stopped"}
@@ -707,52 +724,64 @@ class AnalysisJobs:
                           work.routes, work.run_revision, work.complete, self.assets, self.library, work.part)
         steps = [unit for unit in work.units if unit["stage"] != FINISH.name]
         last = next((unit for unit in work.units if unit["stage"] == FINISH.name), None)
-        results: list[Any] = context.results
-        failures: list[StepFailed] = []
-        for unit in steps:
-            if failures and work.part != "read":
-                break  # The next one needs it.
-            if unit["state"] in ("answered", "done"):
-                results.append(json.loads(unit["result"]))
-                continue
-            if unit["state"] == "failed" and unit["run_revision"] == work.run_revision:
-                # It failed for good in this run. Only Retry asks for it again.
-                failures.append(StepFailed(unit["reason"], unit["code"]))
-                continue
-            stage = work.operation.stage(unit["stage"])
-            context.step = Step(item.job_no, item.ordinal, unit["position"], item.generation, work.run_revision, stage,
-                                work.routes[stage.role], session=session) if stage.role else None
-            await jobs.record(lambda unit=unit: session.write("step", position=unit["position"], stage=unit["stage"], label=unit["label"]))
-            now_doing.stage, now_doing.label, now_doing.step = stage.name, unit["label"], context.step
+        # By position, as steps that run at the same time end in any order.
+        results: dict[int, Any] = {unit["position"]: json.loads(unit["result"]) for unit in steps if unit["state"] in ("answered", "done")}
+        # A step that failed for good in this run stays so. Only Retry asks for it again.
+        failures: dict[int, StepFailed] = {unit["position"]: StepFailed(unit["reason"], unit["code"]) for unit in steps
+                                           if unit["state"] == "failed" and unit["run_revision"] == work.run_revision}
+
+        def in_order(found: dict[int, Any]) -> list[Any]:
+            return [found[position] for position in sorted(found)]
+
+        async def do_step(unit: sqlite3.Row) -> None:
+            position, stage = unit["position"], work.operation.stage(unit["stage"])
+            step = Step(item.job_no, item.ordinal, position, item.generation, work.run_revision, stage,
+                        work.routes[stage.role], session=session) if stage.role else None
+            await jobs.record(lambda: session.write("step", position=position, stage=unit["stage"], label=unit["label"]))
+            now_doing.steps[position] = ActiveStep(stage.name, unit["label"], step)
             began = time.monotonic()
             try:
                 result = await work.operation.run(
-                    context, Unit(unit["key"], unit["stage"], unit["label"], json.loads(unit["selector"])))
+                    replace(context, step=step, results=in_order({place: each for place, each in results.items() if place < position})),
+                    Unit(unit["key"], unit["stage"], unit["label"], json.loads(unit["selector"])))
             except StepFailed as failure:
-                failures.append(failure)
-                await jobs.record(lambda unit=unit, failure=failure: session.write(
-                    "step_result", position=unit["position"], state="failed", reason=failure.reason))
-                await jobs.record(self.save, item, work.run_revision, unit["position"], "failed", None, None, failure.code, failure.reason)
-                continue
-            seconds = time.monotonic() - began - (context.step.waited if context.step else 0)
-            results.append(result)
-            await jobs.record(lambda unit=unit, result=result: session.write(
-                "step_result", position=unit["position"], state="done", result=result))
+                failures[position] = failure
+                await jobs.record(lambda: session.write("step_result", position=position, state="failed", reason=failure.reason))
+                await jobs.record(self.save, item, work.run_revision, position, "failed", None, None, failure.code, failure.reason)
+                return
+            finally:
+                now_doing.steps.pop(position, None)
+            seconds = time.monotonic() - began - (step.waited if step else 0)
+            results[position] = result
+            await jobs.record(lambda: session.write("step_result", position=position, state="done", result=result))
             # A document of one step is done when its result is saved too.
-            await jobs.record(self.save, item, work.run_revision, unit["position"], "done" if last else "answered", result, seconds)
+            await jobs.record(self.save, item, work.run_revision, position, "done" if last else "answered", result, seconds)
+
+        def part(unit: sqlite3.Row) -> Callable[[], Awaitable[None]]:
+            return lambda: do_step(unit)
+
+        for group in work.operation.groups([unit["stage"] for unit in steps]):
+            if failures and work.part != "read":
+                break  # The next one needs it.
+            todo = [steps[place] for place in group if steps[place]["position"] not in results and steps[place]["position"] not in failures]
+            if len(todo) == 1:
+                await do_step(todo[0])
+            elif todo:
+                await jobs.together(item, [part(unit) for unit in todo])
         if failures:
-            reason = failures[0].reason if len(steps) == 1 else \
-                f"{len(failures)} of {len(steps)} steps failed. The first: {failures[0].reason}"
+            first = in_order(failures)[0]
+            reason = first.reason if len(steps) == 1 else f"{len(failures)} of {len(steps)} steps failed. The first: {first.reason}"
             if last:
                 await jobs.record(self.save, item, work.run_revision, last["position"], "failed", None, None, "blocked",
                                   "Other steps of this document failed.")
-            raise ItemFailed(reason, failures[0].code)
-        now_doing.stage, now_doing.label, now_doing.step = FINISH.name, FINISH.title, None
+            raise ItemFailed(reason, first.code)
+        settled = last or steps[0]
+        now_doing.steps[settled["position"]] = ActiveStep(FINISH.name, FINISH.title)
         began = time.monotonic()
 
         def finish() -> None:
             with jobs.side_effect(item):
-                work.operation.finish(context, results)
+                work.operation.finish(context, in_order(results))
 
         try:
             await jobs.local(finish)
@@ -760,7 +789,6 @@ class AnalysisJobs:
             if last:
                 await jobs.record(self.save, item, work.run_revision, last["position"], "failed", None, None, "not_saved", str(error))
             raise ItemFailed(str(error), "not_saved") from error
-        settled = last or steps[0]
         await jobs.record(self.save, item, work.run_revision, settled["position"], "done", None,
                           time.monotonic() - began if last else None)
 
@@ -788,7 +816,7 @@ class AnalysisJobs:
         return found
 
     def at_once(self, job_no: int, routes: dict[str, Route]) -> tuple[int, Any]:
-        """How many documents of a job can be worked on now, beside other jobs, and the server that it waits for."""
+        """How many agents can work on a job now, beside other jobs, and the server that it waits for."""
         limit, waits_for = self.jobs.speed.agents, None
         for route in routes.values():
             try:
@@ -798,12 +826,14 @@ class AnalysisJobs:
             limit = min(limit, self.jobs.slots.limit(endpoint))
             if self.jobs.slots.pause(endpoint):
                 waits_for = endpoint
-        others = sum(1 for (number, _), running in list(self.jobs.running.items()) if running.lane == "model" and number != job_no)
+        others = sum(1 + running.helpers for (number, _), running in list(self.jobs.running.items()) if running.lane == "model" and number != job_no)
         return min(limit, max(1, self.jobs.speed.agents - others)), waits_for
 
     def pieces(self, db: sqlite3.Connection, job_no: int, times: dict[str, tuple[float, str]], pause: float,
                stage: str | None = None) -> list[Piece]:
-        """What is left, a piece for each document, as its steps follow each other. stage: only the steps of one."""
+        """What is left: a piece for the steps of a document that follow each other, and one for each step that can run
+        beside others. stage: only the steps of one."""
+        operation = self.operation_of(self.row(db, job_no))
         left: dict[int, list[tuple[str, int]]] = {}
         waits: dict[int, float] = {}
         for row in db.execute(f"""
@@ -811,24 +841,46 @@ class AnalysisJobs:
                        CASE WHEN i.state = 'retry_wait' THEN (julianday(i.retry_at) - julianday(?)) * 86400 ELSE 0 END AS wait
                 FROM analysis_units u JOIN job_items i USING (job_no, ordinal)
                 WHERE u.job_no = ? AND u.state = 'waiting' AND i.state IN ('planned', {", ".join("?" for _ in OPEN_ITEMS)})
-                GROUP BY u.ordinal, u.stage ORDER BY u.ordinal""", (now(), job_no, *OPEN_ITEMS)):
+                GROUP BY u.ordinal, u.stage ORDER BY u.ordinal, min(u.position)""", (now(), job_no, *OPEN_ITEMS)):
             if stage in (None, row["stage"]):
                 left.setdefault(row["ordinal"], []).append((row["stage"], row["count"]))
                 waits[row["ordinal"]] = max(0.0, row["wait"])
-        found, places = [], {ordinal: place for place, ordinal in enumerate(left)}
+        found: list[Piece] = []
         needs: dict[int, list[int]] = {}
         if stage is None:
             for ordinal, needed in db.execute("SELECT ordinal, input FROM analysis_step_inputs WHERE job_no = ?", (job_no,)):
-                if needed in places:
-                    needs.setdefault(ordinal, []).append(places[needed])
+                if needed in left:
+                    needs.setdefault(ordinal, []).append(needed)
+        # A job with very many steps is not played through step by step: then a document is one piece.
+        apart = sum(count for counts in left.values() for _, count in counts) <= analysis_progress.MOST_PLAYED
+        ends: dict[int, int] = {}
         for ordinal, counts in left.items():
-            seconds = None if any(name not in times for name, _ in counts) else sum(times[name][0] * count for name, count in counts)
-            active, running = self.active.get((job_no, ordinal)), None
-            if active and seconds is not None:
-                sent = active.step.sent if active.step else None
-                # The step that runs: at most its own time counts, however long it takes already.
-                running = min(time.monotonic() - sent, times.get(active.stage, (0.0,))[0] * (1 - analysis_progress.FLOOR)) if sent else 0.0
-            found.append(Piece(seconds, "documents", tuple(needs.get(ordinal, ())), running=running, wait=0.0 if active else max(waits[ordinal], pause)))
+            active = self.active.get((job_no, ordinal))
+            doing = list(active.steps.values()) if active else []
+            wait = 0.0 if active else max(waits[ordinal], pause)
+            after = tuple(ends[needed] for needed in needs.get(ordinal, ()) if needed in ends)
+
+            def ran(names: set[str]) -> list[float]:
+                """How long the steps of these stages that run have run, at most their own time."""
+                return [min(time.monotonic() - each.step.sent, times[each.stage][0] * (1 - analysis_progress.FLOOR)) if each.step and each.step.sent else 0.0
+                        for each in doing if each.stage in names and each.stage in times]
+
+            if any(name not in times for name, _ in counts):
+                found.append(Piece(None, "documents", after))
+                ends[ordinal] = len(found) - 1
+                continue
+            for group in operation.groups([name for name, _ in counts]) if apart else [range(len(counts))]:
+                these = [counts[place] for place in group]
+                running = ran({name for name, _ in these})
+                together = apart and operation.stage(these[0][0]).together
+                single = [times[name][0] for name, count in these for _ in range(count)] if together else [sum(times[name][0] * count for name, count in these)]
+                first = len(found)
+                found += [Piece(seconds, "documents", after, running=running[place] if place < len(running) else None, wait=wait)
+                          for place, seconds in enumerate(single)]
+                after = tuple(range(first, len(found)))
+            if len(after) > 1:  # What needs the document needs all of its last steps.
+                found.append(Piece(0.0, "documents", after))
+            ends[ordinal] = len(found) - 1
         return found
 
     def progress(self, db: sqlite3.Connection, job_no: int) -> dict[str, Any] | None:
@@ -906,8 +958,7 @@ class AnalysisJobs:
         titles = {stage.name: stage.title for stage in (*operation.stages, FINISH)}
         shown |= {
             "active": len(active), "limit": limit,
-            "current": [{"name": each.title, "stage": each.stage, "title": titles.get(each.stage), "label": each.label,
-                         "ordinal": ordinal} for ordinal, each in active[:SHOWN_NOW]],
+            "current": [{"name": each.title, **doing_now([step for _, step in sorted(each.steps.items())], titles), "ordinal": ordinal} for ordinal, each in active[:SHOWN_NOW]],
         }
         if pause:
             shown["wait_reason"] = f"{waits_for.name} asked to wait {round(pause) or 1} s."

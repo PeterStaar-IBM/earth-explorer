@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 from uuid import uuid4
@@ -65,6 +66,8 @@ class Server:
         self.hold_from = 0
         # By a word in the request: what it always answers.
         self.always = {}
+        # How many seconds each answer takes.
+        self.slow = 0.0
 
     async def __call__(self, request):
         body = json.loads(request.content)
@@ -78,6 +81,7 @@ class Server:
         try:
             while held and not self.open.is_set():
                 await asyncio.sleep(0.005)
+            await asyncio.sleep(self.slow)
             if isinstance(told, Exception):
                 raise told
             if isinstance(told, httpx.Response):
@@ -604,8 +608,147 @@ class ProgressTest(AnalysisTest):
         self.assertEqual(seconds_left([Piece(10, "read", running=400)], {"read": 1}), 1)
         self.assertEqual(seconds_left([Piece(10, "read", wait=30)], {"read": 1}), 40)
         self.assertIsNone(seconds_left([Piece(10, "read"), Piece(None, "write", after=(0,))], {"read": 1, "write": 1}))
+        # What waits for others leaves its place to them until then.
+        self.assertEqual(seconds_left([Piece(10, "read"), Piece(1, "read", after=(0,)), Piece(9, "read"), Piece(9, "read")], {"read": 2}), 18)
         many = [Piece(1, "read")] * 6000
         self.assertEqual(seconds_left(many, {"read": 6}), 1000)
+
+
+class TogetherTest(AnalysisTest):
+    """Steps of one document that several agents do at the same time."""
+
+    def setUp(self):
+        super().setUp()
+        self.use(replace(self.operation, stages=(replace(READ, together="reading"),)))
+
+    def use(self, operation):
+        self.operation = operation
+        analysis_operations.install(operation)
+
+    def ended(self, number, state="done"):
+        self.assertEqual(self.jobs.wait(number), state, self.jobs.read(number)["message"])
+
+    def test_which_steps_need_others(self):
+        stages = (replace(READ, name="a", together="x"), replace(READ, name="b", together="x"), replace(READ, name="c"), replace(READ, name="d", together="y"))
+        groups = replace(self.operation, stages=stages).groups(list("cabaccdda"))
+        self.assertEqual(groups, [[0], [1, 2, 3], [4], [5], [6, 7], [8]])
+
+    def test_one_document_gets_all_agents_and_its_result_is_put_together_once_in_order(self):
+        self.speed = Speed(4, 4)
+        self.server.open.clear()
+        self.server.always = {f"text {number}": json.dumps({"length": number}) for number in range(10)}
+        number = self.begin({"documents": [self.add("A", *(f"text {number}" for number in range(10)))]})
+        until(lambda: self.server.active == 4)
+        time.sleep(0.05)
+        self.assertEqual(self.server.active, 4)
+        self.assertEqual(self.jobs.activity()["agents"], {"active": 4, "limit": 4})
+        self.assertEqual(self.jobs.activity()["servers"][0]["active"], 4)
+        now = self.progress(number)
+        self.assertEqual((now["active"], now["current"][0]["label"]), (1, "paragraph 1, paragraph 2 and 2 more"))
+        self.server.open.set()
+        self.ended(number)
+        self.assertEqual(self.finished, [("A", list(range(10)))])
+        self.assertEqual((len(self.server.requests), self.server.most), (10, 4))
+        self.assertEqual(self.jobs.activity()["agents"]["active"], 0)
+
+    def test_a_document_that_waits_gets_the_next_agent(self):
+        self.speed, self.server.slow = Speed(4, 3), 0.05
+        first = self.begin({"documents": [self.add("A", *(f"long {number}" for number in range(24)))]})
+        until(lambda: self.server.active == 3)
+        second = self.begin({"documents": [self.add("B", "short 1", "short 2")]})
+        self.ended(second)
+        self.assertEqual(self.jobs.read(first)["state"], "running")
+        self.ended(first)
+        self.assertEqual(self.server.most, 3)
+
+    def test_a_server_that_takes_one_at_a_time_gets_one(self):
+        self.models("http://localhost:9999/v1")
+        number = self.begin({"documents": [self.add("A", *(f"text {number}" for number in range(6)))]})
+        self.ended(number)
+        self.assertEqual((self.server.most, len(self.server.requests)), (1, 6))
+
+    def test_stop_ends_all_and_resume_asks_only_for_what_is_left(self):
+        self.speed, self.server.hold_from = Speed(4, 4), 5
+        self.server.open.clear()
+        number = self.begin({"documents": [self.add("A", *(f"text {number}" for number in range(12)))]})
+        until(lambda: len(self.server.requests) == 8 and self.server.active == 4)
+        answered = self.rows("SELECT count(*) FROM analysis_units WHERE state = 'done' AND stage = 'read'")[0][0]
+        self.assertEqual(answered, 4)
+        self.jobs.stop(number)
+        until(lambda: not self.jobs.running)
+        self.assertEqual((self.server.active, self.jobs.activity()["agents"]["active"]), (0, 0))
+        self.assertEqual(self.rows("SELECT count(*) FROM analysis_calls WHERE ended IS NULL"), [(0,)])
+        sent = len(self.server.requests)
+        self.server.open.set()
+        self.jobs.resume(number)
+        self.ended(number)
+        self.assertEqual(len(self.server.requests) - sent, 12 - answered)
+        self.assertEqual([len(results) for _, results in self.finished], [12])
+
+    def test_a_step_that_fails_keeps_no_other_from_being_answered_and_retry_asks_only_for_it(self):
+        self.server.always = {"text 3": "no", "text 7": "no"}
+        number = self.begin({"documents": [self.add("A", *(f"text {number}" for number in range(10)))]})
+        self.ended(number, "failed")
+        self.assertEqual(self.finished, [])
+        self.assertEqual(self.rows("SELECT position FROM analysis_units WHERE state = 'failed' AND stage = 'read' ORDER BY position"), [(4,), (8,)])
+        self.assertEqual(self.rows("SELECT count(*) FROM analysis_units WHERE state = 'done' AND stage = 'read'"), [(8,)])
+        self.server.always, sent = {}, len(self.server.requests)
+        offer = self.jobs.read(number)["retry"]
+        self.jobs.resume(number, ("failed",), {name: offer[name] for name in ("calls", "run_revision")})
+        self.ended(number)
+        self.assertEqual((len(self.server.requests) - sent, len(self.finished)), (2, 1))
+
+    def test_a_server_that_is_busy_or_fails_once_costs_no_answer(self):
+        self.server.next = ['{"length": 4}', httpx.Response(429, headers={"retry-after": "0"}), '{"length": 4}', httpx.Response(500)]
+        number = self.begin({"documents": [self.add("A", *(f"text {number}" for number in range(10)))]})
+        self.ended(number)
+        self.assertEqual(self.finished, [("A", [4] * 10)])
+        self.assertEqual(self.rows("SELECT outcome, count(*) FROM analysis_calls GROUP BY outcome ORDER BY outcome"),
+                         [("answered", 10), ("failed", 1), ("limited", 1)])
+
+    def test_a_rejected_key_stops_the_job_with_all_its_agents(self):
+        self.server.always = {"text": httpx.Response(401)}
+        number = self.begin({"documents": [self.add("A", *(f"text {number}" for number in range(30)))]})
+        self.ended(number, "stopped")
+        until(lambda: not self.jobs.running)
+        self.assertLess(len(self.server.requests), 30)
+        self.assertEqual(self.jobs.activity()["agents"]["active"], 0)
+
+    def test_a_step_that_needs_the_others_comes_after_them(self):
+        seen = []
+
+        async def read(context, unit):
+            if unit.stage == "read":
+                return await read_one(context, unit)
+            seen.append(list(context.results))
+            return sum(context.results)
+
+        def steps(index, request, source):
+            return [*paragraphs(index, request, source), Unit("sum", "sum", "the sum"), Unit("after", "sum", "again")]
+
+        self.use(replace(self.operation, stages=(replace(READ, together="reading"), Stage("sum", "Adding", ("sum", "sums"), None)), units=steps, run=read))
+        number = self.begin({"documents": [self.add("A", *(f"text {number}" for number in range(6)))]})
+        self.ended(number)
+        self.assertEqual(seen, [[4] * 6, [4] * 6 + [24]])
+
+    def test_the_time_that_is_left_counts_the_agents_that_one_document_gets(self):
+        self.speed = Speed(4, 4)
+        self.server.open.clear()
+        number = self.begin({"documents": [self.add("A", *(f"text {number}" for number in range(9)))]})
+        until(lambda: self.server.active == 4)
+        self.catalogue.write(lambda db: db.execute("UPDATE analysis_units SET state = 'done', seconds = 10, result = '4' WHERE position = 9"))
+        # Eight steps of ten seconds, four at a time.
+        self.assertAlmostEqual(self.jobs.read(number)["seconds_left"], 20, delta=2)
+        self.jobs.stop(number)
+        self.server.open.set()
+
+    def test_the_session_says_which_step_an_entry_is_of(self):
+        number = self.begin({"documents": [self.add("A", *(f"text {number}" for number in range(5)))]})
+        self.ended(number)
+        [file] = paths.sessions_dir().glob("jobs/*/*.jsonl")
+        entries = [json.loads(line) for line in file.read_text().splitlines()]
+        for position in range(1, 6):
+            self.assertEqual([each["type"] for each in entries if each.get("position") == position], ["step", "request", "answer", "check", "step_result"])
 
 
 class ChatTest(AnalysisTest):

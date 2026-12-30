@@ -772,8 +772,8 @@ OPERATION = Operation(
     NAME, "Extract metadata and references",
     "Reads the title, authors, year, journal and other metadata of each document, and its list of references, with the "
     "places that say so", 2,
-    (Stage("front", "Reading front matter", ("document", "documents"), input_characters=30_000, output_tokens=16_000, timeout=240),
-     Stage("references", "Reading references", ("window", "windows"), input_characters=30_000, output_tokens=16_000, timeout=240)),
+    (Stage("front", "Reading front matter", ("document", "documents"), input_characters=30_000, output_tokens=16_000, timeout=240, together="reading"),
+     Stage("references", "Reading references", ("window", "windows"), input_characters=30_000, output_tokens=16_000, timeout=240, together="reading")),
     units, run, finish,
     options={
         "fields": Option("names", "Metadata", "all", FIELDS),

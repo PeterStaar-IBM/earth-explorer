@@ -180,7 +180,7 @@ def check(options: dict[str, Any]) -> None:
 OPERATION = Operation(
     NAME, "Gather values", "Finds the documents that name something, such as a model, reads them in full, and makes one new table of every "
     "value that they report for it, each with its place in the document", 1,
-    (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300),
+    (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300, together="reading"),
      analysis_outputs.JOIN),
     units, run, finish,
     writes="Makes one new table in Assets. The documents don't change.",

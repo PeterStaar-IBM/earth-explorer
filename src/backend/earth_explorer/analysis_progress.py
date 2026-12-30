@@ -5,7 +5,7 @@ it needs. So the time follows how many run at the same time, documents of differ
 to wait for all others. A piece without a known time gives no answer, never a guess.
 """
 
-import heapq
+from bisect import bisect_right, insort
 from collections.abc import Sequence
 from dataclasses import dataclass
 from statistics import median
@@ -49,12 +49,15 @@ def seconds_left(pieces: Sequence[Piece], places: dict[str, int]) -> float | Non
             if any(needed not in played for needed in piece.after):
                 later.append(number)
                 continue
-            start = max(heapq.heappop(free[piece.lane]), piece.wait, *(ends[needed] for needed in piece.after), 0.0)
+            ready = max(piece.wait, 0.0, *(ends[needed] for needed in piece.after))
+            # The place that was free for the shortest time then, so that others can still use the rest.
+            lane = free[piece.lane]
+            start = max(lane.pop(max(0, bisect_right(lane, ready) - 1)), ready)
             left = piece.seconds
             if piece.running is not None:
                 left = max(piece.seconds - piece.running, piece.seconds * FLOOR)
             ends[number] = start + left
-            heapq.heappush(free[piece.lane], ends[number])
+            insort(lane, ends[number])
             played.add(number)
         if len(later) == len(waiting):
             raise ValueError("These pieces need each other.")

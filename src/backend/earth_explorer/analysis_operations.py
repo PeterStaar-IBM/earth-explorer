@@ -168,6 +168,9 @@ class Stage:
     images: int = 0
     # How long a step takes, when that is known before the first one.
     seconds: float | None = None
+    # Steps that follow each other and have the same word here don't need each other: several agents do them at the same
+    # time. A step without one starts after all before it, and those after it wait for it.
+    together: str | None = None
 
     @property
     def most_calls(self) -> int:
@@ -247,6 +250,20 @@ class Operation:
 
     def stage(self, name: str) -> Stage:
         return next(stage for stage in (*self.stages, FINISH) if stage.name == name)
+
+    def groups(self, stages: list[str]) -> list[list[int]]:
+        """The steps of a document, by their places: those of one group can run at the same time (Stage.together), and
+        each group needs the ones before it."""
+        found: list[list[int]] = []
+        word = None
+        for place, name in enumerate(stages):
+            together = self.stage(name).together
+            if together and together == word:
+                found[-1].append(place)
+            else:
+                found.append([place])
+            word = together
+        return found
 
     @property
     def roles(self) -> tuple[str, ...]:

@@ -59,6 +59,21 @@ const { createJobSession, createSessionList, sessionLine } = (() => {
     const message = create("p", "form-error", "");
     let drawn = 0;
     let loading = false;
+    // The steps of the attempt that is drawn last, by their position: those that run at the same time write between
+    // each other, and each entry goes under its own step.
+    let steps = new Map();
+
+    function place(entry) {
+      const nodes = drawEntry(entry);
+      if (entry.type === "attempt") {
+        steps = new Map();
+      }
+      if (entry.type === "step") {
+        steps.set(entry.position, create("div", "session-step"));
+        list.append(steps.get(entry.position));
+      }
+      (steps.get(entry.position) ?? list).append(...nodes);
+    }
 
     function drawEntry(entry) {
       const line = sessionLine(entry);
@@ -90,7 +105,7 @@ const { createJobSession, createSessionList, sessionLine } = (() => {
         try {
           const session = await call("jobSession", id);
           about.textContent = `Session ${id} · ${session.file}`;
-          list.append(...session.entries.slice(drawn).flatMap(drawEntry));
+          session.entries.slice(drawn).forEach(place);
           drawn = session.entries.length;
           message.textContent = "";
         } catch (error) {

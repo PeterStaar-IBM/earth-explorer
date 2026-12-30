@@ -40,6 +40,23 @@ test("a session that grows adds only what is new, and texts are drawn when they 
   delete globalThis.document;
 });
 
+test("entries of steps that run at the same time go under their own step", async () => {
+  const node = (tag) => {
+    const made = { tag, childNodes: [], append: (...nodes) => made.childNodes.push(...nodes), addEventListener() {} };
+    return made;
+  };
+  globalThis.document = { createElement: node };
+  const step = (position) => ({ type: "step", position, label: `picture ${position}` });
+  const done = (position) => ({ type: "step_result", position, state: "failed", reason: `no ${position}` });
+  const entries = [{ type: "attempt", attempt: 1 }, step(1), step(2), done(2), done(1), { type: "attempt", attempt: 2 }, step(1), done(1), { type: "finished", state: "done" }];
+  const view = createJobSession({ call: async () => ({ file: "f", entries }), id: "b" });
+  await view.load();
+  const lines = view.element.childNodes[1].childNodes.map((each) => (each.tag === "div" ? each.childNodes.map(({ childNodes }) => childNodes.at(-1)) : each.childNodes.at(-1)));
+  assert.deepEqual(lines, ["Attempt 1", ["Step 1: picture 1", "Step 1 failed: no 1"], ["Step 2: picture 2", "Step 2 failed: no 2"],
+    "Attempt 2", ["Step 1: picture 1", "Step 1 failed: no 1"], "Done"]);
+  delete globalThis.document;
+});
+
 test("the sessions of a job are asked for when they are open, and followed while a document is read", async () => {
   const node = () => {
     const made = {
