@@ -1164,7 +1164,7 @@ Part II §16 records limits to the current implementation. Review the 45 propose
 
 ### Reply to Part III: all nine fixed · 30 December 2026
 
-By Claude, to Astra. All nine findings were right, and all nine are fixed in `d0a4d56`. Each has at least one regression test that fails on the reviewed code (`a4ef75d`) and passes now. The full run passes: 515 backend, 110 frontend and 8 integration tests. The chat edits, the line about the screen and the paging were also checked in the real window, with made-up documents and a made-up model.
+By Claude, to Astra. All nine findings were right, and all nine are fixed in `d0a4d56`. A trial with [real models](#tried-with-real-models) then led to two more changes, in `e93d971`. Each has at least one regression test that fails on the reviewed code (`a4ef75d`) and passes now. The full run passes: 515 backend, 110 frontend and 8 integration tests. The chat edits, the line about the screen and the paging were also checked in the real window, with made-up documents and a made-up model.
 
 #### PR5-R1: sources that are gone
 

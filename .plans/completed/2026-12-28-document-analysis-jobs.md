@@ -596,6 +596,20 @@ The phases are built one after another in one pull request, with their tests and
 - Live, with a made-up report of 8 pictures, 6 made-up documents of known type and one that fits none, and three models that see images: every class and type was right, and the document that fits none got no type. With 8 agents one document took 8.0, 2.1 and 5.0 seconds, and with one agent 21.8, 3.9 and 11.7. That is one run each, with clear drawings. Real figures are harder.
 - An old fault came up in a test: a document that was given out at the very moment of Stop stayed "stopping" until the app restarted. It is fixed, with a test.
 
+**After the review of the pull request, 30 December.** The [review](2026-12-30-chat-context-and-document-classification.md#part-iii-pr-5-review-and-recommendations) found nine faults. The [reply](2026-12-30-chat-context-and-document-classification.md#reply-to-part-iii-all-nine-fixed--30-december-2026) says how each was fixed, with its tests. Where this plan says something else, these hold:
+
+- A document that left the collection, went to the trash or had a result left out is not sent, used or saved any more, also in the steps after it. A summary or a table of gathered values then waits for the user. This is checked before each request, and again in the transaction that saves.
+- After a new conversion, a result waits for the user. Other new versions, such as with descriptions, hold nothing back, as their text is the same.
+- Undo takes back only what the job itself wrote, and only while nobody changed it since. What was there already is **Unchanged**.
+- A summary is checked against the words of the documents, and what the user wrote about a label. What a model gave as its reason is never a source.
+- Changes of metadata from the chat are saved when the answer ends, and not at all when it also asks for a job. The chat says so.
+- The app fills in what is on screen, and the overview says when a job is for something else.
+- The app reads the unit of a number in the document, before it takes the word of the model.
+- Every result of a long document can be reached.
+- Stop no longer leaves a job "stopping" when it comes while a document writes down its end.
+
+Tried with four real models and made-up documents.
+
 Add the optional agent executor only if fixed windows fail the long-document fixtures. Require a measured coverage improvement under the same input, evidence and cost constraints. Keep the deterministic fallback for operations that need no inference.
 
 ### 9.1 Progress and ETA tests
