@@ -101,6 +101,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0020_analysis_results.sql` | What these jobs found and where, what they changed, and the decisions of the user |
 | `src/backend/earth_explorer/store/migrations/0021_kept_results.sql` | A value that a document already has stays, and the one that a job found is kept next to it |
 | `src/backend/earth_explorer/store/migrations/0022_reusable_findings.sql` | Results that stay in the job, and the tables that are saved from them |
+| `src/backend/earth_explorer/store/migrations/0023_synthesis.sql` | Steps of a job that need others, documents that it is written without, and what it made, with its sentences and their sources |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`
