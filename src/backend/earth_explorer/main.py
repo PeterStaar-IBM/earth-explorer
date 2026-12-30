@@ -13,7 +13,8 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, document_metadata, extract_metadata
+from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, describe_pictures, describe_tables
+from earth_explorer import document_edits, document_metadata, extract_metadata
 from earth_explorer import extract_rows, gather_metrics, job_names, job_sessions, models, paths, services, speed, summarize, tools
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
@@ -75,7 +76,7 @@ async def lifespan(app: FastAPI):
         app.state.library_reconvert = LibraryReconvert(app.state.library_add)
         # read_webpage converts PDFs in the same worker process as the jobs: one conversion at a time.
         app.state.toolbox.worker = app.state.library_add.worker
-        for each in (extract_metadata, classify_documents, extract_rows, gather_metrics, summarize):
+        for each in (extract_metadata, classify_documents, extract_rows, gather_metrics, summarize, describe_pictures, describe_tables):
             analysis_operations.install(each.OPERATION)
         app.state.analysis = AnalysisJobs(app.state.assets, app.state.toolbox.library)
         app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind,
@@ -396,7 +397,7 @@ async def document_table_rows(request: Request, payload: dict[str, Any]) -> dict
     def read() -> dict[str, Any]:
         rows = library.table(path, number)
         about = library.tables(path)[number - 1]
-        return {"table": number, "page": about["page"], "caption": about["caption"], "rows": rows[:MAX_SHOWN_ROWS + 1],
+        return {"table": number, "page": about["page"], "caption": about["caption"], "description": about.get("description"), "rows": rows[:MAX_SHOWN_ROWS + 1],
                 "total_rows": max(0, len(rows) - 1)}
 
     return {"result": await asyncio.to_thread(read)}
@@ -610,6 +611,11 @@ def change_job(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
         # Without the documents that could not be read, for a job that makes one table or document.
         request.app.state.analysis.write_without(number, payload.get("approval"))
     elif action in analysis_results.ACTIONS:
+        with jobs.catalogue.reading() as db:
+            in_files = document_edits.has_descriptions(db, number)
+        if in_files:
+            decided = document_edits.decide(request.app.state.assets, request.app.state.toolbox.library, number, action, payload.get("review"))
+            return {"result": {**jobs.read(number), "review": decided}}
         decided = analysis_results.decide(jobs.catalogue, number, action, payload.get("review"))
         # A row that was left out is not in the table that the job made either.
         analysis_outputs.update_table(request.app.state.assets, number, payload["review"]["action_id"])

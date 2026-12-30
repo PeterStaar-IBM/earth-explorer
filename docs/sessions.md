@@ -77,7 +77,7 @@ The backend writes them (`src/backend/earth_explorer/job_sessions.py`): a reques
 | `session` | Always first: the UUID in `id`, the `job`, its `number` and the `ordinal` of the document in it, the `document` with its version, its `title`, and the `operation` with its `options` |
 | `attempt` | The app starts to work on the document. Another one follows after Resume, Retry, or a wait |
 | `step` | A step starts, such as one part of a list of references |
-| `request` | The complete request in `body`, with all messages. `call` is its number in the catalogue, and `repair` says whether it asks again after an answer that could not be used |
+| `request` | The complete request in `body`, with all messages. Of an image it has only the name and the SHA-256. `call` is its number in the catalogue, and `repair` says whether it asks again after an answer that could not be used |
 | `answer` | The answer as it came in `text`, the `thinking` if the server gives it apart, how it ended, the seconds and the tokens |
 | `check` | Whether the answer could be used (`usable`), and else the `reason` that the model got |
 | `no_answer` | A request that failed or was stopped: `outcome`, `code`, the `status` of the server and what it said in `body` |

@@ -56,3 +56,10 @@ test("results that stay in the job: labels, rows and what is printed", () => {
     { value: { column: "Pages", value: 0, printed: "0", note: null }, evidence: [] }] });
   assert.deepEqual([...cells].map(([name, { text }]) => [name, text]), [["Score", "<50"], ["Open", "no"], ["Pages", "0"]]);
 });
+
+test("pictures and tables without a description are named by their numbers", () => {
+  const { leftOut } = require("../../src/frontend/renderer/panels/analysis-results.js");
+  assert.equal(leftOut({ saved_version: 2 }), "");
+  assert.equal(leftOut({ missing_images: [2, 7], unreadable_images: [3], long_tables: [1] }),
+    "Left out: pictures 2, 7, without an image in the file; picture 3, with an image that can't be read; table 1, too long to read.");
+});

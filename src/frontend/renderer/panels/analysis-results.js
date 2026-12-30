@@ -1,6 +1,6 @@
 // What an analysis job found, in the Jobs view: for each document the fields with their value before and after, the
 // places in the document that say so, and what the user decides: accept, reject, undo (analysis_results.py).
-const { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf } = (() => {
+const { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf, leftOut } = (() => {
   const STATES = {
     pending: "To review", saved: "Saved", accepted: "Accepted", kept: "Kept what was there", unchanged: "Unchanged", rejected: "Rejected", undone: "Undone",
     unsavable: "Can't be stored", none_found: "Not found", found: "Found",
@@ -21,7 +21,12 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
     return node;
   }
 
-  const fieldName = (field) => METADATA_FIELDS.find(([name]) => name === field)?.[1] ?? field;
+  // "picture:4" and "table:2" are descriptions, which are in the file of the document.
+  const describedPart = (field) => /^(picture|table):(\d+)$/.exec(field);
+  const fieldName = (field) => {
+    const part = describedPart(field);
+    return part ? `${part[1] === "picture" ? "Picture" : "Table"} ${part[2]}` : METADATA_FIELDS.find(([name]) => name === field)?.[1] ?? field;
+  };
 
   // A value in one text. count: how many items it has, when only the first are here.
   function resultValue(field, value, count = null) {
@@ -56,6 +61,16 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
         : typeof value.value === "boolean" ? (value.value ? "yes" : "no") : String(value.value),
       note: value.note, evidence,
     }]));
+  }
+
+  // The pictures and tables that got no description, by their numbers in the document.
+  function leftOut(notes) {
+    const left = [
+      [notes.missing_images, "picture", "without an image in the file"], [notes.unreadable_images, "picture", "with an image that can't be read"],
+      [notes.small_images, "picture", "too small to describe"], [notes.empty_tables, "table", "without any text"],
+      [notes.long_tables, "table", "too long to read"],
+    ].flatMap(([numbers, kind, why]) => (numbers?.length ? [`${kind}${numbers.length === 1 ? "" : "s"} ${numbers.join(", ")}, ${why}`] : []));
+    return left.length ? `Left out: ${left.join("; ")}.` : "";
   }
 
   // "3 to review · 24 saved · 5 unchanged"
@@ -172,6 +187,7 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
 
     function drawChange(change, document_) {
       const name = fieldName(change.field);
+      const part = describedPart(change.field);
       const places = create("div", "result-places");
       const after = create("div", "result-value");
       const under = create("div", "");
@@ -189,6 +205,9 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
           return;
         }
         after.textContent = each.state === "none_found" ? "–" : resultValue(each.field, each.after, each.after_count);
+        if (part?.[1] === "picture") {
+          return; // The picture itself is next to it.
+        }
         places.replaceChildren(...each.found.flatMap(({ evidence }) => evidence).filter(({ id }) => !seen.has(id) && seen.add(id))
           .map((evidence) => placeOf(evidence, under)));
       };
@@ -223,12 +242,35 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
         mark.dataset.change = change.id;
       }
       return create("div", `result-change ${change.state}`,
-        create("div", "result-field", ...(reviewable ? [mark, " "] : []), name),
+        create("div", "result-field", ...(reviewable ? [mark, " "] : []), name, ...(part?.[1] === "picture" && document_.available ? [thumbnail(document_, Number(part[2]))] : [])),
         create("div", "", ...(before ? [before] : []), after, ...(change.reason ? [create("p", "model-detail", change.reason)] : []), under),
-        create("div", "result-side", create("span", "model-detail", change.state === "saved" && change.before !== null ? "Replaced" : STATES[change.state]), places, ...(all ? [all] : []),
+        create("div", "result-side", create("span", "model-detail", change.state === "saved" && change.before !== null ? "Replaced" : part && change.state === "none_found" ? "Not described"
+          : part && change.state === "unsavable" ? "Not saved" : STATES[change.state]), places, ...(all ? [all] : []),
           ...(change.state === "kept" && ended ? [button("Use this instead", "text-button", () => decide("accept", [change.id]))] : []),
           ...change.actions.filter((action) => ACTIONS[action] && ended).map((action) =>
             button(ACTIONS[action], "text-button", () => decide(action, [change.id])))));
+    }
+
+    // The picture that a description is about, small, from the version that was read.
+    function thumbnail(document_, number) {
+      const image = Object.assign(create("img", "result-picture"), { alt: `Picture ${number}` });
+      call("picture", document_.asset, number).then(({ image: data }) => {
+        image.src = data;
+      }).catch(() => image.remove());
+      return image;
+    }
+
+    // What a job left out of a document, and the version that it saved.
+    function describedNotes({ notes, asset, available }) {
+      const left = leftOut(notes);
+      const before = notes.described_before?.length ?? 0;
+      return [
+        ...(notes.saved_version ? [create("p", "model-detail", "Saved in ",
+          available ? button(`version ${notes.saved_version}`, "text-button", () => onOpenDocument(asset.replace(/_v\d+$/, `_v${notes.saved_version}`)))
+            : `version ${notes.saved_version}`, " of the document.")] : []),
+        ...(left ? [create("p", "model-detail", left)] : []),
+        ...(before ? [create("p", "model-detail", `${before.toLocaleString("en")} had a description already, which stays.`)] : []),
+      ];
     }
 
     // What a document says, for a summary.
@@ -294,6 +336,7 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
             : ["rows", "notes"].includes(change.field) ? create("p", "model-detail", change.reason ?? "Nothing was found.") : drawChange(change, each))),
         ...(each.more && !rows.length ? [create("p", "model-detail", `And ${each.more.toLocaleString("en")} more.`)] : []),
         ...(rows.length ? [drawRows(rows, each.more)] : []),
+        ...describedNotes(each),
         ...(each.notes.left_out && rows.length ? [create("p", "model-detail",
           `${each.notes.left_out.toLocaleString("en")} more could not be checked against the document, and ${each.notes.left_out === 1 ? "is" : "are"} left out.`)] : []),
         ...(each.notes.newer_version ? [create("p", "model-detail", `The document has version ${each.notes.newer_version} now. This was read in version ${each.version}.`)] : []),
@@ -400,9 +443,9 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
     };
   }
 
-  return { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf };
+  return { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf, leftOut };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf };
+  module.exports = { createAnalysisResults, createStatements, resultValue, resultsLine, reviewOf, keptLine, cellsOf, leftOut };
 }

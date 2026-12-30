@@ -204,6 +204,14 @@ def endpoint_of(server: Server, model: str) -> Endpoint:
     return Endpoint(key, server.name, here, server.parallel or (1 if here else None))
 
 
+def sees_images(server: Server, model: str) -> bool | None:
+    """Whether a model sees images: models.yaml says so, or the server says what the model can do. None: nobody says."""
+    if server.sees_images(model):
+        return True
+    abilities = known_abilities.get((server.url, model))
+    return "vision" in abilities["modes"] if abilities else None
+
+
 def parse_vision(value: Any, where: str) -> bool | tuple[str, ...]:
     """vision: true for every model of the server, or a list of the models that can see images."""
     if isinstance(value, bool):
@@ -1050,8 +1058,7 @@ async def chat(
             {"role": message["role"], "content": message["content"]} for message in conversation
             if message["role"] != "tool" and (message["content"] or not message.get("tool_calls"))
         ]
-    abilities = known_abilities.get((server.url, model))
-    sees_images = server.sees_images(model) or (bool(abilities) and "vision" in abilities["modes"])
+    can_see = bool(sees_images(server, model))
     # The messages with images, and the text that replaces each in the conversation that the app keeps.
     shown: dict[int, str] = {}
     # Resolved once: every step of this answer has the same screen, and later navigation is for the next question.
@@ -1093,7 +1100,7 @@ async def chat(
         question.asked_for([call["function"]["name"] for call in turn.message["tool_calls"]])
         for call in turn.message["tool_calls"]:
             result: dict[str, str] = {}
-            async for event in run_tool(toolbox, call, result, images, sees_images, question):
+            async for event in run_tool(toolbox, call, result, images, can_see, question):
                 yield event
             history.append(result)
         if images:

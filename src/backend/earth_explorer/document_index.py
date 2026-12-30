@@ -96,6 +96,8 @@ class Element:
     cells: list[Cell] = field(default_factory=list)
     # The image of a picture in the DCLX file, or None.
     image: str | None = None
+    # What the markup says about a picture or a table, often written by a model. It is no text of the document.
+    description: str | None = None
 
     @property
     def handle(self) -> str:
@@ -404,6 +406,14 @@ class Walk:
         layers = [child.getAttribute("value") for child in node.childNodes if is_element(child) and child.tagName == "layer"]
         return any(layer not in ("", "body") for layer in layers)
 
+    def description(self, node: Any) -> str | None:
+        """What <description> in the head of an element says."""
+        about = next((child for child in node.childNodes if is_element(child) and child.tagName == "description"), None)
+        return self.said(about).strip() or None if about else None
+
+    def said(self, node: Any) -> str:
+        return "".join(child.data if is_text(child) else self.said(child) if is_element(child) else "" for child in node.childNodes)
+
     def text(self, node: Any, path: str, inside: Element | None) -> None:
         kind, own = TEXT_TAGS[node.tagName], []
         if kind == "heading" and inside is None:
@@ -443,6 +453,7 @@ class Walk:
 
     def table(self, node: Any, path: str, inside: Element | None) -> None:
         element, own = self.add("table", path, inside, self.furniture(node)), []
+        element.description = self.description(node)
         rows: list[list[tuple[str, str, str]]] = [[]]
         nodes: list[tuple[Any, str]] = []
         before = True
@@ -491,6 +502,7 @@ class Walk:
 
     def picture(self, node: Any, path: str, inside: Element | None) -> None:
         element = self.add("picture", path, inside, self.furniture(node))
+        element.description = self.description(node)
         for child, child_path in self.paths(node, path):
             if not is_element(child):
                 continue

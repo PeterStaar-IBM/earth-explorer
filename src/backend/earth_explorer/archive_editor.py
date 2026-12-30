@@ -1,0 +1,246 @@
+"""Changes the descriptions of pictures and tables in a DCLX file (plan of the analysis jobs, §8.1). The result is a new
+file; the one that it comes from is only read.
+
+Only the bytes of a description change in document.xml: they are put in, replaced or taken out at their place in the
+markup, which is never written again as a whole. Every other file of the archive, such as the images and the original,
+is copied. The new file is then read again: apart from the descriptions, it must say the same as before, and it must
+be as valid as it was.
+"""
+
+import re
+import shutil
+import zipfile
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+from xml.parsers import expat
+from xml.sax.saxutils import escape
+
+from earth_explorer import document_index
+from earth_explorer.document_index import MARKUP, MAX_MARKUP_BYTES, DocumentIndex, Element
+from earth_explorer.settings import AppError
+
+KINDS = ("picture", "table")
+LONGEST = 4_000
+# What comes before the description in the head of an element (element_head in the schema of DocLang).
+BEFORE = ("label", "thread", "xref", "href", "layer", "location", "caption")
+TAG = re.compile(rb"""<[^\s/>]+(?:\s+[^\s=>]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*(/?)>""")
+SPACE = b" \t\r\n"
+# Characters that XML can't have.
+FORBIDDEN = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
+
+
+class NotEdited(AppError):
+    """A file that could not be changed without changing something else."""
+
+
+@dataclass(frozen=True)
+class Edit:
+    """The description of a picture or a table, by its number in the document. before: what must be there now. None:
+    no description."""
+    kind: str
+    number: int
+    before: str | None
+    after: str | None
+
+
+@dataclass
+class Node:
+    name: str
+    start: int
+    inner: int
+    closed: bool
+    end: int = 0
+    children: list["Node"] = field(default_factory=list)
+    counts: dict[str, int] = field(default_factory=dict)
+    path: str = ""
+
+
+def same(one: str | None, other: str | None) -> bool:
+    """Whether two descriptions say the same: whitespace makes no difference, and an empty one is none."""
+    return " ".join((one or "").split()) == " ".join((other or "").split())
+
+
+def element_of(index: DocumentIndex, kind: str, number: int) -> Element | None:
+    """The picture or the table with this number. A table that goes on over a page has its description at its start."""
+    return next((element for element in index.elements if element.kind == kind and element.number == number), None)
+
+
+def nodes_at(markup: bytes, wanted: set[str]) -> dict[str, Node]:
+    """Where elements are in the markup, in bytes, by the paths of document_index.py."""
+    parser, stack, found = expat.ParserCreate(), [], {}
+
+    def start(name: str, _attributes: Any) -> None:
+        name = name.rpartition(":")[2]
+        tag = TAG.match(markup, parser.CurrentByteIndex)
+        if not tag:
+            raise NotEdited("The markup of this document could not be followed.")
+        node = Node(name, tag.start(), tag.end(), bool(tag[1]))
+        if stack:
+            parent = stack[-1]
+            parent.counts[name] = parent.counts.get(name, 0) + 1
+            node.path = f"{parent.path}/d:{name}[{parent.counts[name]}]"
+            if parent.path in wanted:
+                parent.children.append(node)
+        else:
+            node.path = f"/d:{name}"
+        if node.path in wanted:
+            found[node.path] = node
+        stack.append(node)
+
+    def end(_name: str) -> None:
+        node = stack.pop()
+        node.end = node.inner if node.closed else markup.index(b">", parser.CurrentByteIndex) + 1
+
+    parser.StartElementHandler, parser.EndElementHandler = start, end
+    try:
+        parser.Parse(markup, True)
+    except expat.ExpatError as error:
+        raise NotEdited("The markup of this document is damaged.") from error
+    return found
+
+
+def spaces_before(markup: bytes, position: int) -> bytes:
+    start = position
+    while start and markup[start - 1] in SPACE:
+        start -= 1
+    return markup[start:position]
+
+
+def change_of(markup: bytes, node: Node, text: str | None) -> tuple[int, int, bytes]:
+    """The bytes that change for a description: from, to, and what comes there."""
+    new = f"<description>{escape(text)}</description>".encode() if text else b""
+    if node.closed:
+        return node.start, node.end, markup[node.start:node.end].rstrip(b">").rstrip(b"/").rstrip() + b">" + new + f"</{node.name}>".encode()
+    last = None
+    for child in node.children:
+        if child.name == "description":
+            # Taken out with the space before it, which came with it.
+            return child.start - (0 if new else len(spaces_before(markup, child.start))), child.end, new
+        if child.name not in BEFORE:
+            break
+        last = child
+    if last:
+        return last.end, last.end, spaces_before(markup, last.start) + new
+    rest = markup[node.inner:]
+    space = rest[:len(rest) - len(rest.lstrip(SPACE))]
+    return node.inner, node.inner, (space if rest.lstrip(SPACE).startswith(b"<") else b"") + new
+
+
+def changed_markup(markup: bytes, wanted: dict[str, str | None]) -> bytes:
+    """The markup with other descriptions, by the paths of their elements."""
+    nodes = nodes_at(markup, set(wanted))
+    if len(nodes) != len(wanted):
+        raise NotEdited("An element is not in the markup of this document.")
+    for start, end, new in sorted((change_of(markup, node, wanted[path]) for path, node in nodes.items()), reverse=True):
+        markup = markup[:start] + new + markup[end:]
+    return markup
+
+
+def edit(source: Path, target: Path, index: DocumentIndex, edits: Sequence[Edit]) -> None:
+    """Writes target: source with these descriptions. index is that of source. Raises NotEdited, and then target must
+    not be used."""
+    wanted: dict[str, str | None] = {}
+    for each in edits:
+        element = element_of(index, each.kind, each.number) if each.kind in KINDS else None
+        if not element or element.path in wanted:
+            raise NotEdited(f"There is no single {each.kind} {each.number} in this document.")
+        if not same(element.description, each.before):
+            raise NotEdited(f"The {each.kind} {each.number} has another description now.")
+        text = (each.after or "").strip() or None
+        if text and (len(text) > LONGEST or FORBIDDEN.search(text)):
+            raise NotEdited(f"A description is text of at most {LONGEST:,} characters.")
+        wanted[element.path] = text
+    try:
+        with zipfile.ZipFile(source) as old, zipfile.ZipFile(target, "x") as new:
+            names = [member.filename for member in old.infolist()]
+            if len(set(names)) != len(names):
+                raise NotEdited("This document has two files with the same name.")
+            markup = changed_markup(document_index.read_member(old, MARKUP, MAX_MARKUP_BYTES), wanted)
+            new.comment = old.comment
+            for member in old.infolist():
+                info = zipfile.ZipInfo(member.filename, member.date_time)
+                info.compress_type, info.external_attr, info.create_system = member.compress_type, member.external_attr, member.create_system
+                info.comment = member.comment
+                if member.filename == MARKUP:
+                    new.writestr(info, markup)
+                    continue
+                info.file_size = member.file_size  # So that a large file gets the space that its size needs.
+                with old.open(member) as content, new.open(info, "w") as copied:
+                    shutil.copyfileobj(content, copied)
+    except (OSError, zipfile.BadZipFile, ValueError, RuntimeError, NotImplementedError) as error:
+        raise NotEdited("The new file of this document could not be written.") from error
+    check(source, target, index, wanted)
+
+
+def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, str | None]) -> None:
+    """Reads the new file as the app and the reader do. It differs from the old one only in the descriptions."""
+    from docling_core.types.doc.document import DoclingDocument
+
+    try:
+        with zipfile.ZipFile(source) as old, zipfile.ZipFile(target) as new:
+            damaged = new.testzip()
+            members = [[(member.filename, member.CRC, member.file_size) for member in archive.infolist() if member.filename != MARKUP]
+                       for archive in (old, new)]
+            texts = [document_index.read_member(archive, MARKUP, MAX_MARKUP_BYTES).decode() for archive in (old, new)]
+    except (OSError, zipfile.BadZipFile, UnicodeDecodeError) as error:
+        raise NotEdited("The new file of this document could not be read again.") from error
+    if damaged or members[0] != members[1]:
+        raise NotEdited("The new file of this document lost something.")
+    after = document_index.build(target)
+    expected = [replace(element, description=wanted[element.path]) if element.path in wanted else element for element in index.elements]
+    if [(replace(element, description=None), (element.description or "").split()) for element in after.elements] != \
+            [(replace(element, description=None), (element.description or "").split()) for element in expected] or \
+            (after.pages, after.doclang, after.unread) != (index.pages, index.doclang, index.unread):
+        raise NotEdited("The new file of this document would say something else.")
+    said = [read_by_docling(text) for text in texts]
+    if said[0][0] != said[1][0]:
+        raise NotEdited("Docling would read the new file of this document in another way.")
+    for element in expected:
+        # Docling 2.159 leaves out the description of a table, which the schema allows. The app reads it from the markup.
+        if element.path in wanted and element.item and element.kind == "picture" and \
+                not same(said[1][1].get(element.item), wanted[element.path]):
+            raise NotEdited("Docling would not read the new description.")
+    if (wrong := problem(target)) and wrong != problem(source):
+        raise NotEdited(f"The new file of this document would not be valid DocLang. {wrong[:300]}")
+    def opens(path: Path) -> bool:
+        try:
+            DoclingDocument.load_from_doclang_archive(path)
+            return True
+        except Exception:  # noqa: BLE001 - Docling has many errors of its own.
+            return False
+
+    # A file that didn't open before, such as one with a broken image, can have descriptions of its other pictures.
+    if not opens(target) and opens(source):
+        raise NotEdited("The new file of this document could not be opened.")
+
+
+def read_by_docling(markup: str) -> tuple[dict[str, Any], dict[str, str]]:
+    """What Docling reads: the document without the descriptions of its pictures and tables, and these alone."""
+    from docling_core.transforms.deserializer.doclang import DocLangDocDeserializer
+
+    said, descriptions = DocLangDocDeserializer().deserialize_str(markup).export_to_dict(), {}
+    for item in [*said.get("pictures", []), *said.get("tables", [])]:
+        meta = item.get("meta") or {}
+        if about := meta.pop("description", None):
+            descriptions[item["self_ref"]] = about.get("text", "")
+        if not meta:
+            item.pop("meta", None)
+    return said, descriptions
+
+
+def problem(path: Path) -> str | None:
+    """What the schema of DocLang says against a file, without the lines and columns. Its other rules (Schematron) are
+    checked when something that reads them is installed."""
+    from doclang.schematron import SchematronBackendNotFound
+    from doclang.validation import validate
+
+    try:
+        try:
+            validate(path, allow_empty_namespace=True)
+        except SchematronBackendNotFound:
+            validate(path, allow_empty_namespace=True, xsd_only=True)
+    except Exception as error:  # noqa: BLE001 - an XML error, a rule or a file that it can't read: all say no.
+        return re.sub(r"\d+", "#", str(error).replace(str(path), "")) or type(error).__name__
+    return None

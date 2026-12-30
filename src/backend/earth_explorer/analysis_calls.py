@@ -15,7 +15,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -24,7 +24,7 @@ import httpx
 
 from earth_explorer import models
 from earth_explorer.analysis_operations import Stage, digest
-from earth_explorer.job_sessions import JobSession, without_key
+from earth_explorer.job_sessions import JobSession, without_images, without_key
 from earth_explorer.jobs import ItemFailed, Jobs
 from earth_explorer.model_slots import Endpoint
 from earth_explorer.settings import AppError
@@ -39,6 +39,8 @@ MOST_REFUSALS = 10
 LONGEST_WAIT = 900.0
 CONNECT_SECONDS = 15.0
 MAX_ANSWER_BYTES = 4 * 1024 * 1024
+# Of the images of one request, as they are sent.
+MAX_IMAGE_CHARACTERS = 6_000_000
 # Of an answer that could not be used, when it is asked for again.
 SHOWN_ANSWER = 4_000
 
@@ -122,6 +124,8 @@ class Step:
     sent: float | None = None
     # Where every request and answer of the document is written down.
     session: JobSession | None = None
+    # The images of its requests, by their data, with what the session says in their place.
+    images: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -135,9 +139,14 @@ class Answer:
 
 
 def characters(messages: list[dict[str, Any]]) -> int:
-    """The text of the messages. Images are counted by their step."""
+    """The text of the messages, without their images."""
     return sum(len(message["content"]) if isinstance(message["content"], str) else
                sum(len(part.get("text", "")) for part in message["content"]) for message in messages)
+
+
+def images_of(messages: list[dict[str, Any]]) -> list[str]:
+    return [part["image_url"]["url"] for message in messages if not isinstance(message["content"], str)
+            for part in message["content"] if part.get("type") == "image_url"]
 
 
 def json_of(text: str) -> Any:
@@ -233,6 +242,9 @@ class Caller:
         """What read makes of the answer. read raises Unusable for one that can't be used, which is asked for again."""
         if characters(messages) > step.stage.input_characters:
             raise StepFailed("It is longer than one request may be.", "too_large")
+        images = images_of(messages)
+        if len(images) > step.stage.images or sum(map(len, images)) > MAX_IMAGE_CHARACTERS:
+            raise StepFailed("Its images are larger than one request may be.", "too_large")
         asked, repair = messages, False
         while True:
             answer = await self.send(jobs, step, asked, repair)
@@ -288,7 +300,7 @@ class Caller:
         sent = False
         try:
             await jobs.record(jobs.catalogue.write, lambda db: self.reserve(db, step, repair, made))
-            await self.note(jobs, step, "request", call=made[0], repair=repair, server=server.name, body=body)
+            await self.note(jobs, step, "request", call=made[0], repair=repair, server=server.name, body=without_images(body, step.images))
             step.sent, sent = time.monotonic(), True
             try:
                 async with asyncio.timeout(step.stage.timeout):

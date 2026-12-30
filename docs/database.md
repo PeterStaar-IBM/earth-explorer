@@ -259,6 +259,27 @@ Where the original of a document came from, and when.
 | `bytes` | The size of the original |
 | `retrieved` | When it was read |
 
+### `document_edits`
+
+Versions that were made by changing an earlier version, and not by converting the original (`document_edits.py`). They have no row in `acquisitions` and `conversions`: those of the origin count.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number` | Primary key |
+| `parent_number` | The version whose file was changed |
+| `origin_number` | The converted version that it goes back to |
+| `made_by` | The operation of the job, such as `describe_pictures`, or what the user decided about its results |
+| `job_no` | The job, or empty |
+
+### `document_edit_changes`
+
+The descriptions that differ from the parent.
+
+| Column | Meaning |
+| --- | --- |
+| `asset_id`, `number`, `kind`, `item_number` | Primary key: the version, `picture` or `table`, and its number in the document |
+| `before`, `after` | The description, or empty for none |
+
 ### `conversions`
 
 How the original became a DocLang document.

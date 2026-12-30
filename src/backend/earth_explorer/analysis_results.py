@@ -82,9 +82,10 @@ def stays(name: str) -> bool:
 
 
 def place_of(name: str) -> tuple[int, int]:
-    """The order of the results of a document: the metadata in its order, and rows by their number."""
-    if name.startswith((ROW, NOTE)):
-        return 1, int(name.partition(":")[2])
+    """The order of the results of a document: the metadata in its order, and rows, pictures and tables by their number."""
+    kind, _, number = name.partition(":")
+    if number:
+        return {"table": 2}.get(kind, 1), int(number)
     return 0, list(document_metadata.FIELDS).index(name) if name in document_metadata.FIELDS else 99
 
 
@@ -383,9 +384,8 @@ def open_evidence(box: Any, job_no: int, evidence_id: str) -> dict[str, Any]:
 
 # What the user decides
 
-def decide(catalogue: Any, job_no: int, action: str, review: Any) -> dict[str, Any]:
-    """accept, reject, undo or reopen some changes: {"action_id", "revision", "changes": [ids]}. Returns the new
-    revision, the changes that were done, and those that somebody changed meanwhile, which are left as they are."""
+def open_decision(db: sqlite3.Connection, job_no: int, action: str, review: Any) -> tuple[str, dict[str, Any] | None, list[sqlite3.Row]]:
+    """Checks a decision: the digest of what it asks, what came out of it when it was made before, and its results."""
     if not isinstance(review, dict) or set(review) - {"action_id", "revision", "changes"}:
         raise AppError("A decision has action_id, revision and changes.")
     action_id, seen, wanted = review.get("action_id"), review.get("revision"), review.get("changes")
@@ -394,22 +394,40 @@ def decide(catalogue: Any, job_no: int, action: str, review: Any) -> dict[str, A
     if not isinstance(wanted, list) or not 1 <= len(wanted) <= MOST_DECIDED or len(set(map(str, wanted))) != len(wanted):
         raise AppError(f"Choose 1 to {MOST_DECIDED} results.")
     asked = digest([job_no, action, seen, sorted(map(str, wanted))])
-    states, outcome = ACTIONS[action]
+    if before := db.execute("SELECT asked, result FROM analysis_result_revisions WHERE action_id = ?", (action_id,)).fetchone():
+        if before["asked"] != asked:
+            raise AppError("This decision was already made about other results.")
+        return asked, json.loads(before["result"]), []
+    job = db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()
+    if not job or job["state"] in ("scanning", "waiting_for_start", "running"):
+        raise AppError("Decide when the job has ended, or stop it first.")
+    if type(seen) is not int or seen != revision_now(db, job_no):
+        raise AppError("The results changed since you saw them. Look at them again.")
+    rows = [db.execute("SELECT * FROM analysis_changes WHERE job_no = ? AND change_id = ?", (job_no, str(change))).fetchone()
+            for change in wanted]
+    if any(row is None or row["state"] not in ACTIONS[action][0] or row["field"].startswith(NOTE) for row in rows):
+        raise AppError("One of these results can't be changed this way. Look at them again.")
+    return asked, None, rows
+
+
+def close_decision(db: sqlite3.Connection, job_no: int, revision: int, done: list[str], changed: list[dict[str, str]]) -> dict[str, Any]:
+    result = {"revision": revision, "done": done, "changed": changed}
+    db.execute("UPDATE analysis_result_revisions SET result = ? WHERE job_no = ? AND revision = ?",
+               (json.dumps(result, ensure_ascii=False), job_no, revision))
+    return result
+
+
+def decide(catalogue: Any, job_no: int, action: str, review: Any) -> dict[str, Any]:
+    """accept, reject, undo or reopen some changes: {"action_id", "revision", "changes": [ids]}. Returns the new
+    revision, the changes that were done, and those that somebody changed meanwhile, which are left as they are.
+    Descriptions of pictures and tables are in the files: document_edits.decide is for them."""
+    outcome = ACTIONS[action][1]
 
     def write(db: sqlite3.Connection) -> dict[str, Any]:
-        if before := db.execute("SELECT asked, result FROM analysis_result_revisions WHERE action_id = ?", (action_id,)).fetchone():
-            if before["asked"] != asked:
-                raise AppError("This decision was already made about other results.")
-            return json.loads(before["result"])
-        job = db.execute("SELECT state FROM jobs WHERE job_no = ?", (job_no,)).fetchone()
-        if not job or job["state"] in ("scanning", "waiting_for_start", "running"):
-            raise AppError("Decide when the job has ended, or stop it first.")
-        if type(seen) is not int or seen != revision_now(db, job_no):
-            raise AppError("The results changed since you saw them. Look at them again.")
-        rows = [db.execute("SELECT * FROM analysis_changes WHERE job_no = ? AND change_id = ?", (job_no, str(change))).fetchone()
-                for change in wanted]
-        if any(row is None or row["state"] not in states or row["field"].startswith(NOTE) for row in rows):
-            raise AppError("One of these results can't be changed this way. Look at them again.")
+        asked, earlier, rows = open_decision(db, job_no, action, review)
+        if earlier is not None:
+            return earlier
+        action_id = review["action_id"]
         revision = next_revision(db, job_no, action, action_id, asked)
         done, changed = [], []
         for row in rows:
@@ -452,9 +470,6 @@ def decide(catalogue: Any, job_no: int, action: str, review: Any) -> dict[str, A
             db.execute("INSERT INTO analysis_decisions VALUES (?, ?, ?, ?, ?, ?)",
                        (job_no, revision, row["change_id"], row["state"], outcome, made))
             done.append(row["change_id"])
-        result = {"revision": revision, "done": done, "changed": changed}
-        db.execute("UPDATE analysis_result_revisions SET result = ? WHERE job_no = ? AND revision = ?",
-                   (json.dumps(result, ensure_ascii=False), job_no, revision))
-        return result
+        return close_decision(db, job_no, revision, done, changed)
 
     return catalogue.write(write)

@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from collections import defaultdict
 from pathlib import Path
 from unittest import mock
 
@@ -683,7 +684,10 @@ class StoreTest(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         first = [migration for migration in database.migrations() if migration[0] <= 21]
-        with mock.patch.object(database, "migrations", return_value=first):
+        # Migration 24 brings the edits of documents, which every asset is read with.
+        read = assets_module.grouped
+        with mock.patch.object(database, "migrations", return_value=first), mock.patch.object(
+                assets_module, "grouped", lambda db, table, *more: defaultdict(list) if table == "document_edits" else read(db, table, *more)):
             old = AssetStore()
             made = old.create_table("Mine", [{"name": "a", "type": "choice", "options": ["x", "y"]}])["reference"]
             changed = old.save_edit(made, [{"name": "a", "type": "choice", "options": ["x", "y"]}], [["x"]])["reference"]

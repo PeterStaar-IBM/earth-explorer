@@ -119,7 +119,7 @@ class MigrationTest(SynthesisTest):
         db.executescript("""
             PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;
             DROP TABLE analysis_statement_sources; DROP TABLE analysis_statements; DROP TABLE analysis_outputs; DROP TABLE analysis_gaps;
-            DROP TABLE analysis_step_inputs;
+            DROP TABLE analysis_step_inputs; DROP TABLE document_edit_changes; DROP TABLE document_edits;
             CREATE TABLE before_23 (job_no INTEGER NOT NULL, ordinal INTEGER NOT NULL, position INTEGER NOT NULL, coverage TEXT,
               PRIMARY KEY (job_no, ordinal), FOREIGN KEY (job_no, ordinal) REFERENCES job_items (job_no, ordinal),
               FOREIGN KEY (job_no, position) REFERENCES analysis_sources (job_no, position)) STRICT;

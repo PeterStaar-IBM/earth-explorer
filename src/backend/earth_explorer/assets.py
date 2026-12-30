@@ -253,11 +253,12 @@ def keep_complete(db: sqlite3.Connection, asset_id: str, details: dict[str, Any]
     then the only conversion there is."""
     if details.get("status") != "partial":
         return
-    row = db.execute("""
+    origin = sources.origin_number("a.asset_id", "a.current_number")
+    row = db.execute(f"""
         SELECT a.current_number FROM assets a
-        JOIN acquisitions q ON q.asset_id = a.asset_id AND q.number = a.current_number
+        JOIN acquisitions q ON q.asset_id = a.asset_id AND q.number = {origin}
         WHERE a.asset_id = ? AND a.state = 'live' AND q.original_sha256 = ?
-          AND NOT EXISTS (SELECT 1 FROM conversions c WHERE c.asset_id = a.asset_id AND c.number = a.current_number
+          AND NOT EXISTS (SELECT 1 FROM conversions c WHERE c.asset_id = a.asset_id AND c.number = {origin}
                           AND c.status = 'partial')""", (asset_id, details.get("original_sha256"))).fetchone()
     if row:
         warnings = details.get("warnings") or []
@@ -306,7 +307,7 @@ FACT_TABLES = (
     ("table_versions", ""), ("table_columns", "ordinal"), ("column_options", "column_ordinal, ordinal"),
     ("searches", ""), ("search_tags", "ordinal"), ("search_kinds", "ordinal"), ("areas", "ordinal"),
     ("recipes", ""), ("recipe_inputs", "ordinal"), ("document_versions", ""), ("acquisitions", ""),
-    ("conversions", ""),
+    ("conversions", ""), ("document_edits", ""),
 )
 # The columns of conversions that say how a version was made, as the converter reported them.
 MADE_BY = ("pipeline", "model", "model_repo", "model_revision", "engine", "engine_version", "reported")
@@ -368,10 +369,17 @@ def table_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
     return version
 
 
+def converted_key(asset_id: str, number: int, facts: dict[str, Any]) -> tuple[str, int]:
+    """The version whose acquisition and conversion count: an edited version has none (document_edits.py)."""
+    edit = next(iter(facts["document_edits"][asset_id, number]), None)
+    return asset_id, edit["origin_number"] if edit else number
+
+
 def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
     key = row["asset_id"], row["number"]
+    origin = converted_key(*key, facts)
     # The description of a collection was written by the app: it has no acquisition.
-    document, acquisition = facts["document_versions"][key][0], next(iter(facts["acquisitions"][key]), None)
+    document, acquisition = facts["document_versions"][key][0], next(iter(facts["acquisitions"][origin]), None)
     version = {
         "number": row["number"], "created": row["created"], "bytes": row["bytes"], "title": row["title"],
         "texts": document["texts"], "tables": document["tables"], "format": document["format"],
@@ -386,18 +394,21 @@ def document_version(row: sqlite3.Row, facts: dict[str, Any]) -> dict[str, Any]:
     if document["pages"] is not None:
         version["pages"] = document["pages"]
     # How it was made. The Docling Serve address stays in the catalogue.
-    if conversion := next(iter(facts["conversions"][key]), None):
+    if conversion := next(iter(facts["conversions"][origin]), None):
         version["conversion"] = {
             name: conversion[name] for name in ("converter", "docling", "docling_core", "status", *MADE_BY)
             if conversion[name] is not None
         }
+    if edit := next(iter(facts["document_edits"][key]), None):
+        version["edited"] = {"from_version": edit["parent_number"], "converted_version": edit["origin_number"], "by": edit["made_by"],
+                             "job": edit["job_no"]}
     return version
 
 
 def origin_of(asset: sqlite3.Row, versions: list[sqlite3.Row], facts: dict[str, Any]) -> dict[str, Any]:
     """Where the asset came from: what its first version that is still here says."""
     origin = {"type": asset["origin_type"]}
-    first = (asset["asset_id"], versions[0]["number"])
+    first = converted_key(asset["asset_id"], versions[0]["number"], facts)
     if asset["origin_type"] == "search" and facts["searches"][first]:
         origin.update(key=asset["origin_key"], query=facts["searches"][first][0]["query_text"])
     elif asset["origin_type"] == "web" and facts["acquisitions"][first]:
@@ -1253,7 +1264,7 @@ class AssetStore:
         for column, value in (("model", model), ("pipeline", pipeline)):
             if value:
                 chosen += (f" AND EXISTS (SELECT 1 FROM conversions c WHERE c.asset_id = assets.asset_id"
-                           f" AND c.number = assets.current_number AND c.{column} = ?)")
+                           f" AND c.number = {sources.origin_number('assets.asset_id', 'assets.current_number')} AND c.{column} = ?)")
                 values.append(value)
         condition, page_values = chosen, list(values)
         if after:

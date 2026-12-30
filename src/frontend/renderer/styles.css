@@ -2679,3 +2679,18 @@ code.row-id {
   background: none;
   border: none;
 }
+
+/* Descriptions of pictures and tables */
+.result-picture {
+  display: block;
+  max-width: 100%;
+  max-height: 90px;
+  margin-top: 4px;
+  object-fit: contain;
+  background: #fff;
+}
+
+.part-description {
+  max-width: 70ch;
+  overflow-wrap: anywhere;
+}

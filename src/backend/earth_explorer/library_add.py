@@ -1409,7 +1409,8 @@ class LibraryReconvert:
                 results.append((row["ordinal"], "skipped", "unreadable", str(error)[:300], None, None, None, None))
                 continue
             with jobs.catalogue.reading() as db:
-                acquired = db.execute("SELECT original_sha256 FROM acquisitions WHERE asset_id = ? AND number = ?",
+                acquired = db.execute(f"SELECT q.original_sha256 FROM versions v JOIN acquisitions q ON q.asset_id = v.asset_id "
+                                      f"AND q.number = {sources.origin_number('v.asset_id', 'v.number')} WHERE v.asset_id = ? AND v.number = ?",
                                       (row["asset_id"], row["number"])).fetchone()
             known = acquired[0] if acquired else None
             if sha256 != known:

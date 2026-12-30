@@ -284,7 +284,7 @@ class Library:
         with self.lock:
             cached = self.texts.get(path)
         if cached is None:
-            cached = read_text(self.document(path), self.headings(path))
+            cached = read_text(self.document(path), self.headings(path), self.descriptions(path))
             with self.lock:
                 self.texts[path] = cached
                 while len(self.texts) > MAX_LOADED:
@@ -338,6 +338,26 @@ class Library:
                 headings.append("  " * max(0, item.level - 1) + text)
         return headings[:MAX_OUTLINE]
 
+    def descriptions(self, path: Path) -> dict[tuple[str, int], str]:
+        """What the file says about its pictures and tables, by kind and number, such as ("table", 2). From the markup, as
+        Docling leaves out those of tables. Most files have none, and are not indexed for it."""
+        import zipfile
+
+        try:
+            with self.lock:
+                known = path in self.indexes
+            if not known:
+                with zipfile.ZipFile(path) as archive:
+                    if b"<description" not in document_index.read_member(archive, document_index.MARKUP, document_index.MAX_MARKUP_BYTES):
+                        return {}
+            found: dict[tuple[str, int], str] = {}
+            for element in self.index(path).elements:
+                if element.description and element.number:
+                    found.setdefault((element.kind, element.number), " ".join(element.description.split()))
+            return found
+        except (Unreadable, OSError, zipfile.BadZipFile):
+            return {}
+
     def picture(self, path: Path, number: int) -> dict[str, Any]:
         """Picture number (from 1, as in the [Picture N] lines of the text) as a data URL, with its page and caption."""
         document = self.document(path)
@@ -349,27 +369,28 @@ class Library:
             raise DocumentError(f"Picture {number} has no image in this document.")
         return {
             "page": page_of(picture), "caption": clean(picture.caption_text(document) or ""),
+            **said_of(self.descriptions(path), "picture", number),
             **picture_data(picture.get_image(document)),
         }
 
     def tables(self, path: Path) -> list[dict[str, Any]]:
         """Each table with its number, size, caption and first row, so that the right one can be chosen."""
-        document = self.document(path)
+        document, described = self.document(path), self.descriptions(path)
         found = []
         for number, table in enumerate(document.tables, 1):
             rows = table_rows(document, table)
             found.append({
                 "table": number, "page": page_of(table), "rows": max(0, len(rows) - 1), "columns": len(rows[0]) if rows else 0,
                 "caption": clean(table.caption_text(document) or "")[:200] or None,
-                "header": rows[0] if rows else [],
+                "header": rows[0] if rows else [], **said_of(described, "table", number),
             })
         return found
 
     def pictures(self, path: Path) -> list[dict[str, Any]]:
-        """The pictures with an image, each with its number (as read_document numbers them), page and caption."""
-        document = self.document(path)
+        """The pictures with an image, each with its number (as read_document numbers them), page, caption and description."""
+        document, described = self.document(path), self.descriptions(path)
         return [{"picture": number, "page": page_of(picture), "caption": clean(picture.caption_text(document) or "")[:300] or None,
-                 "labels": picture_labels(picture)}
+                 "labels": picture_labels(picture), **said_of(described, "picture", number)}
                 for number, picture in enumerate(document.pictures, 1) if has_image(picture)]
 
     def table(self, path: Path, number: int) -> list[list[str]]:
@@ -378,6 +399,11 @@ class Library:
         if not 1 <= number <= len(document.tables):
             raise DocumentError(f"There is no table {number}. This document has {len(document.tables)} tables.")
         return table_rows(document, document.tables[number - 1])
+
+
+def said_of(described: dict[tuple[str, int], str], kind: str, number: int) -> dict[str, str]:
+    """The description of a picture or a table, when it has one."""
+    return {"description": described[kind, number]} if (kind, number) in described else {}
 
 
 def elements_of(document: Any, index: DocumentIndex, reference: str) -> list[Element]:
@@ -509,9 +535,10 @@ def plain_text(document: Any, known: list[str] = ()) -> str:
     return read_text(document, known)[0]
 
 
-def read_text(document: Any, known: list[str] = ()) -> tuple[str, list[Mark]]:
+def read_text(document: Any, known: list[str] = (), described: dict[tuple[str, int], str] | None = None) -> tuple[str, list[Mark]]:
     """The text of a document for a model to read: headings as #, lists as -, and tables as rows with |. And where
-    each item is in it.
+    each item is in it. described: what the file says about its pictures and tables (Library.descriptions), in lines of
+    their own that say so: they are no words of the document.
 
     Docling's Markdown pads each table cell with spaces, which makes a page with large tables ten times longer.
     """
@@ -519,6 +546,8 @@ def read_text(document: Any, known: list[str] = ()) -> tuple[str, list[Mark]]:
         InlineGroup, ListItem, PictureItem, SectionHeaderItem, TableItem, TextItem, TitleItem,
     )
 
+    described = described or {}
+    table_numbers = {table.self_ref: number for number, table in enumerate(document.tables, 1)}
     has_title = any(isinstance(item, TitleItem) for item in document.texts)
     started = not has_title
     done: set[str] = set()
@@ -565,7 +594,9 @@ def read_text(document: Any, known: list[str] = ()) -> tuple[str, list[Mark]]:
             flush()
         if isinstance(item, PictureItem):
             if item.self_ref in numbers:
-                add(["", picture_line(document, numbers[item.self_ref], item), ""], item)
+                about = described.get(("picture", numbers[item.self_ref]))
+                add(["", picture_line(document, numbers[item.self_ref], item), *([f"[Description of picture {numbers[item.self_ref]}: {about}]"] if about else []),
+                     ""], item)
             continue
         if is_loose:
             if text := clean(item.text):
@@ -573,7 +604,8 @@ def read_text(document: Any, known: list[str] = ()) -> tuple[str, list[Mark]]:
         elif isinstance(item, TableItem):
             rows = table_rows(document, item)
             caption = clean(item.caption_text(document) or "")
-            add(["", *([f"Table: {caption}"] if caption else []), *(" | ".join(row) for row in rows), ""], item)
+            about = described.get(("table", table_numbers.get(item.self_ref, 0)))
+            add(["", *([f"Table: {caption}"] if caption else []), *([f"[Description of table {table_numbers[item.self_ref]}: {about}]"] if about else []), *(" | ".join(row) for row in rows), ""], item)
         elif isinstance(item, (SectionHeaderItem, TitleItem)):
             text, rest, parts = heading_words(document, item, known)
             done.update(part.self_ref for part in parts)

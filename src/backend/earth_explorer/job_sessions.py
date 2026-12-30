@@ -4,9 +4,10 @@ the app made of it.
 One file for each, sessions/jobs/<UUID of the job>/<UUID of the document in the job>.jsonl, with one JSON entry for
 each line. That UUID is job_items.operation_id: Resume and Retry go on in the same file. An entry is written before the
 request is sent and as soon as the answer is there, so the file also tells what happened before a stop. It never has
-the key of a server.
+the key of a server. An image is only named, with its digest: it is in the document.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -61,6 +62,19 @@ class JobSession:
                 self.append(line.encode("utf-8", "replace") + b"\n")
         except OSError as error:
             print(f"The session {self.id} could not be written: {error}", file=sys.stderr)
+
+
+def without_images(body: dict[str, Any], names: dict[str, str]) -> dict[str, Any]:
+    """A request with the name and the digest of each image in place of its data. names: by their data."""
+    def named(part: dict[str, Any]) -> dict[str, Any]:
+        if part.get("type") != "image_url":
+            return part
+        data = part["image_url"]["url"]
+        about = f"{names.get(data, 'an image')}, {data[5:].partition(';')[0]}, SHA-256 {hashlib.sha256(data.encode()).hexdigest()}"
+        return {"type": "image", "image": about}
+
+    return {**body, "messages": [message if isinstance(message["content"], str) else {**message, "content": [named(part) for part in message["content"]]}
+                                 for message in body["messages"]]}
 
 
 def without_key(text: str, headers: dict[str, str]) -> str:

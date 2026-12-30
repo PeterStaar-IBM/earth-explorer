@@ -164,6 +164,8 @@ class Stage:
     # How often a step is asked for when the server fails, and how often again when its answer can't be used.
     tries: int = 3
     repairs: int = 1
+    # The most images of one request. A stage with images needs a model that sees them.
+    images: int = 0
     # How long a step takes, when that is known before the first one.
     seconds: float | None = None
 
@@ -212,7 +214,8 @@ class Operation:
     # Raised with each change of its prompts, its steps or its checks: answers of another revision are not mixed.
     revision: int
     stages: tuple[Stage, ...]
-    # The steps of a document (index, request, source), or Skip. Runs in a thread, before Start: it asks no model.
+    # The steps of a document (index, request, source with its path), or Skip. Runs in a thread, before Start: it asks no
+    # model. sees_images in the request says whether the model of the images is known to see them.
     units: Callable[[Any, dict[str, Any], dict[str, Any]], list[Unit]]
     # One step: asks with the Context of its document (analysis_jobs.py), and returns the checked answer as JSON values.
     run: Callable[[Any, Unit], Awaitable[Any]]
@@ -241,8 +244,6 @@ class Operation:
     parts: str | None = None
     # The metadata that it may change: a change of one of them before Start asks for another look.
     fields: tuple[str, ...] = ()
-    # The most seconds for one document.
-    deadline: float = 3600.0
 
     def stage(self, name: str) -> Stage:
         return next(stage for stage in (*self.stages, FINISH) if stage.name == name)
@@ -250,6 +251,10 @@ class Operation:
     @property
     def roles(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(stage.role for stage in self.stages if stage.role))
+
+    @property
+    def seeing_roles(self) -> set[str]:
+        return {stage.role for stage in self.stages if stage.role and stage.images}
 
 
 # The operations that this version offers, by name.

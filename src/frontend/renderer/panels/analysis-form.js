@@ -13,8 +13,9 @@ const { createAnalysisForm, analysisRequest } = (() => {
   }
 
   // The request of the form: { operation, scope, options, dry_run }. scope: a collection's ID, "documents", "library" or
-  // "results", for what an earlier job found. documents: what the user names, documents or that job.
-  function analysisRequest({ operation, scope, documents = "", options = {}, dryRun = false }) {
+  // "results", for what an earlier job found. documents: what the user names, documents or that job. parts: the kind of
+  // element that the operation can choose, such as picture; numbers: which of them, in one document, or empty for all.
+  function analysisRequest({ operation, scope, documents = "", options = {}, dryRun = false, parts = null, numbers = "" }) {
     const named = documents.split(/[\s,]+/).filter(Boolean);
     if (scope === DOCUMENTS && !named.length) {
       throw new Error("Give the documents, such as 3f0c1a2b_v1.");
@@ -26,8 +27,15 @@ const { createAnalysisForm, analysisRequest } = (() => {
     if (!scope) {
       throw new Error("Choose a collection, or documents.");
     }
+    const chosen = parts && scope === DOCUMENTS ? numbers.split(/[\s,]+/).filter(Boolean).map(Number) : [];
+    if (chosen.some((each) => !Number.isInteger(each) || each < 1)) {
+      throw new Error(`Give the numbers of the ${parts}s, such as 1, 4.`);
+    }
+    if (chosen.length && named.length !== 1) {
+      throw new Error(`Numbers of ${parts}s belong to one document: name one.`);
+    }
     return {
-      operation,
+      operation, ...(chosen.length ? { parts: { kind: parts, numbers: [...new Set(chosen)] } } : {}),
       scope: scope === LIBRARY ? { library: true } : scope === DOCUMENTS ? { documents: named }
         : scope === RESULTS ? { results: { job: number } } : { collection_id: scope },
       options, ...(dryRun ? { dry_run: true } : {}),
@@ -128,14 +136,19 @@ const { createAnalysisForm, analysisRequest } = (() => {
         documents.name = "documents";
         const which = create("span", "", "IDs");
         const named = create("label", "", which, " ", documents);
+        const numbers = document.createElement("input");
+        numbers.name = "numbers";
+        numbers.placeholder = "all, or numbers such as 1, 4";
+        const partsBox = labelled(operation.parts === "table" ? "Tables" : "Pictures", numbers);
         const toggle = () => {
+          partsBox.hidden = !operation.parts || scope.value !== DOCUMENTS;
           named.hidden = ![DOCUMENTS, RESULTS].includes(scope.value);
           which.textContent = scope.value === RESULTS ? "Number of the job" : "IDs";
           documents.placeholder = scope.value === RESULTS ? "#12" : "3f0c1a2b_v1, 9ab4c2d1";
         };
         scope.addEventListener("change", toggle);
         toggle();
-        scopeBox.replaceChildren(labelled("For", scope), named);
+        scopeBox.replaceChildren(labelled("For", scope), named, partsBox);
         optionBox.replaceChildren(...operation.options.map(optionInput));
       }
 
@@ -157,7 +170,7 @@ const { createAnalysisForm, analysisRequest } = (() => {
           const { job } = await call("prepareAnalysis", {
             request_id: requestId,
             request: analysisRequest({ operation: operation.name, scope: form.elements.scope.value,
-              documents: form.elements.documents.value, options, dryRun: dry.checked }),
+              documents: form.elements.documents.value, options, dryRun: dry.checked, parts: operation.parts, numbers: form.elements.numbers.value }),
           });
           close();
           onPrepared(job);

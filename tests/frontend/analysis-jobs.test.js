@@ -66,6 +66,12 @@ test("the form asks for exactly one scope", () => {
   assert.deepEqual(analysisRequest({ operation: "x", scope: "33333333-3333-4333-8333-333333333333" }).scope,
     { collection_id: "33333333-3333-4333-8333-333333333333" });
   assert.throws(() => analysisRequest({ operation: "x", scope: "documents", documents: " " }), /Give the documents/);
+  const some = { operation: "x", scope: "documents", documents: "3f0c1a2b", parts: "picture", numbers: "4, 1 4" };
+  assert.deepEqual(analysisRequest(some).parts, { kind: "picture", numbers: [4, 1] });
+  assert.equal("parts" in analysisRequest({ ...some, numbers: " " }), false);
+  assert.equal("parts" in analysisRequest({ ...some, scope: "library" }), false);
+  assert.throws(() => analysisRequest({ ...some, numbers: "four" }), /numbers of the pictures/);
+  assert.throws(() => analysisRequest({ ...some, documents: "3f0c1a2b 9ab4c2d1" }), /one document/);
 });
 
 // The sessions under the card have their own tests (job-session.test.js).

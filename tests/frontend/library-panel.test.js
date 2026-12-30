@@ -3,7 +3,7 @@ const { test } = require("node:test");
 
 // The size of a file comes from another script of the page.
 globalThis.formatSize = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-const { documentLine, formatLabel, madeWith, madeLine, metadataChanges, bibtex, authorName, affiliationsOf } = require("../../src/frontend/renderer/panels/library-panel.js");
+const { documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, bibtex, authorName, affiliationsOf } = require("../../src/frontend/renderer/panels/library-panel.js");
 
 test("a document without page images shows its format instead", () => {
   assert.equal(formatLabel({ versions: [{ format: "pdf" }, { format: "html" }] }), "HTML");
@@ -95,4 +95,10 @@ test("each affiliation is numbered once, and each author has the numbers of thei
   assert.deepEqual(affiliationsOf(authors),
     { affiliations: ["ETH Zurich", "University Hospital Zurich"], numbers: [[1, 2], [2], []] });
   assert.deepEqual(authors.map(authorName), ["Anna Müller", "Jones", "C. Lee"]);
+});
+
+test("a version that was made from another says what is new in it", () => {
+  assert.equal(editedLine({ number: 1 }), null);
+  assert.equal(editedLine({ edited: { from_version: 1, by: "describe_pictures", job: 12 } }), "Version 1 with descriptions of pictures, job #12");
+  assert.equal(editedLine({ edited: { from_version: 2, by: "undo", job: 12 } }), "Version 2 with descriptions undone, job #12");
 });

@@ -2411,7 +2411,8 @@ TOOLS = {tool.name: tool for tool in (
         "read_document", "Read document", "Reads more of a saved document, finds words in it, looks at its pictures, or turns its tables into tables.",
         "Read a document from the library: a part of its text, the passages with a word, one of its tables, or one of "
         "its pictures. A picture is a line such as [Picture 2, page 3: caption] in the text; with picture, a model that "
-        "can see images gets the image. With table and save_as, the table becomes a saved table with an asset_id, for "
+        "can see images gets the image. [Description of picture 2: …] and [Description of table 1: …] were written by a "
+        "model that looked at it, and are not the words of the document: say so when you use them. With table and save_as, the table becomes a saved table with an asset_id, for "
         "query_tables, make_chart and the globe. places says where the text comes from, such as e12 p3 (element 12, page "
         "3); with place, you get that element exactly as the document has it.",
         {

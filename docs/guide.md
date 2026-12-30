@@ -159,7 +159,7 @@ Work that takes longer, such as converting a folder of documents, runs as a **jo
 
 ### Jobs that ask a model about documents
 
-Three do the same with each document: [extract metadata and references](#extract-metadata-and-references), [classify documents](#classify-documents) and [extract a table](#extract-a-table). Two read all documents and make one new thing: [gather values](#gather-values-about-one-thing) and [summarize](#summarize-many-documents). This is how they work:
+Five do the same with each document: [extract metadata and references](#extract-metadata-and-references), [classify documents](#classify-documents), [extract a table](#extract-a-table), and [describe its pictures or its tables](#describe-pictures-and-tables). Two read all documents and make one new thing: [gather values](#gather-values-about-one-thing) and [summarize](#summarize-many-documents). This is how they work:
 
 - **You ask once,** in the chat ("do … for this collection, as a job") or with **Analyse documents** in Jobs. The job writes down the exact versions of the documents. What you add to the collection later is not read, and asking the same thing twice in one question makes one job.
 - **The overview says what Start allows:** the documents, and those that are left out with the reason; the model, why it is that one, and whether it runs on this computer or where the text is sent; how many requests it needs, and the most that it may send; and what it writes. Until Start, no model reads anything. If something changed since then, such as a new version or another model, Start says so, and **Look again** makes a new overview.
@@ -184,7 +184,7 @@ Open a collection and ask "extract the metadata and references of this collectio
 - What is longer than a field can hold, such as an abstract of more than 2,000 characters, is shown and never cut.
 - **Sessions**, under the job in the chat, has every document with its state. Open one to follow what the model is asked and answers while it works, or to read it later.
 - **Session**, under each document of the job in Jobs, shows everything that the model was asked about it and answered, also answers that could not be used. Each has its own UUID and a file on your computer; see [Session logs](sessions.md#sessions-of-jobs).
-- The documents themselves don't change, and get no new version.
+- The documents themselves don't change, and get no new version. Only [descriptions](#describe-pictures-and-tables) make one.
 
 ### Classify documents
 
@@ -230,6 +230,18 @@ Ask "gather all metrics of ExampleOCR in this collection in a table, as a job", 
 - **This computer first looks for the name** in the text and tables of each document, also written as Example-OCR or Example OCR. Give other names under **Also called**. Documents without any of them are not read, and the list says so. That doesn't mean that they have no values: pictures and lists of references are not searched. **Also documents without the name** reads them too.
 - **Every value is a row,** with the metric, the unit, what it was measured on, the conditions, and the document with its page. Nothing is converted or averaged.
 - **When documents report different values for the same,** all stay, and **Notes** says what the others report. It also says when a row calls the thing otherwise, such as "our model": check these.
+
+### Describe pictures and tables
+
+Ask "describe all pictures of this collection, as a job", or choose **Describe pictures** or **Describe tables** in the form. For one document you can give numbers, such as 1, 4.
+
+- **Each document gets one new version** with all its descriptions, also with forty pictures. Nothing else in the file changes, and the earlier version stays. The Library shows the descriptions in the lists of pictures and tables, and under **Details** what a version was made from.
+- **Pictures need a model that sees images.** When the app doesn't know whether yours does, the job first shows it a small test image. A model that can't say what is on it stops the job, before it sees a document. Choose another one for the task in `/model`.
+- **Pictures without an image,** or with one that can't be read, are left out, and the others keep their numbers. The result names them. A document with an image that can't be read can't be opened in the Library, with or without descriptions.
+- **Numbers in the description of a table** must be printed in the table: a sentence with another number is left out. A description of a picture can't be checked like this. Names and numbers in it can be wrong, so look at the picture where they count.
+- **Descriptions that are there stay,** unless you choose to overwrite them. **Undo** takes one back, in a new version.
+- **The chat reads the descriptions too,** marked as descriptions and not as words of the document.
+- **`/library reconvert`** makes a version from the original, without descriptions. Run the job again for that one.
 
 ### Summarize many documents
 

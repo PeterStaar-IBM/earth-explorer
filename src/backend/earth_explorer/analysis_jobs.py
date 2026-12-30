@@ -27,6 +27,7 @@ from earth_explorer.job_sessions import JobSession, file_of
 from earth_explorer.jobs import OPEN_ITEMS, Item, ItemFailed, Jobs, Kind, add_item, change_job
 from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
+from earth_explorer.store.sources import origin_number
 
 KIND = "document_analysis"
 REFERENCE = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?)(?:_v([1-9]\d{0,8}))?")
@@ -36,6 +37,8 @@ SHOWN_NOW = 3
 SAMPLES = 30
 EARLIER_JOBS = 5
 MOST_NAMED = 20
+# The most time for one document: its steps come one after the other, and one can have hundreds of pictures.
+DOCUMENT_SECONDS = 4 * 3600.0
 
 
 def plural(count: int, name: str) -> str:
@@ -68,6 +71,7 @@ class Context:
     run_revision: int
     complete: bool
     assets: Any
+    library: Any
     # read for a document, or combine or write (Operation.steps).
     part: str = "read"
     step: Step | None = None
@@ -80,6 +84,11 @@ class Context:
         if self.step is None:
             raise ValueError("This stage asks no model.")
         return await self.caller.ask(self.jobs, self.step, messages, read)
+
+    def image(self, picture: dict[str, Any], name: str) -> dict[str, Any]:
+        """An image for a message, from documents.picture_data. name: what the session says in its place."""
+        self.step.images[picture["image"]] = f"{name}, {picture['width']} x {picture['height']} pixels"
+        return {"type": "image_url", "image_url": {"url": picture["image"]}}
 
     async def local(self, work: Any, *values: Any) -> Any:
         """Work on this computer that takes a while, such as cutting an image."""
@@ -114,7 +123,7 @@ class AnalysisJobs:
         # The progress of jobs that have ended, which doesn't change: by job, when it ended and its run.
         self.settled: dict[tuple[Any, ...], dict[str, Any]] = {}
         self.kind = Kind(
-            KIND, "Analyse documents", ("document", "documents"), self.plan, None, lane="'model'", run_async=self.run,
+            KIND, "Analyse documents", ("document", "documents"), self.plan, None, lane="'model'", run_async=self.run, deadline=DOCUMENT_SECONDS,
             endpoint=self.endpoint, overview=self.overview, dry_run=lambda db, job_no: self.request(db, job_no)["dry_run"],
             describe_items=self.describe_items, progress=self.progress, starting=self.starting, resuming=self.resuming,
             retry_offer=self.retry_offer, look_again=self.look_again, recover=self.caller.recover, look_first=True,
@@ -157,6 +166,8 @@ class AnalysisJobs:
                 chosen = models.resolve_task(document, operation.name, role if several else None, request.get("chat"))
                 if not chosen:
                     raise AppError(f"Choose a model for {operation.title} in /model first.")
+            if role in operation.seeing_roles and models.sees_images(chosen.server, chosen.model) is False:
+                raise AppError(f"{chosen.name} doesn't see images, which {operation.title} needs. Choose a model that does in /model, or name one.")
             routes[role] = route_of(role, chosen)
         return routes
 
@@ -373,18 +384,22 @@ class AnalysisJobs:
             row = self.row(db, job_no)
             operation, request = self.operation_of(row), json.loads(row["request"])
             found = [dict(each) for each in db.execute(
-                "SELECT s.*, (SELECT status FROM conversions c WHERE c.asset_id = s.asset_id AND c.number = s.number) AS conversion "
+                "SELECT s.*, (SELECT status FROM conversions c WHERE c.asset_id = s.asset_id AND "
+                f"c.number = {origin_number('s.asset_id', 's.number')}) AS conversion "
                 "FROM analysis_sources s WHERE job_no = ? ORDER BY position", (job_no,))]
             for source in found if RESULTS in request["scope"] else ():
                 source["texts"] = [text for _, text, _ in analysis_results.result_texts(db, request["scope"][RESULTS]["job"], source["asset_id"])]
+        seeing = [self.routes.find(route) for role, route in self.routes_in(row).items() if role in operation.seeing_roles]
+        request["sees_images"] = all(models.sees_images(*found) for found in seeing)
         readers: list[tuple[int, list[Unit]]] = []
         for ordinal, source in enumerate(found, 1):
             units, reason, code, coverage = [], source["excluded"], "excluded", None
             if not reason:
                 try:
-                    index = self.index_of(self.path_of(source["asset_id"], source["number"]), source["sha256"])
+                    path = self.path_of(source["asset_id"], source["number"])
+                    index = self.index_of(path, source["sha256"])
                     self.check_numbers(index, request["parts"])
-                    units = operation.units(index, request, {**source, "baseline": json.loads(source["baseline"])})
+                    units = operation.units(index, request, {**source, "baseline": json.loads(source["baseline"]), "path": path})
                     if not units:
                         raise Skip("There is nothing in it to read.")
                     coverage = document_index.coverage(index, source["conversion"])
@@ -689,7 +704,7 @@ class AnalysisJobs:
         now_doing = self.active[key] = Active(work.source["title"])
         index = await jobs.local(self.index_of, work.path, work.source["sha256"]) if work.path else None
         context = Context(jobs, self.caller, item, work.operation, work.request, work.source, work.path, index,
-                          work.routes, work.run_revision, work.complete, self.assets, work.part)
+                          work.routes, work.run_revision, work.complete, self.assets, self.library, work.part)
         steps = [unit for unit in work.units if unit["stage"] != FINISH.name]
         last = next((unit for unit in work.units if unit["stage"] == FINISH.name), None)
         results: list[Any] = context.results
@@ -947,7 +962,7 @@ class AnalysisJobs:
         most = sum(steps[stage.name] * stage.most_calls for stage in asking)
         if asking:
             lines.append(f"{plural(least, 'request')} when all goes well, and at most {most:,}. Each sends at most "
-                         f"{max(stage.input_characters for stage in asking):,} characters, and gets at most "
+                         f"{max(stage.input_characters for stage in asking):,} characters{' and an image' if any(stage.images for stage in asking) else ''}, and gets at most "
                          f"{max(stage.output_tokens for stage in asking):,} tokens.")
         if planned:
             baselines = []

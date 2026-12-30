@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
+const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -100,6 +100,13 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
 
   // How a version was made (plan of Docling's models, §3.6): the pipeline, the model and engine, and Docling's version.
   // The model's repository and revision go in the tooltip.
+  // Of a version that a job or a decision made from an earlier one (document_edits.py): what is new in it.
+  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", undo: "descriptions undone",
+    accept: "accepted descriptions" };
+  function editedLine({ edited }) {
+    return edited ? `Version ${edited.from_version} with ${EDITS[edited.by] ?? "other descriptions"}${edited.job ? `, job #${edited.job}` : ""}` : null;
+  }
+
   function madeWith(conversion) {
     if (!conversion) {
       return { text: "", title: "" };
@@ -469,7 +476,7 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
       return openingRow(create("tr", "",
         create("td", "fold-number", number), create("td", "fold-number", pageLink(table.page, { kind: "table", number: table.table })),
         create("td", "fold-size", `${table.rows.toLocaleString("en")} × ${table.columns.toLocaleString("en")}`),
-        clamped(table.caption), clamped(header, "model-detail"),
+        clamped(table.caption), clamped(table.description), clamped(header, "model-detail"),
         create("td", "fold-action", saveControl(asset, version, table))), () => openPart("table", table.table));
     }
 
@@ -606,9 +613,10 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
         })] : []));
         if (kind === "picture") {
           const about = (facts.pictures ?? []).find((item) => item.picture === number) ?? {};
-          const image = Object.assign(create("img", ""), { src: shown.image, alt: shown.caption || `Picture ${number}` });
+          const image = Object.assign(create("img", ""), { src: shown.image, alt: shown.description || shown.caption || `Picture ${number}` });
           body.replaceChildren(
             create("figure", "part-picture", image, ...(shown.caption ? [create("figcaption", "", shown.caption)] : [])),
+            ...descriptionOf(shown.description),
             ...((about.labels ?? []).length ? [create("p", "", "Classified as ",
               ...about.labels.map((label) => create("span", "picture-label", label.replaceAll("_", " "))))] : []),
           );
@@ -623,6 +631,7 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
           const more = shown.total_rows - rows.length;
           body.replaceChildren(
             ...(shown.caption ? [create("p", "part-caption", shown.caption)] : []),
+            ...descriptionOf(shown.description),
             create("div", "part-table",
               create("table", "fold-table data-rows",
                 create("thead", "", create("tr", "", ...header.map((cell) => create("th", "", cell)))),
@@ -638,6 +647,11 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
       }
     }
 
+    // What the file says about a picture or a table. It is no text of the document: often a model wrote it.
+    function descriptionOf(text) {
+      return text ? [create("p", "part-description", create("span", "model-detail", "Description: "), text)] : [];
+    }
+
     // The pictures of the open document, drawn the first time they are shown: each with its number, page and caption.
     function drawPictures() {
       const box = panel("pictures");
@@ -647,9 +661,9 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
       box.dataset.drawn = opened?.reference ?? "";
       const reference = opened?.reference;
       const rows = (facts.pictures ?? []).map((item) => {
-        const { picture, page, caption, labels = [] } = item;
+        const { picture, page, caption, description, labels = [] } = item;
         const image = create("img", "");
-        image.alt = caption ?? `Picture ${picture}`;
+        image.alt = description ?? caption ?? `Picture ${picture}`;
         image.loading = "lazy";
         // The thumbnail, and the row, show the picture on its own.
         const open = Object.assign(create("button", "picture-open", image), { type: "button", title: "Show the picture" });
@@ -660,10 +674,10 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
         }).catch(() => image.replaceWith(create("span", "model-detail", "No image")));
         const text = clamped(caption);
         return openingRow(create("tr", "", create("td", "fold-number", String(picture)), create("td", "fold-number", pageLink(page, { kind: "picture", number: picture })),
-          thumbnail, text, create("td", "", ...labels.map((label) => create("span", "picture-label", label.replaceAll("_", " "))))),
+          thumbnail, text, clamped(description), create("td", "", ...labels.map((label) => create("span", "picture-label", label.replaceAll("_", " "))))),
           () => openPart("picture", picture));
       });
-      box.replaceChildren(foldTable(["Picture", "Page", "", "Caption", "Classified as"], rows, "picture-rows"));
+      box.replaceChildren(foldTable(["Picture", "Page", "", "Caption", "Description", "Classified as"], rows, "picture-rows"));
     }
 
     // Details, folded: where it came from, how it was made, its versions, sessions and collections, and the BibTeX.
@@ -671,7 +685,7 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
       const made = madeWith(version.conversion);
       const source = asset.origin?.type === "analysis" ? "Written by a job, from other documents" : version.url ?? asset.origin?.url ?? (version.path ?? asset.origin?.path ?? "").split("/").at(-1);
       const versionLine = (each) => [`Version ${each.number}`, dateTime(each.created),
-        each.pages ? count(each.pages, "page") : null, formatSize(each.bytes)].filter(Boolean).join(" · ");
+        each.pages ? count(each.pages, "page") : null, formatSize(each.bytes), editedLine(each)].filter(Boolean).join(" · ");
       return [
         ["ID", idValue(asset.id)],
         ["Title in the file", asset.title_set && version.title !== asset.title ? version.title : null],
@@ -682,6 +696,7 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
         ["Pictures", facts.pictures?.length ? facts.pictures.length.toLocaleString("en") : null],
         ["Size", formatSize(version.bytes)],
         ["Read", dateTime(version.created)],
+        ["Made from", editedLine(version)],
         ["Converted with", made.text],
         ["Model weights", made.title],
         ["Versions", [...asset.versions].reverse().map(versionLine)],
@@ -727,7 +742,7 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
         tableFold.hidden = !tables.length;
         tableFold.textContent = count(tables.length, "table");
         details.querySelector(".document-table-list").replaceChildren(foldTable(
-          ["Table", "Page", "Rows × columns", "Caption", "Columns", ""], tables.map((table) => drawTable(asset, version, table)),
+          ["Table", "Page", "Rows × columns", "Caption", "Description", "Columns", ""], tables.map((table) => drawTable(asset, version, table)),
           "table-rows"));
         const pictureFold = folds.find((each) => each.dataset.fold === "pictures");
         pictureFold.hidden = !pictures.length;
@@ -946,7 +961,7 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
       });
       actions.append(open, remove);
       const made = madeWith(version.conversion);
-      const how = create("span", "model-detail", made.text);
+      const how = create("span", "model-detail", editedLine(version) ?? made.text);
       how.title = made.title;
       row.append(
         create("span", "", `Version ${version.number}`),
@@ -1211,9 +1226,9 @@ const { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAdd
     return parts.length ? `Only the documents whose current version was made with ${parts.join(" and ")}` : "";
   }
 
-  return { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
+  return { createLibraryPanel, libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
+  module.exports = { libraryScreen, createPartState, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 }
