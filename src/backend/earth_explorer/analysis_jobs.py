@@ -1114,7 +1114,7 @@ class AnalysisJobs:
             found[row["ordinal"]] = {
                 "label": row["title"], "name": row["title"], "asset_id": row["asset_id"], "version": row["number"],
                 **({} if row["excluded"] else {"asset": f"{row['asset_id'][:8]}_v{row['number']}"}),
-                "detail": f"version {row['number']}" + (f" · {steps}" if row["steps"] else ""),
+                "detail": f"read version {row['number']}" + (f" · {steps}" if row["steps"] else ""),
                 # How many results it has in each state, for a line that says what became of it.
                 **({"results": {state: results[row["ordinal"]][state] for state in analysis_results.STATES if state in results[row["ordinal"]]}}
                    if row["ordinal"] in results else {}),

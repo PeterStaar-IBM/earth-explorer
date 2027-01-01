@@ -2547,6 +2547,17 @@ code.row-id {
   white-space: nowrap;
 }
 
+.version-choice {
+  max-width: 24rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0a1a32;
+  color: var(--text);
+  padding: 0.1rem 0.3rem;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+
 .document-version {
   color: var(--accent);
 }

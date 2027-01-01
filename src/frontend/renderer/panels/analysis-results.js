@@ -279,7 +279,7 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
       const classified = notes.classified_before?.length ?? 0;
       return [
         ...(notes.saved_version ? [create("p", "model-detail", "Saved in ",
-          available ? button(`version ${notes.saved_version}`, "text-button", () => onOpenDocument(asset.replace(/_v\d+$/, `_v${notes.saved_version}`)))
+          available ? button(`version ${notes.saved_version}`, "text-button", () => onOpenDocument(asset.replace(/_v\d+$/, `_v${notes.saved_version}`), { exact: true }))
             : `version ${notes.saved_version}`, " of the document.")] : []),
         ...(left ? [create("p", "model-detail", left)] : []),
         ...(described ? [create("p", "model-detail", `${described.toLocaleString("en")} had a description already, which stays.`)] : []),
