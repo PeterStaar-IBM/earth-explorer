@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import httpx
 
-from earth_explorer import agent_tasks, agents, models, services, tools
+from earth_explorer import agent_tasks, agents, models, services
 from earth_explorer.permissions import Grant
 from earth_explorer.settings import AppError
 import test_agent_tasks as harness
