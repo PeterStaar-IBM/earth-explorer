@@ -41,6 +41,10 @@ ABOUT_TAGS = ("label", "layer", "href", "location", "description", "summary", "c
 OWN_TAGS = ("picture", "list", "caption", *TABLE_TAGS)
 # Not part of the running text of the document.
 OUTSIDE = ("caption", "page_header", "page_footer")
+# What the markup can start with, a tag with its attributes, and what is no text between two tags.
+PROLOGUE = re.compile(r"\ufeff?(?:\s|<\?.*?\?>|<!--.*?-->)*", re.DOTALL)
+START_TAG = re.compile(rb"""<[^!?/](?:[^>"']|"[^"]*"|'[^']*')*>""")
+COMMENT = re.compile(rb"<!--.*?-->|<\?.*?\?>", re.DOTALL)
 HANDLE = re.compile(r"e([1-9]\d{0,6})(?::r([1-9]\d{0,5})c([1-9]\d{0,3}))?")
 
 
@@ -252,72 +256,100 @@ def file_digest(path: Path) -> str:
 
 
 def build(path: Path) -> DocumentIndex:
-    """Reads the markup of a DCLX file. Raises Unreadable with a reason for people."""
+    """Reads the markup of a DCLX file: DocLang says what is where and what it says, and Docling which item it became.
+    Raises Unreadable with a reason for people."""
     from docling_core.transforms.deserializer.doclang import DocLangDocDeserializer
     from docling_core.transforms.deserializer.doclang_source_mapping import DocLangSourceMap
-    from docling_core.transforms.serializer._doclang_utils import _apply_whitespace_rules
-    from xml.dom.minidom import parseString
 
     sha256 = file_digest(path)
-    try:
-        with Archive(path) as archive:
-            markup = archive.read(MARKUP, MAX_MARKUP_BYTES).decode("utf-8")
-            files = set(archive.zip.namelist())
-    except UnicodeDecodeError as error:
-        raise Unreadable("This document could not be read.") from error
-    try:
-        tree = parseString(markup)
-    except Exception as error:  # expat's errors, and those of minidom.
-        raise Unreadable("The markup of this document is damaged.") from error
-    root = tree.documentElement
-    if tree.doctype is not None:
-        raise Unreadable("The markup of this document defines its own entities, which is not allowed.")
-    if root.tagName != "doclang" or root.getAttribute("version") not in DOCLANG_VERSIONS:
-        raise Unreadable(f"This version of DocLang ({root.getAttribute('version')[:20] or 'unknown'}) can't be read. "
-                         f"Earth Explorer reads {DOCLANG_VERSIONS[0]} to {DOCLANG_VERSIONS[-1]}.")
-    sources = DocLangSourceMap()
-    try:
-        # Limits the depth and the number of elements too. No file is opened: a picture is only its name here.
-        DocLangDocDeserializer().deserialize_str(markup, source_map=sources)
-        _apply_whitespace_rules(root)
-    except Exception as error:  # Docling has many errors of its own.
-        raise Unreadable("The markup of this document could not be understood.") from error
-    walk = Walk(sources.targets_by_xpath, files)
-    walk.children(root, "/d:doclang", None)
+    with Archive(path) as archive:
+        raw = archive.read(MARKUP, MAX_MARKUP_BYTES)
+        try:
+            markup = raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise Unreadable("This document could not be read.") from error
+        version = version_of(markup)
+        sources = DocLangSourceMap()
+        # Before Docling, as it says what is wrong in the markup.
+        document = archive.document
+        try:
+            # Limits the depth and the number of elements too. No file is opened: a picture is only its name here.
+            DocLangDocDeserializer().deserialize_str(markup, source_map=sources)
+            # Raises an error above its limits. What it says about a wrong <location> doesn't matter here.
+            native = document.document_index()
+            walk = Walk(sources.targets_by_xpath, set(archive.zip.namelist()), native, raw)
+            walk.children(tree_of(native), None)
+        except Exception as error:  # Docling has many errors of its own.
+            raise Unreadable("The markup of this document could not be understood.") from error
     walk.number_the_rest()
-    return DocumentIndex(sha256, root.getAttribute("version"), walk.page, walk.elements, walk.unread)
+    return DocumentIndex(sha256, version, walk.page, walk.elements, walk.unread)
 
 
-def is_element(node: Any) -> bool:
-    return node.nodeType == node.ELEMENT_NODE
+def version_of(markup: str) -> str:
+    """The version of DocLang that the markup names, before anything reads it. Raises Unreadable for one that the app
+    doesn't know, and for markup with entities of its own, which DocLang would read."""
+    start = PROLOGUE.match(markup).end()
+    if markup.startswith("<!DOCTYPE", start):
+        raise Unreadable("The markup of this document defines its own entities, which is not allowed.")
+    root = START_TAG.match(markup.encode(), len(markup[:start].encode()))
+    named = re.search(rb"""^<doclang\s(?:.*\s)?version\s*=\s*["']([^"']*)["']""", root[0], re.DOTALL) if root else None
+    version = named[1].decode() if named else ""
+    if root and version not in DOCLANG_VERSIONS:
+        raise Unreadable(f"This version of DocLang ({version[:20] or 'unknown'}) can't be read. "
+                         f"Earth Explorer reads {DOCLANG_VERSIONS[0]} to {DOCLANG_VERSIONS[-1]}.")
+    return version
 
 
-def is_text(node: Any) -> bool:
-    return node.nodeType in (node.TEXT_NODE, node.CDATA_SECTION_NODE)
+@dataclass(slots=True)
+class Node:
+    """An element of the markup, as DocLang has it, with the elements in it."""
+    tag: str
+    # As evidence has it: /d:doclang/d:text[3]. DocLang writes /doclang[1]/text[3].
+    path: str
+    source: Any
+    children: list["Node"] = field(default_factory=list)
+
+    @property
+    def furniture(self) -> bool:
+        return self.source.head["content_layer"] not in (None, "", "body")
+
+    @property
+    def description(self) -> str | None:
+        """Only the one in its head: what comes after its first cell or text is about that."""
+        return (self.source.head["description"] or "").strip() or None
+
+    @property
+    def label(self) -> str | None:
+        """undefined is DocLang's word for none."""
+        label = (self.source.head["label"] or "").strip()
+        return label if label != "undefined" and label else None
+
+
+def tree_of(native: Any) -> Node:
+    """The elements that are in the markup. DocLang has others too, for the text of a list item or a cell."""
+    nodes: dict[str, Node] = {}
+    root = None
+    for source in native.iter_elements():
+        if source.is_virtual:
+            continue
+        if root is None:
+            root = nodes[source.xpath] = Node(source.tag, "/d:doclang", source)
+            continue
+        parent = nodes[source.parent_xpath]
+        node = nodes[source.xpath] = Node(source.tag, f"{parent.path}/d:{source.xpath.rpartition('/')[2]}", source)
+        parent.children.append(node)
+    return root
 
 
 class Walk:
     """Goes through the markup once, in its order, and makes the elements."""
 
-    def __init__(self, targets: dict[str, Any], files: set[str]) -> None:
-        self.targets, self.files = targets, files
+    def __init__(self, targets: dict[str, Any], files: set[str], native: Any, markup: bytes) -> None:
+        self.targets, self.files, self.native, self.markup = targets, files, native, markup
         self.elements: list[Element] = []
         self.unread: dict[str, int] = {}
         self.page = 1
         self.open_headings: list[Element] = []
-
-    def paths(self, parent: Any, path: str) -> list[tuple[Any, str]]:
-        """The child nodes, each element with its path: the number counts the elements of the same name, from 1."""
-        counts: dict[str, int] = {}
-        found = []
-        for node in parent.childNodes:
-            if is_element(node):
-                name = node.localName or node.tagName.rpartition(":")[2]
-                counts[name] = counts.get(name, 0) + 1
-                found.append((node, f"{path}/d:{name}[{counts[name]}]"))
-            else:
-                found.append((node, path))
-        return found
 
     def add(self, kind: str, path: str, inside: Element | None, furniture: bool = False) -> Element:
         target = self.targets.get(path)
@@ -333,141 +365,108 @@ class Walk:
         self.elements.append(element)
         return element
 
-    def children(self, parent: Any, path: str, inside: Element | None) -> None:
-        for node, node_path in self.paths(parent, path):
-            if is_element(node):
-                self.one(node, node_path, inside)
-            elif is_text(node) and node.data.strip():
-                # Words outside any element that Docling reads: they are not in the text that a model gets.
-                name = parent.tagName
-                self.unread[name] = self.unread.get(name, 0) + 1
+    def children(self, parent: Node, inside: Element | None) -> None:
+        start, end = parent.source.byte_range
+        start = START_TAG.match(self.markup, start).end()
+        for node in parent.children:
+            begin, after = node.source.byte_range
+            self.loose(parent, start, begin)
+            self.one(node, inside)
+            start = after
+        self.loose(parent, start, self.markup.rfind(b"</", start, end))
 
-    def one(self, node: Any, path: str, inside: Element | None) -> None:
-        name = node.tagName
-        if name == "page_break":
+    def loose(self, parent: Node, start: int, end: int) -> None:
+        """Counts words outside any element that Docling reads: they are not in the text that a model gets."""
+        if start < end and (count := sum(bool(part.strip()) for part in COMMENT.split(self.markup[start:end]))):
+            self.unread[parent.tag] = self.unread.get(parent.tag, 0) + count
+
+    def one(self, node: Node, inside: Element | None) -> None:
+        if node.tag == "page_break":
             self.page += 1
-        elif name in TEXT_TAGS:
-            self.text(node, path, inside)
-        elif name == "list":
-            self.list_items(node, path, inside)
-        elif name in TABLE_TAGS:
-            self.table(node, path, inside)
-        elif name == "picture":
-            self.picture(node, path, inside)
-        elif name not in ABOUT_TAGS:
+        elif node.tag in TEXT_TAGS:
+            self.text(node, inside)
+        elif node.tag == "list":
+            self.list_items(node, inside)
+        elif node.tag in TABLE_TAGS:
+            self.table(node, inside)
+        elif node.tag == "picture":
+            self.picture(node, inside)
+        elif node.tag not in ABOUT_TAGS:
             # A group, or an element that holds others.
-            self.children(node, path, inside)
+            self.children(node, inside)
 
-    def words(self, nodes: Sequence[tuple[Any, str]], owner: Element, own: list[tuple[Any, str]]) -> str:
-        """The text of nodes, without what is about them. Elements of their own are kept in own, for later."""
-        parts = []
-        for node, path in nodes:
-            if is_text(node):
-                parts.append(node.data)
-            elif not is_element(node) or node.tagName in ABOUT_TAGS:
-                continue
-            elif node.tagName == "page_break":
+    def own(self, nodes: Iterable[Node]) -> list[Node]:
+        """The elements of their own in a text, whose words are not its words. Counts the pages that start in it."""
+        found = []
+        for node in nodes:
+            if node.tag == "page_break":
                 self.page += 1
-            elif node.tagName in OWN_TAGS:
-                own.append((node, path))
-            elif node.tagName == "br":
-                parts.append("\n")
-            else:
-                parts.append(self.words(self.paths(node, path), owner, own))
-        return "".join(parts)
+            elif node.tag in OWN_TAGS:
+                found.append(node)
+            elif node.tag not in ABOUT_TAGS:
+                if node.tag == "br":
+                    # Not in DocLang, which joins the words before and after it.
+                    self.unread["br"] = self.unread.get("br", 0) + 1
+                found += self.own(node.children)
+        return found
 
-    def furniture(self, node: Any) -> bool:
-        layers = [child.getAttribute("value") for child in node.childNodes if is_element(child) and child.tagName == "layer"]
-        return any(layer not in ("", "body") for layer in layers)
-
-    def about(self, node: Any, name: str) -> Any | None:
-        """<description> or <label> in the head of an element: what comes after its first cell or text is about that."""
-        for child in node.childNodes:
-            if is_element(child):
-                if child.tagName == name:
-                    return child
-                if child.tagName not in (*ABOUT_TAGS, "caption"):
-                    return None
-        return None
-
-    def description(self, node: Any) -> str | None:
-        about = self.about(node, "description")
-        return self.said(about).strip() or None if about else None
-
-    def label(self, node: Any) -> str | None:
-        """undefined is DocLang's word for none."""
-        about = self.about(node, "label")
-        value = about.getAttribute("value").strip() if about else ""
-        return value if value != "undefined" and value else None
-
-    def said(self, node: Any) -> str:
-        return "".join(child.data if is_text(child) else self.said(child) if is_element(child) else "" for child in node.childNodes)
-
-    def text(self, node: Any, path: str, inside: Element | None) -> None:
-        kind, own = TEXT_TAGS[node.tagName], []
-        if kind == "heading" and inside is None:
-            level = node.getAttribute("level")
-            level = int(level) if level.isdigit() else 1
+    def text(self, node: Node, inside: Element | None) -> None:
+        kind = TEXT_TAGS[node.tag]
+        level = node.source.heading_level or 1 if kind == "heading" and inside is None else None
+        if level:
             self.open_headings = [heading for heading in self.open_headings if (heading.level or 1) < level]
-        element = self.add(kind, path, inside, self.furniture(node))
-        element.text = self.words(self.paths(node, path), element, own).strip()
+        element = self.add(kind, node.path, inside, node.furniture)
+        element.text, element.level = node.source.text.strip(), level
+        own = self.own(node.children)
         element.last_page = self.page
-        if kind == "heading":
-            element.level = level if inside is None else None
-            if inside is None and element.body:
-                self.open_headings.append(element)
-        for child, child_path in own:
-            self.one(child, child_path, element)
+        if level and element.body:
+            self.open_headings.append(element)
+        for child in own:
+            self.one(child, element)
 
-    def list_items(self, node: Any, path: str, inside: Element | None) -> None:
+    def list_items(self, node: Node, inside: Element | None) -> None:
         """Each <ldiv/> starts an item: what follows it, up to the next one, is its text."""
-        furniture = self.furniture(node)
-        starts: list[tuple[Any, str, list[tuple[Any, str]]]] = []
-        for child, child_path in self.paths(node, path):
-            if is_element(child) and child.tagName == "ldiv":
-                starts.append((child, child_path, []))
+        starts: list[tuple[Node, list[Node]]] = []
+        for child in node.children:
+            if child.tag == "ldiv":
+                starts.append((child, []))
             elif starts:
-                starts[-1][2].append((child, child_path))
-            elif is_element(child):
-                self.one(child, child_path, inside)
-        for start, start_path, nodes in starts:
-            element, own = self.add("list_item", start_path, inside, furniture), []
-            marker = next((child for child in start.childNodes if is_element(child) and child.tagName == "marker"), None)
-            element.marker = "".join(part.data for part in marker.childNodes if is_text(part)).strip() or None if marker else None
-            element.text = self.words(nodes, element, own).strip()
-            element.last_page = self.page
-            for child, child_path in own:
-                # A list in a list item is part of the running text too.
-                self.one(child, child_path, inside if child.tagName == "list" else element)
-
-    def table(self, node: Any, path: str, inside: Element | None) -> None:
-        element, own = self.add("table", path, inside, self.furniture(node)), []
-        element.description = self.description(node)
-        rows: list[list[tuple[str, str, str]]] = [[]]
-        nodes: list[tuple[Any, str]] = []
-        before = True
-        for child, child_path in self.paths(node, path):
-            name = child.tagName if is_element(child) else ""
-            if name in CELL_TAGS or name == "nl":
-                if not before and rows[-1]:
-                    token, token_path, _ = rows[-1][-1]
-                    rows[-1][-1] = (token, token_path, self.words(nodes, element, own).strip())
-                nodes, before = [], False
-                if name == "nl":
-                    rows.append([])
-                else:
-                    rows[-1].append((name, child_path, ""))
-            elif before:
-                if name and name not in ABOUT_TAGS:
-                    own.append((child, child_path))
+                starts[-1][1].append(child)
             else:
-                nodes.append((child, child_path))
+                self.one(child, inside)
+        for start, nodes in starts:
+            element = self.add("list_item", start.path, inside, node.furniture)
+            marker = next((child for child in start.children if child.tag == "marker"), None)
+            element.marker = marker.source.text.strip() or None if marker else None
+            element.text = self.native.item_text(start.source.xpath).strip()
+            own = self.own(nodes)
+            element.last_page = self.page
+            for child in own:
+                # A list in a list item is part of the running text too.
+                self.one(child, inside if child.tag == "list" else element)
+
+    def table(self, node: Node, inside: Element | None) -> None:
+        element = self.add("table", node.path, inside, node.furniture)
+        element.description = node.description
+        rows: list[list[tuple[str, str, str]]] = [[]]
+        own: list[Node] = []
+        before = True
+        for child in node.children:
+            if child.tag == "nl":
+                rows.append([])
+                before = False
+            elif child.tag in CELL_TAGS:
+                rows[-1].append((child.tag, child.path, self.native.item_text(child.source.xpath).strip()))
+                before = False
+            elif not before:
+                own += self.own([child])
+            elif child.tag not in ABOUT_TAGS:
+                own.append(child)
         # The parser leaves out rows without cells, and so does this.
-        rows = [row for row in rows if row]
-        self.cells(element, rows)
+        self.cells(element, [row for row in rows if row])
         element.last_page = self.page
-        for child, child_path in own:
-            self.one(child, child_path, element)
+        for child in own:
+            self.one(child, element)
 
     def cells(self, element: Element, rows: list[list[tuple[str, str, str]]]) -> None:
         def run(row: int, column: int, down: bool) -> int:
@@ -489,19 +488,14 @@ class Walk:
                     path, r + shift[0] + 1, c + shift[1] + 1, run(r, c, True), run(r, c, False), text,
                     token in ("ched", "corn"), token in ("rhed", "corn")))
 
-    def picture(self, node: Any, path: str, inside: Element | None) -> None:
-        element = self.add("picture", path, inside, self.furniture(node))
-        element.description = self.description(node)
-        element.label = self.label(node)
-        for child, child_path in self.paths(node, path):
-            if not is_element(child):
-                continue
-            if child.tagName == "src":
-                name = child.getAttribute("uri")
-                # Only a file of the archive, by its exact name: an address is never fetched.
-                element.image = name if name in self.files else None
-            else:
-                self.one(child, child_path, element)
+    def picture(self, node: Node, inside: Element | None) -> None:
+        element = self.add("picture", node.path, inside, node.furniture)
+        element.description, element.label = node.description, node.label
+        # Only a file of the archive, by its exact name: an address is never fetched.
+        name = node.source.head["source_uri"]
+        element.image = name if name in self.files else None
+        for child in node.children:
+            self.one(child, element)
         element.last_page = self.page
 
     def number_the_rest(self) -> None:

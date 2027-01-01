@@ -345,5 +345,56 @@ class EditTest(Folder):
                         self.change(source, Edit("picture", 1, "Old.", "New."))
 
 
+class IndexTest(Folder):
+    """The index keeps what evidence of before is tied to: the order, the paths, the texts and the pages."""
+
+    def index(self, markup, start=""):
+        return document_index.build(self.archive(f"{uuid4()}.dclx", f'{start}<doclang version="0.11">{markup}</doclang>'))
+
+    def read(self, markup):
+        return [(each.kind, each.text, each.page, each.last_page, each.inside) for each in self.index(markup).elements]
+
+    def test_texts_lists_and_pages(self):
+        for markup, expected in (
+            ("<text>a<page_break/>b</text><text>c</text>", [("text", "ab", 1, 2, None), ("text", "c", 2, 2, None)]),
+            ("<text><![CDATA[a  b]]> c<!-- no --></text>", [("text", "a b c", 1, 1, None)]),
+            ("<text>&lt;a&gt; &amp;&#160;&#x1F600;é b</text>", [("text", "<a> &\u00a0\U0001f600é b", 1, 1, None)]),
+            ("<text>a<picture><caption>C</caption></picture>b</text>", [("text", "ab", 1, 1, None), ("picture", "", 1, 1, 1), ("caption", "C", 1, 1, 2)]),
+            ("<list><ldiv><marker>1.</marker></ldiv>x<list><ldiv/>n</list>y<ldiv/><text>p</text><text>q</text></list>",
+             [("list_item", "xy", 1, 1, None), ("list_item", "n", 1, 1, None), ("list_item", "pq", 1, 1, None)]),
+            ("<picture><heading level=\"2\">H</heading></picture><text>t</text>", [("picture", "", 1, 1, None), ("heading", "H", 1, 1, 1), ("text", "t", 1, 1, None)]),
+        ):
+            with self.subTest(markup):
+                self.assertEqual(self.read(markup), expected)
+
+    def test_paths_are_as_evidence_has_them(self):
+        index = self.index("<list><ldiv/>x<ldiv/>y</list><table><fcel/>a<lcel/><nl/><ucel/><fcel/>b<nl/></table>")
+        self.assertEqual([each.path for each in index.elements], ["/d:doclang/d:list[1]/d:ldiv[1]", "/d:doclang/d:list[1]/d:ldiv[2]", "/d:doclang/d:table[1]"])
+        self.assertEqual([(cell.path, cell.row, cell.column, cell.rows, cell.columns, cell.text) for cell in index.elements[2].cells],
+                         [("/d:doclang/d:table[1]/d:fcel[1]", 1, 1, 2, 2, "a"), ("/d:doclang/d:table[1]/d:fcel[2]", 2, 2, 1, 1, "b")])
+
+    def test_a_heading_outside_the_running_text_has_nothing_under_it(self):
+        index = self.index('<heading>A</heading><heading><layer value="furniture"/>H</heading><text>x</text>')
+        self.assertEqual([(each.text, index.section_of(each)) for each in index.elements], [("A", []), ("H", []), ("x", [])])
+        self.assertEqual([each.text for each in index.headings()], ["A"])
+
+    def test_words_that_no_element_has_are_counted(self):
+        index = self.index('loose<group>x<!-- c -->y<text>t</text>z</group><group><!-- a > b --></group><field_region><field_item><key>k</key><value>v</value></field_item></field_region>')
+        self.assertEqual(index.unread, {"doclang": 1, "group": 3, "key": 1, "value": 1})
+        self.assertEqual(self.index("<text>a<br/>b</text>").unread, {"br": 1})
+        self.assertEqual(self.index("<group>\n <text>a</text>\n</group><group/>").unread, {})
+
+    def test_entities_of_its_own_are_refused_and_other_starts_are_read(self):
+        doctype = '<!DOCTYPE doclang [<!ENTITY a "b">]>'
+        for start in (doctype, f'<?xml version="1.0"?>\n<!-- x -->\n{doctype}'):
+            with self.assertRaisesRegex(Unreadable, "entities"):
+                self.index("<text>&a;</text>", start)
+        for start in ('<?xml version="1.0" encoding="UTF-8"?>\n', f"<!-- {doctype} -->", "\ufeff"):
+            self.assertEqual(self.index("<text>a</text>", start).elements[0].text, "a")
+
+    def test_a_wrong_location_is_no_reason_not_to_read(self):
+        self.assertEqual(self.read('<text><location value="1"/>a</text>'), [("text", "a", 1, 1, None)])
+
+
 if __name__ == "__main__":
     unittest.main()
