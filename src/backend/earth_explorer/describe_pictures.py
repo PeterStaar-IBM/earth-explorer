@@ -235,7 +235,7 @@ def finish(context: Any, results: list[dict[str, Any]]) -> None:
             continue
         if result.get("unreadable"):
             unreadable.append(result["number"])
-        element = next(each for each in context.index.elements if each.kind == "picture" and each.number == result["number"])
+        element = context.index.numbered("picture", result["number"])
         found = Found(result["text"], [evidence.picture_evidence(context.index, context.path, element.handle, images=images)], position, "inferred") if result["text"] else None
         described.append(Proposed("picture", result["number"], result["text"], found, result.get("reason")))
     notes = choose(context.index, images, context.request)[1]

@@ -16,6 +16,7 @@ from earth_explorer import evidence, extract_metadata
 from earth_explorer.analysis_calls import StepFailed, Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.analysis_results import Found
+from earth_explorer.archive_editor import HEADING, fixed
 from earth_explorer.contents import parents
 from earth_explorer.document_edits import Proposed, save
 from earth_explorer.document_index import DocumentIndex, Element, Span
@@ -113,13 +114,17 @@ def title_place(index: DocumentIndex, headings: Sequence[Element]) -> int | None
 
 
 def settled(headings: Sequence[Element], title: int | None, wanted: Sequence[int]) -> tuple[list[int], dict[int, str]]:
-    """The levels as the rules have them, and for each that is not the wanted one, why."""
+    """The levels as the rules have them, and for each that is not the wanted one, why. The heading of a form keeps its own:
+    it is counted, and those after it go on from it."""
     levels: list[int] = []
     why: dict[int, str] = {}
     rules = by_numbers(headings)
     for place, (heading, level) in enumerate(zip(headings, wanted)):
         if place == title:
             levels.append(1 if (heading.level or 1) == 1 or level == 1 else 2)
+            continue
+        if fixed(heading, HEADING):
+            levels.append(heading.level or 1)
             continue
         # A 1 that can't be is no mistake to ask again for: it means the top.
         level = asked = max(2, min(level, DEEPEST))

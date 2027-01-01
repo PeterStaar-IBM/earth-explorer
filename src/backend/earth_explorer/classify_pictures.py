@@ -126,7 +126,6 @@ async def run(context: Any, unit: Unit) -> dict[str, Any]:
 
 
 def finish(context: Any, results: list[dict[str, Any]]) -> None:
-    pictures = {element.number: element for element in context.index.elements if element.kind == "picture"}
     proposed, unreadable, images = [], [], read_images(context.path, context.index.elements)
     for position, result in enumerate(results, 1):
         if result["stage"] == CHECK:
@@ -134,7 +133,7 @@ def finish(context: Any, results: list[dict[str, Any]]) -> None:
         if result.get("unreadable"):
             unreadable += result["numbers"]
         for number in result["numbers"]:
-            found = Found(result["class"], [evidence.picture_evidence(context.index, context.path, pictures[number].handle, images=images)], position, "inferred") \
+            found = Found(result["class"], [evidence.picture_evidence(context.index, context.path, context.index.numbered("picture", number).handle, images=images)], position, "inferred") \
                 if result["class"] else None
             proposed.append(Proposed(CLASS, number, result["class"], found, result.get("reason")))
     notes = choose(context.index, images, context.request)[1]

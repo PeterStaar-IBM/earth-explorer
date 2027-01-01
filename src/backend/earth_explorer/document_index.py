@@ -131,17 +131,30 @@ class DocumentIndex:
         for element in self.elements:
             if element.item:
                 self.by_item.setdefault(element.item, []).append(element)
+        self.in_contents = [element for element in self.elements if element.kind == "heading" and element.body]
+        # The pictures and tables with a number, each with all its parts.
+        self.by_number: dict[tuple[str, int], list[Element]] = {}
+        for element in self.elements:
+            if element.number:
+                self.by_number.setdefault((element.kind, element.number), []).append(element)
 
     def body(self) -> Iterator[Element]:
         return (element for element in self.elements if element.body)
 
     def headings(self) -> list[Element]:
         """All headings, in their order: Library.outline gives a model only the first 60."""
-        return [element for element in self.elements if element.kind == "heading" and element.body]
+        return list(self.in_contents)
 
     def table(self, number: int) -> list[Element]:
         """The parts of a table: more than one when it goes on over a page."""
-        return [element for element in self.elements if element.kind == "table" and element.number == number]
+        return list(self.by_number.get(("table", number), ()))
+
+    def numbered(self, kind: str, number: int) -> Element | None:
+        """The picture, the table or the heading with this number. A table that goes on over a page is the part where it
+        starts. The headings are those of the running text, counted from 1."""
+        if kind == "heading":
+            return self.in_contents[number - 1] if 1 <= number <= len(self.in_contents) else None
+        return next(iter(self.by_number.get((kind, number), ())), None)
 
     def at(self, handle: Any) -> tuple[Element, Cell | None]:
         """The element that a handle names, and the cell, if it names one."""

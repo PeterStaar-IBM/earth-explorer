@@ -61,13 +61,8 @@ def same(one: str | int | None, other: str | int | None) -> bool:
 
 
 def element_of(index: DocumentIndex, kind: str, number: int) -> Element | None:
-    """The picture, the table or the heading with this number. A table that goes on over a page has its description at its
-    start. The headings are those of the running text, counted from 1."""
-    if kind == HEADING:
-        headings = index.headings()
-        return headings[number - 1] if 1 <= number <= len(headings) else None
-    kind = OF.get(kind, kind)
-    return next((element for element in index.elements if element.kind == kind and element.number == number), None)
+    """What an edit of this kind changes: the class of picture 3 is in picture 3, and a table has its description at its start."""
+    return index.numbered(OF.get(kind, kind), number)
 
 
 def said(element: Element, kind: str) -> str | int | None:

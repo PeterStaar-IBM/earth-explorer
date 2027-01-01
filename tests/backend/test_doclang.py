@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from PIL import Image as Picture
 
-from earth_explorer import archive_editor, doclang_io, document_index
+from earth_explorer import archive_editor, doclang_io, document_index, repair_headings
 from earth_explorer.archive_editor import Edit, NotEdited
 from earth_explorer.converter import ConversionError, extract_original, file_name_of, original_in
 from earth_explorer.doclang_io import Archive, Unreadable
@@ -301,7 +301,10 @@ class EditTest(Folder):
 
     def test_the_heading_of_a_form_keeps_its_level_and_its_number(self):
         source = self.document('<doclang version="0.11"><heading>A</heading><field_region><field_heading level="2">F</field_heading></field_region><heading level="2">B</heading></doclang>')
-        self.assertEqual([each.text for each in document_index.build(source).headings()], ["A", "F", "B"])
+        headings = document_index.build(source).headings()
+        self.assertEqual([each.text for each in headings], ["A", "F", "B"])
+        # The repair of headings leaves it too, and the one after it goes on from it.
+        self.assertEqual(repair_headings.settled(headings, 0, [1, 5, 4]), ([1, 2, 3], {2: "It can be at most one level below “F”."}))
         with self.assertRaisesRegex(NotEdited, "heading of a form"):
             self.change(source, Edit("heading", 2, 2, 3))
         self.assertIn('<heading level="3">B', self.markup_of(self.change(source, Edit("heading", 3, 2, 3))))
@@ -377,6 +380,17 @@ class IndexTest(Folder):
         index = self.index('<heading>A</heading><heading><layer value="furniture"/>H</heading><text>x</text>')
         self.assertEqual([(each.text, index.section_of(each)) for each in index.elements], [("A", []), ("H", []), ("x", [])])
         self.assertEqual([each.text for each in index.headings()], ["A"])
+
+    def test_pictures_and_tables_by_their_number(self):
+        table = '<table><thread thread_id="1"/><fcel/>{}<nl/></table>'
+        index = self.index(f'<picture/>{table.format("a")}<page_break/>{table.format("b")}<table><fcel/><picture/>c<nl/></table><picture/>')
+        for kind in ("picture", "table"):
+            numbers = {each.number for each in index.elements if each.kind == kind and each.number}
+            self.assertEqual(numbers, set(range(1, len(numbers) + 1)))
+            for number in numbers:
+                self.assertIs(index.numbered(kind, number), next(each for each in index.elements if (each.kind, each.number) == (kind, number)))
+        self.assertEqual([[cell.text for cell in part.cells] for part in index.table(1)], [["a"], ["b"]])
+        self.assertEqual((index.numbered("picture", 9), index.numbered("heading", 1), index.numbered("heading", 0), index.table(9)), (None, None, None, []))
 
     def test_words_that_no_element_has_are_counted(self):
         index = self.index('loose<group>x<!-- c -->y<text>t</text>z</group><group><!-- a > b --></group><field_region><field_item><key>k</key><value>v</value></field_item></field_region>')
