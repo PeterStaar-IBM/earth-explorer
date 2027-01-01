@@ -1,6 +1,6 @@
 // A job in the chat: its overview with Start and Cancel, then one line that follows it, and one line at its end.
 // The card asks the backend once a second while the job scans, and every 2 seconds after that, until it ends.
-const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText } = (() => {
+const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText, regionsText } = (() => {
   const SCANNING_MS = 1000;
   const WAITING_MS = 2000;
   // After a question to the backend that failed.
@@ -36,7 +36,11 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
 
   // "Retry 3 documents · up to 24 requests"
   // steps: those that put documents together, and failed themselves.
-  function retryLabel({ documents, steps = 0, calls }) {
+  function retryLabel({ documents, steps = 0, calls, task = false }) {
+    if (task) {
+      // What is left of the limits of a task, never more.
+      return `Retry · ${callsText(calls)}`;
+    }
     const what = [...(documents || !steps ? [plural(documents, ["document", "documents"])] : []), ...(steps ? [plural(steps, ["step", "steps"])] : [])];
     return `Retry ${what.join(" and ")} · ${callsText(calls)}`;
   }
@@ -65,6 +69,23 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
     return [`from ${used.toLocaleString("en")} of ${plural(read, ["document", "documents"])}`,
       ...(failed ? [`${failed.toLocaleString("en")} could not be read`] : []),
       ...(leftOut ? [`${plural(leftOut, ["sentence", "sentences"])} left out`] : [])].join(", ");
+  }
+
+  // "3 places in Iceland, 2 in Italy", for a task of an agent that made a table.
+  function regionsText({ regions = [] }) {
+    return regions.map(({ region, places }, at) => `${at ? places.toLocaleString("en") : plural(places, ["place", "places"])} in ${region}`).join(", ");
+  }
+
+  // The end of a task that an agent did by itself.
+  function taskEnd(job) {
+    const made = job.overview?.made;
+    const item = `/jobs show ${job.number} says why.`;
+    if (job.state === "done") {
+      return made?.table ? `The table “${made.title}” is ready: ${regionsText(made)}.${made.note ? ` ${made.note}` : ""}`
+        : `${job.title}: nothing was found, so no table was made.`;
+    }
+    return job.state === "stopped" ? `Job #${job.number} stopped. ${job.message ? `${job.message} ` : ""}/jobs resume ${job.number} goes on with what is left.`
+      : `${job.title}: it could not be finished, and no table was made. ${item}`;
   }
 
   // The end of a job that read documents with a model: "Extract references · Basins: 25 of 27 documents done, 2 failed."
@@ -128,6 +149,9 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
     if (job.progress?.unit === "steps" && job.started && ["done", "done_with_errors", "failed", "stopped"].includes(job.state)) {
       return analysisEnd(job);
     }
+    if (job.kind === "agent_task" && job.started && ["done", "failed", "stopped"].includes(job.state)) {
+      return taskEnd(job);
+    }
     if (job.look_first && job.message === "Nothing to do.") {
       return `${job.title}: there is nothing to read. /jobs show ${job.number} says why.`;
     }
@@ -174,7 +198,10 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
   }
 
   // The table or document that a job made, to open it: also a table that was saved with a click.
-  function madeBy({ progress }) {
+  function madeBy({ progress, overview }) {
+    if (overview?.made?.available) {
+      return { kind: "table", reference: overview.made.table };
+    }
     const { output, results } = progress ?? {};
     const [table] = results?.tables ?? [];
     return output?.available ? output : !output && table ? { kind: "table", reference: table.table } : null;
@@ -183,10 +210,11 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
   const STATES = { scanning: "scanning", waiting_for_start: "waits for Start", running: "running" };
 
   // onOpen(reference, kind): opens the table or document that the job made.
+  // onGlobe(reference): puts the places of its table on the globe.
   // onEnd(job): once, when the job has ended, such as to show its documents in a view that is open.
   // onLibrary: shows the Library, from the link at the end of a job that added documents.
   // restored: a card of a saved session. A job that ended before says so again, without a new entry in the session.
-  function createJobCard({ bubble, call, number, record, onShow, onOpen = null, onLibrary = null, onEnd = () => {}, restored = false }) {
+  function createJobCard({ bubble, call, number, record, onShow, onOpen = null, onGlobe = null, onLibrary = null, onEnd = () => {}, restored = false }) {
     bubble.classList.add("job-card");
     // The job as it is now, and how it ended. They are drawn again; the sessions under them stay, with what is open.
     const head = create("div", "job-card-head");
@@ -239,7 +267,7 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
 
     // The documents that the job made or changed belong to this session, as for web pages that a model read.
     async function recordAssets(job) {
-      const made = job.progress?.output;
+      const made = job.progress?.output ?? job.overview?.made;
       if (made?.id) {
         await record({ type: "asset", action: made.version > 1 ? "updated" : "created", id: made.id, version: made.version, title: made.title,
           ...(made.kind === "document" ? { document: true } : {}) });
@@ -268,7 +296,8 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
       end.replaceChildren(
         create("p", `job-end${failed ? " failed" : job.state === "done" ? " ok" : ""}`,
           create("span", "job-mark", failed ? "!" : job.state === "done" ? "✓" : "–"), " ", text),
-        ...(made && onOpen ? [create("div", "form-actions", button(made.kind === "table" ? "Open table" : "Open document", "", () => onOpen(made.reference, made.kind)))] : []),
+        ...(made && onOpen ? [create("div", "form-actions", button(made.kind === "table" ? "Open table" : "Open document", "", () => onOpen(made.reference, made.kind)),
+          ...(job.overview?.made && onGlobe ? [button("Show on the globe", "secondary", () => onGlobe(made.reference))] : []))] : []),
         create("div", "job-card-links",
           ...(added && onLibrary ? [button("Show in Library", "text-button", () => onLibrary())] : []),
           button(job.progress?.results ? "Show the results" : "Details", "text-button", () => onShow(number)),
@@ -305,7 +334,7 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
           parts.push(create("p", "form-error", problem));
         }
         parts.push(create("div", "form-actions",
-          button(job.look_first ? "Show the documents" : "Show the files", "secondary", () => onShow(number)),
+          button(job.kind === "agent_task" ? "Details" : job.look_first ? "Show the documents" : "Show the files", "secondary", () => onShow(number)),
           button("Cancel", "secondary", () => act("cancel", job)),
           problem ? button("Look again", "", () => act("look_again", job)) : button("Start", "", () => act("start", job))));
         noteOverview(job);
@@ -359,9 +388,9 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
     return { stop: () => clearTimeout(timer), follow };
   }
 
-  return { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText };
+  return { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText, regionsText };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText };
+  module.exports = { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText, regionsText };
 }

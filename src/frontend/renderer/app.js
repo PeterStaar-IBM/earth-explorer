@@ -800,6 +800,13 @@ async function boot() {
     session.changeMap({ markers });
   }
 
+  // A table that a background task made, when somebody asks to see it.
+  function showTable(reference) {
+    leftView.moved();
+    layout.showView("globe");
+    showRows(active, reference).catch(showError);
+  }
+
   // A bar of a chart in the chat was clicked: the globe shows its rows, or all rows again.
   function showChartRows(session, chart, selection, view) {
     leftView.moved();
@@ -875,6 +882,7 @@ async function boot() {
       record: (entry) => conversation.record(entry),
       onShow: showJob,
       onOpen: (reference, kind) => (kind === "table" ? openTable : openDocument)(reference),
+      onGlobe: showTable,
       onLibrary: showLibrary,
       onEnd: refreshLibrary,
     });
@@ -1075,6 +1083,7 @@ async function boot() {
     onOpenItem: (item) => openDocument(item.asset),
     onOpenDocument: openDocument,
     onOpenTable: (reference) => openTable(reference),
+    onShowTable: showTable,
     // Titles, metadata or tables changed.
     onDecided: refreshLibrary,
     onChange: followJob,

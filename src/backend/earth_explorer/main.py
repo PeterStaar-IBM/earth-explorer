@@ -23,6 +23,7 @@ except ImportError:
 from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, classify_pictures, classify_types
 from earth_explorer import agents, document_edits, document_metadata, extract_metadata
 from earth_explorer import describe_pictures, describe_tables, extract_rows, gather_metrics, job_names, job_sessions, models, paths, repair_headings, services, speed, summarize, tools
+from earth_explorer import agent_task_jobs
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
@@ -87,10 +88,13 @@ async def lifespan(app: FastAPI):
                      describe_tables, repair_headings):
             analysis_operations.install(each.OPERATION)
         app.state.analysis = AnalysisJobs(app.state.assets, app.state.toolbox.library)
+        # With the places and the pace of the chat: Nominatim gets one request a second from both together.
+        app.state.tasks = agent_task_jobs.install(app.state.assets, app.state.toolbox, pace=app.state.geocoder.pace,
+                                                  headers={name: headers[name] for name in ("Accept", "User-Agent")})
         app.state.jobs = Jobs(catalogue, [app.state.library_add.kind, app.state.library_reconvert.kind,
-                                          app.state.analysis.kind], speed.SpeedFile(), job_names.name_for, slots)
-        app.state.analysis.jobs = app.state.toolbox.jobs = app.state.jobs
-        app.state.toolbox.analysis = app.state.analysis
+                                          app.state.analysis.kind, app.state.tasks.kind], speed.SpeedFile(), job_names.name_for, slots)
+        app.state.analysis.jobs = app.state.tasks.jobs = app.state.toolbox.jobs = app.state.jobs
+        app.state.toolbox.analysis, app.state.toolbox.tasks = app.state.analysis, app.state.tasks
         # Downloads and originals of jobs that ended before this start go to the trash.
         app.state.library_add.tidy(app.state.jobs)
         app.state.jobs.start_runner()
@@ -575,6 +579,15 @@ def prepare_analysis(request: Request, payload: dict[str, Any]) -> dict[str, Any
     number = request.app.state.analysis.prepare(
         request.app.state.jobs, payload.get("request"), "jobs", payload.get("request_id"),
         session if isinstance(session, str) else None)
+    return {"result": {"job": number}}
+
+
+@app.post("/api/jobs/task")
+def prepare_task(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """The form in Jobs for a task that an agent does by itself: {"request_id", "request", "session"}."""
+    session = payload.get("session")
+    number = request.app.state.tasks.prepare(
+        request.app.state.jobs, payload.get("request"), "jobs", payload.get("request_id"), session if isinstance(session, str) else None)
     return {"result": {"job": number}}
 
 

@@ -69,7 +69,7 @@ BUILT_IN = {agent.id: agent for agent in (
     ),
     Agent(
         "geo", "Geo", "Finds places and things on the map, measures, and shows results on the globe.", "geo.v1", Grant(
-            ("catalogue", "geo.search", "geo.calculate", "wikidata", "tables.read", "tables.edit", "charts", "globe", "jobs.read",
+            ("catalogue", "geo.search", "geo.calculate", "wikidata", "tables.read", "tables.edit", "charts", "globe", "geo.background", "jobs.read",
              "navigation"),
             grants=frozenset({SAVE_TABLES})),
     ),

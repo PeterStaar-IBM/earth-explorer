@@ -76,6 +76,8 @@ MAX_RETRY_DELAY = 60
 # Tools that change something without a button: when the answer ends (Question.edits). An answer that prepares a job
 # changes nothing with them, whichever of the two came first.
 DIRECT_CHANGES = ("edit_document_metadata",)
+# Tools that make a job, which waits for Start.
+PREPARES = ("prepare_analysis_job", "prepare_agent_task")
 
 Notify = Callable[[dict[str, Any]], None]
 Outcome = tuple[dict[str, Any], str]
@@ -109,7 +111,7 @@ class Question:
         return self.permissions is None or self.permissions.allows(name)
 
     def asked_for(self, names: list[str]) -> None:
-        self.background = self.background or any(name == "prepare_analysis_job" and self.may_call(name) for name in names)
+        self.background = self.background or any(name in PREPARES and self.may_call(name) for name in names)
 
 
 @dataclass(frozen=True)
@@ -186,6 +188,8 @@ class Toolbox:
         self.jobs: Any = None
         # The jobs that ask models about documents (analysis_jobs.py), set by the backend when it starts.
         self.analysis: Any = None
+        # The tasks that agents do in the background (agent_task_jobs.py), set by the backend when it starts.
+        self.tasks: Any = None
         # The collections (collection_store.py), set by the backend when it starts.
         self.collections: Any = None
         # The worker process that converts PDFs (workers.py), shared with the jobs; set by the backend.
@@ -828,9 +832,8 @@ async def show_place(box: Toolbox, arguments: dict[str, Any], notify: Notify) ->
     return content, f"Showing {found[0]['display_name']}"
 
 
-async def find_features(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
-    title = text_argument(arguments, "title")
-    tags = arguments.get("tags")
+def tag_filters(tags: Any) -> str:
+    """The tags as Overpass takes them."""
     if not isinstance(tags, dict) or not 1 <= len(tags) <= 5:
         raise ToolError('tags must have 1 to 5 OpenStreetMap tags, such as {"aeroway": "aerodrome"}.')
     filters = ""
@@ -838,6 +841,19 @@ async def find_features(box: Toolbox, arguments: dict[str, Any], notify: Notify)
         if not re.fullmatch(r"[\w:-]{1,64}", key) or not isinstance(value, str) or len(value) > MAX_TEXT_LENGTH:
             raise ToolError(f"The tag {key} is not valid. Use text for the key and the value.")
         filters += f"[{quoted(key)}]" if value in ("", "*") else f"[{quoted(key)}={quoted(value)}]"
+    return filters
+
+
+def overpass_area(area: dict[str, Any]) -> int | None:
+    """Overpass gives areas their own IDs, based on the relation or way."""
+    offset = {"relation": 3_600_000_000, "way": 2_400_000_000}.get(area["osm_type"])
+    return offset + area["osm_id"] if offset and area["osm_id"] else None
+
+
+async def find_features(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    title = text_argument(arguments, "title")
+    tags = arguments.get("tags")
+    filters = tag_filters(tags)
 
     refresh = arguments.get("refresh") is True
     wanted_tags = {key: value or "*" for key, value in tags.items()}
@@ -867,10 +883,8 @@ async def find_features(box: Toolbox, arguments: dict[str, Any], notify: Notify)
             # Search the other areas, and tell the model which ones are missing.
             problems.append(f"{name}: {error}")
             continue
-        # Overpass gives areas their own IDs, based on the relation or way.
-        offset = {"relation": 3_600_000_000, "way": 2_400_000_000}.get(area["osm_type"])
-        if offset:
-            areas[offset + area["osm_id"]] = area
+        if identifier := overpass_area(area):
+            areas[identifier] = area
     if not areas:
         raise ToolError(" ".join(problems) or "This area can't be searched. Use a country, state, district or city.")
 
@@ -2257,6 +2271,33 @@ async def prepare_analysis_job(box: Toolbox, arguments: dict[str, Any], _notify:
     }, f"Job #{number}: {job['title']}"
 
 
+async def prepare_agent_task(box: Toolbox, arguments: dict[str, Any], _notify: Notify, question: Question | None,
+                             call_id: str | None) -> Outcome:
+    """Makes a task for an agent that works by itself, after the user's Start. The app shows its overview in the chat."""
+    if box.jobs is None or question is None:
+        raise ToolError("Background jobs are not available.")
+    number = await asyncio.to_thread(partial(
+        box.tasks.prepare, box.jobs, arguments, "chat", question.request_id, question.session, call_id, question.model, question.permissions,
+        question.agent))
+    job = await asyncio.to_thread(box.jobs.read, number)
+    return {
+        "prepared_job": {"job": number, "job_id": job["id"]}, "done_by": job["overview"]["agent"]["title"], "state": job["state"].replace("_", " "),
+        "note": "The chat shows the overview of the job, with Start and Cancel. Nothing is looked up until the user clicks Start. Say in one "
+                "sentence what the job will do, and don't do its work yourself.",
+    }, f"Job #{number}: {job['title']}"
+
+
+def task_properties(_box: Toolbox, _allowed: Permissions | None) -> dict[str, Any]:
+    texts = {"type": "string"}
+    return {
+        "subject": {**texts, "description": "The kind of place, in the plural, such as 'geothermal power plants'"},
+        "regions": {"type": "array", "items": texts, "description": "2 to 4 regions with a border, such as ['Iceland', 'Tuscany, Italy']"},
+        "table": {**texts, "description": "The asset_id of a saved table with such places and their positions, when the user has one"},
+        "title": {**texts, "description": "A name for the table that it makes, when the user gives one"},
+        "no_lookups": {"type": "boolean", "description": "true when the user says that only the saved table may be used, or that nothing may be looked up"},
+    }
+
+
 def analysis_properties(_box: Toolbox, allowed: Permissions | None) -> dict[str, Any]:
     """What prepare_analysis_job takes, with the operations of this version that the question may prepare."""
     offered = [each for each in analysis_operations.OPERATIONS.values() if allowed is None or allowed.prepares(each.name)]
@@ -2798,6 +2839,16 @@ TOOLS = {tool.name: tool for tool in (
         {}, ("scope", "operation"), (), prepare_analysis_job,
         offered=lambda box: box.analysis is not None and bool(analysis_operations.OPERATIONS),
         live_properties=analysis_properties, asks=True,
+        effect="proposes",
+    ),
+    Tool(
+        "prepare_agent_task", "Prepare a comparison of regions",
+        "Prepares a background job in which an agent compares places in some regions. It waits for Start.",
+        "Prepare a background job that compares places of one kind in 2 to 4 regions, and makes one table of them that can be shown on the globe. "
+        "Use it when the user asks for that in the background, or as a job. The user sees an overview with the sources and the limits, and starts it "
+        "there. Nothing is looked up before. Don't search yourself for the same question.",
+        {}, ("subject", "regions"), (), prepare_agent_task,
+        offered=lambda box: box.tasks is not None, live_properties=task_properties, asks=True,
         effect="proposes",
     ),
     Tool(

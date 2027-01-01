@@ -87,3 +87,13 @@ The backend writes them (`src/backend/earth_explorer/job_sessions.py`): a reques
 | `no_answer` | A request that failed or was stopped: `outcome`, `code`, the `status` of the server and what it said in `body` |
 | `step_result` | What was kept of the step in `result`, or why it failed |
 | `finished` | The end of the attempt: `done`, `failed`, `stopped`, or `again` when it is tried again later |
+
+A task that an agent does by itself has one session too, with these entries besides:
+
+| Type | Content |
+| --- | --- |
+| `tool` | A tool that the model called: its `name`, the `arguments` as the model gave them, whether it `worked`, and the `result` |
+| `lookup` | A request to a service: the `service`, what was `asked`, the `outcome` and the `status` |
+| `made` | The `table` that it made, with the number of places in each of the `regions` |
+
+What its searches found is next to the session, in a folder with the same name: `r1.parquet`, `r2.parquet` and so on, and `saved.parquet` for the table that you gave. They are in no list of the app.

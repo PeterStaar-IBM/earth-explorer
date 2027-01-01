@@ -595,6 +595,45 @@ The passages behind a sentence. With `analysis_findings`, each sentence leads to
 | `finding_id` | What was found in the document |
 | `evidence_id` | The exact place |
 
+### `agent_tasks`
+
+A task that an agent does by itself (`agent_task_jobs.py`), one row for each job (migration 28). `origin`, `request_id`, `intent` and `executor` are unique together, so the same request finds its job again.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no` | Primary key, the job |
+| `origin`, `request_id`, `call_id` | As in `analysis_requests` |
+| `intent` | SHA-256 of what was asked for, without the agent |
+| `task`, `task_revision` | What it does (`agent_tasks.py`), and the revision that the overview was made with |
+| `request` | JSON: the subject, the regions, the table, the title, `no_lookups`, `dry_run`, and who asked |
+| `executor` | The agent that does it |
+| `chosen` | How it was chosen: `only` (no other can), `default` (nobody chose), `chat` or `jobs` (the form) |
+| `was_default` | 1 when a request without an agent got this one then. Such a request finds this job also when the default is another one later (index `agent_tasks_default`) |
+| `profile` | JSON with all that it runs with, which Start approves: instructions, tools, services with their addresses, the model, and the limits. Never a key |
+| `input` | JSON: the version of the saved table, its columns and its SHA-256. Empty without one |
+| `run` | Goes up with each Retry. The limits are for all runs together |
+| `outcome` | `published`, or `no_results` when there was nothing to put in a table |
+| `asset_id`, `number` | The table that it made |
+| `notes` | JSON: for each region the number of places, where they are from, and what was searched |
+
+### `agent_task_events`
+
+Everything that such a task did, in order (migration 28): written down before it starts, so the limits count it whatever happens next. What the model and its tools said is the conversation that Resume goes on with.
+
+| Column | Meaning |
+| --- | --- |
+| `event_no` | Primary key |
+| `job_no`, `run`, `generation` | The job, the run, and the attempt of its item |
+| `position`, `place` | The step, and which of the tools that its answer called |
+| `kind`, `name` | `model`, `tool` or `lookup`, and the name of the model, the tool or the service. Index `agent_task_events_by_job` counts them |
+| `identity` | SHA-256 of what was asked |
+| `started`, `ended` | When. Index `agent_task_events_open` finds those without an end at start, which become `uncertain` |
+| `outcome`, `code`, `status` | As in `analysis_calls`; also `refused`, for a tool call that was not allowed or not valid, and did nothing |
+| `seconds` | How long it took |
+| `reserved` | The tokens that a request could take, which count until the server says what it took |
+| `input_tokens`, `output_tokens` | What the server counted |
+| `result` | JSON: the message of the model, or what the tool answered |
+
 ## Jobs
 
 Background work of all kinds, such as adding a folder to the library. Written by `Jobs` (`jobs.py`). Each job waits for **Start** after its scan; see [the plan of the library](https://github.com/PeterStaar-IBM/earth-explorer/blob/main/.plans/completed/2026-12-25-library-add-v2.md), §5.

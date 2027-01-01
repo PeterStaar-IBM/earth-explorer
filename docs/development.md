@@ -166,3 +166,22 @@ An operation that reads a document in windows can have smaller ones for a model 
 | The others | None: they read a part of fixed size, one picture or one table | |
 
 These tests use a model that is made up and finds everything. Whether a real model finds as much in small windows was not measured.
+
+## Background tasks of an agent
+
+`agent_tasks.py` says what an agent can do by itself. On 1 January 2027 the first one, `compare_regions` by Geo, was compared with the same search written by hand: `power=plant` with `plant:source=geothermal` in Iceland and Italy, through the same job. The model was gpt-oss-20b in LM Studio, on a Mac with 64 GB.
+
+| | By hand | Agent, public servers | Agent, local copy of the map |
+| --- | --- | --- | --- |
+| Runs that made the table | 1 of 1 | 1 of 2 | 3 of 3 |
+| Places in Iceland and Italy | 11 and 24 | 11 and 24 | 11 and 24, each time |
+| With a link and a position | all 35 | all 35 | all 35 |
+| Requests to the model | 0 | 12 | 5, 7 and 16 |
+| Lookups | 4 | 12 | 6, 6 and 15 |
+| Time | 2 s | 95 s, of which 61 s waiting for Overpass | 10, 14 and 40 s |
+| Tokens | 0 | 23,251 | 6,703 to 34,141, on this computer |
+
+- The copy had all power plants of Iceland, but of Italy only the 24 geothermal ones, so a broad search there was easier than in reality.
+- A first run, before these numbers, used all 16 requests on guessed tags and made no table. Since then a search says which tags its places have, SQL can use the names of the tables, and each answer says how many requests are left.
+- In the run that failed, Overpass turned requests away and then refused connections. The agent made no table, and didn't say that there were no plants, but it used up its requests. Since then a service that doesn't answer two searches in a row stops the job, and Resume goes on with what is left.
+- **What it is for:** somebody who knows the tags is faster by hand. The agent finds the tags, and gives the same places with the same sources. One question and one small model are no proof for other questions. That was enough to add a second executor with a table as its source, which needs no lookups, and not more tasks.

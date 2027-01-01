@@ -6,7 +6,7 @@
 
 [Goals](#1-goals-and-examples) · [Baseline](#2-current-behavior-and-review-findings) · [Tools](#3-tool-groups-and-permissions) · [Profiles](#4-agent-profiles-and-session-settings) · [Limits](#5-model-context-and-output-limits) · [Navigation](#6-left-panel-navigation) · [Jobs](#7-background-job-selection-and-approval) · [Implementation](#8-implementation) · [Release checks](#9-release-checks) · [Review decisions](#10-decisions-from-claudes-review) · [Additional findings](#11-additional-findings-and-regression-cases)
 
-**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 8 are done; the other phases are open.
+**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 9 are done; the other phases are open.
 
 ## 1. Goals and examples
 
@@ -627,7 +627,7 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
 ### Phase 9. Run bounded exploratory jobs
 
-- [ ] **20. Define one geographic task and its approval contract.** Requires 19.
+- [x] **20. Define one geographic task and its approval contract.** Requires 19.
 
     1. Specify a pilot such as comparing geographic coverage across two approved regions and publishing one table. Define the objective, permitted input versions, required sources, applicable services, accepted output and failure conditions. Keep this job kind separate from structured document operations.
     2. Register `agent_task` with the existing [job runner](../../src/backend/earth_explorer/jobs.py#L118). Resolve exactly one Geo executor. Define its task-specific instructions, allowed arguments, read scope, destination and permitted writes. Exclude interactive navigation, direct map actions, nested jobs and management of other jobs.
@@ -635,7 +635,9 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — An invalid input or prohibited service is rejected. Preparing, refreshing and dry-running make no external investigation requests. One eligible executor needs no model-supplied agent argument.
 
-- [ ] **21a. Execute within the approved scope and limits.** Requires 20.
+    **Done, 1 January 2027** — `agent_tasks.py` has one task, `compare_regions`: a subject, 2 to 4 regions, and if there is one a saved table with positions. Only Geo can do it, so no agent is named. Job kind `agent_task`, apart from the document operations. The model chooses tags and conditions; the app copies the rows, so it can not make up a place. The overview gives the services with their addresses, the version of the table, the model and where it runs, and the limits: 16 requests, 24 tools, 24 lookups, 250,000 tokens, 30 minutes. Wrong requests make no job, and nothing goes out before Start, also not from Look again or a dry run (`test_agent_tasks.py`).
+
+- [x] **21a. Execute within the approved scope and limits.** Requires 20.
 
     1. Use the job-owned event loop, HTTP client and shared model slots. Give each job a private message history, approved instructions, scoped tools and immutable references. Keep the source chat’s transcript and current screen out of the task.
     2. Before every call or read, recheck input versions, resource scope, service availability, destination and remaining per-task limits. Reserve work durably before dispatch. Include repairs and retries in the approved maximum. Observe Stop, deadlines and current revocations between steps.
@@ -643,20 +645,26 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — Exhaust each budget independently. Attempt an off-scope table read, a nested job and a screen change. Disable a service during execution. Inspect actual requests, writes, cancelled calls and interactive model availability.
 
-- [ ] **21b. Checkpoint progress and recover after interruptions.** Requires 21a.
+    **Done, 1 January 2027** — `agent_task_jobs.py` and `agent_task_tools.py`. Each limit ends the work by itself in a test; another table, a nested job, a screen change, another region and an unknown tool do nothing. A service that is turned off stops the job before its next request. The chat answered while a task ran (checked in Electron; the shared slots for models are those of the earlier jobs, with their own tests). Added after the live pilot: a service that does not answer two searches in a row stops the job too.
+
+- [x] **21b. Checkpoint progress and recover after interruptions.** Requires 21a.
 
     1. Persist attempts, request identity, reservations, validated outputs, completed tool results and the next resumable position using existing job conventions. Use a new migration if required. Keep secrets out of records.
     2. Distinguish a request known to be unsent, a finished result, and work whose outcome is uncertain. Reuse completed results. Reconcile uncertain writes or require review before repeating them. Restore remaining budgets and approved permissions on restart.
 
     **Verify** — Interrupt before dispatch, after dispatch, after a completed result and during a Stop. Verify Resume and Retry never repeat a known successful effect or grant more work. Confirm that a revoked service stays blocked.
 
-- [ ] **22. Publish once and evaluate the pilot.** Requires 21b.
+    **Done, 1 January 2027** — Migration 28, `agent_tasks` and `agent_task_events`: everything is written down before it starts, and the conversation is made again from there. Tested: an end before sending, during a request, during a lookup, after an answer, during Stop, and after a power cut; what was answered is not asked again, and what nobody knows the end of stays counted. A service that is off stays blocked after a restart. Migrated on a copy of the real catalogue: 17 of 17 jobs readable, and nothing else changed.
+
+- [x] **22. Publish once and evaluate the pilot.** Requires 21b.
 
     1. Validate the final rows, coordinates, provenance and expected result type. Publish through the existing asset path with a durable receipt tied to the job. Link the saved version from Jobs and the job session.
     2. Offer a user-activated action to open the table or show it on the globe. Leave the active panel untouched on publication, notification and restore.
     3. Compare the pilot with a scripted geographic search on the same input. Record coverage, provenance, request counts, failure behavior, elapsed time and cost. Decide whether the pilot justifies adding another executor.
 
     **Verify** — Simulate interruption on each side of publication and receipt storage. Recover exactly one published version and one usable link. Confirm the result is attributable and the active view never moves automatically.
+
+    **Done, 1 January 2027** — One table through the existing path, tied to the item of the job: after a stop on either side of the receipt there is one version and one link. **Open table** and **Show on the globe** in the chat and in Jobs; in Electron the view stayed where it was when the job ended and after a restart. The pilot is compared with the same search by hand in `docs/development.md`: the same 35 places, slower and with more requests. Decision: a second executor for the same task, and no more tasks for now.
 
 Phase 9 can proceed after the first release without waiting for all document window conversions. One Geo executor demonstrates controlled background execution. It leaves automatic choice between agents for phase 10.
 

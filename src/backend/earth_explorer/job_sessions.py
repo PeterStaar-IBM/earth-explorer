@@ -1,5 +1,5 @@
-"""The session of each document in an analysis job: every request with its messages, every answer as it came, and what
-the app made of it.
+"""The session of each document in an analysis job, and of each task of an agent: every request with its messages, every answer as
+it came, and what the app made of it.
 
 One file for each, sessions/jobs/<UUID of the job>/<UUID of the document in the job>.jsonl, with one JSON entry for
 each line. That UUID is job_items.operation_id: Resume and Retry go on in the same file. An entry is written before the
@@ -89,8 +89,8 @@ def without_key(text: str, headers: dict[str, str]) -> str:
 def read(db: sqlite3.Connection, session_id: str) -> dict[str, Any]:
     """The entries of a session, in their order, and the document and the job that it belongs to."""
     row = FULL_ID.fullmatch(session_id) and db.execute(
-        "SELECT i.job_no, i.ordinal, j.job_id, coalesce(s.title, d.label) AS title, s.asset_id, s.number FROM job_items i JOIN jobs j USING (job_no) "
-        "JOIN document_analysis_items d USING (job_no, ordinal) LEFT JOIN analysis_sources s ON s.job_no = d.job_no "
+        "SELECT i.job_no, i.ordinal, j.job_id, coalesce(s.title, d.label, j.title) AS title, s.asset_id, s.number FROM job_items i JOIN jobs j USING (job_no) "
+        "LEFT JOIN document_analysis_items d USING (job_no, ordinal) LEFT JOIN analysis_sources s ON s.job_no = d.job_no "
         "AND s.position = d.position WHERE i.operation_id = ?", (session_id,)).fetchone()
     path = row and file_of(row["job_id"], session_id)
     if not path or not path.exists():

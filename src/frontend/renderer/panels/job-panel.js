@@ -174,7 +174,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
       create("span", `job-state ${mark}`, `${count.toLocaleString("en")} ${makes && mark === "needs_review" ? "waiting for you" : name}`)));
   }
 
-  function createJobPanel({ element, call, onOpenItem, onOpenDocument, onOpenTable, onDecided, onChange }) {
+  function createJobPanel({ element, call, onOpenItem, onOpenDocument, onOpenTable, onShowTable, onDecided, onChange }) {
     const list = element.querySelector(".card-list");
     const message = element.querySelector(".page-message");
     const filter = element.querySelector(".job-kind");
@@ -440,6 +440,15 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
 
     // What the job made of its documents, with the sentences and their places folded under it; or what it waits for.
     function outputLine(job) {
+      const made = job.overview?.made;
+      if (made) {
+        // A task of an agent. The table opens when somebody clicks: nothing moves by itself.
+        return [create("p", "job-output", ...(made.table ? ["Made: ", made.available
+          ? button(made.title, "text-button", () => onOpenTable(made.table)) : made.title, ` ${regionsText(made)}${made.available ? "" : " · in the trash"}`,
+          ...(made.available && onShowTable ? [" ", button("Show on the globe", "text-button", () => onShowTable(made.table))] : [])]
+          : ["Nothing was found, so no table was made."])),
+        ...(made.note ? [create("p", "model-detail", made.note)] : [])];
+      }
       const text = madeText(job.progress ?? {});
       if (!text) {
         return [];

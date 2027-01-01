@@ -52,6 +52,7 @@ GROUPS = {
     "wikidata": Group("Wikidata", ("search_wikidata", "query_wikidata")),
     "web": Group("Web", ("search_web", "read_webpage")),
     "globe": Group("Globe", ("show_place", "show_markers", "draw_circle", "clear_map")),
+    "geo.background": Group("Compare places in the background", ("prepare_agent_task",)),
     "jobs.read": Group("Read jobs", ("list_jobs",)),
     "jobs.manage": Group("Manage jobs", ("propose_job_action",)),
     "navigation": Group("Open views", ("show_view",)),

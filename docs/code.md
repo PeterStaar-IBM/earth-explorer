@@ -79,6 +79,10 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/analysis_tables.py` | The rows of the table that a job makes, and the click that makes it for a job that made none |
 | `src/backend/earth_explorer/analysis_jobs.py` | The jobs that ask a model about documents: the request and the versions that it means, the scan, the overview, the checks at Start, Resume and Retry, the steps of a document, and the progress |
 | `src/backend/earth_explorer/analysis_calls.py` | Their requests to a model: within what was approved, written down before they are sent, asked again when that helps, and the reasons to stop a job |
+| `src/backend/earth_explorer/agent_tasks.py` | What an agent can do by itself in the background, which agents can do it, and all that the user approves of it |
+| `src/backend/earth_explorer/agent_task_inputs.py` | The version of a saved table that such a task may read, checked before each thing that it does |
+| `src/backend/earth_explorer/agent_task_tools.py` | Its tools: the only way out to the approved services, its private tables, and the rows of the result |
+| `src/backend/earth_explorer/agent_task_jobs.py` | Its job: the same request once, the checks at Start, Resume and Retry, the turns of the model and its tools within the limits, and the one table |
 | `src/backend/earth_explorer/analysis_plan.py` | Whether their requests fit in their models: measured in the scan without sending them, and compared again before Start, Resume and Retry |
 | `src/backend/earth_explorer/analysis_progress.py` | How long the rest of such a job takes, from the times of its steps and how many run at once |
 | `src/backend/earth_explorer/document_metadata.py` | The title and metadata of documents (authors, year, countries, basins…) that a model or the user gives, never their content, with every change kept |
@@ -127,6 +131,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0025_heading_levels.sql` | The levels of headings among these changes |
 | `src/backend/earth_explorer/store/migrations/0026_picture_classes.sql` | The classes of pictures among these changes |
 | `src/backend/earth_explorer/store/migrations/0027_analysis_plans.sql` | What the overview of an analysis job compared with the limits of its models |
+| `src/backend/earth_explorer/store/migrations/0028_agent_tasks.sql` | The tasks that an agent does by itself, and everything that it did |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`

@@ -3,7 +3,7 @@
 import json
 import math
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Timer
@@ -179,8 +179,8 @@ def read_items(
 
 
 @contextmanager
-def sandbox(inputs: list[Path], folder: Path | None = None) -> Iterator[duckdb.DuckDBPyConnection]:
-    """A database with the inputs as tables t1, t2 and so on, for SQL from a model.
+def sandbox(inputs: list[Path], folder: Path | None = None, names: Sequence[str] = ()) -> Iterator[duckdb.DuckDBPyConnection]:
+    """A database with the inputs as tables t1, t2 and so on, for SQL from a model; also under their names, if they have some.
 
     Its queries can only see these tables: no other files, no network, and no changes to these settings.
     Only the folder can be written to, if there is one.
@@ -188,6 +188,8 @@ def sandbox(inputs: list[Path], folder: Path | None = None) -> Iterator[duckdb.D
     with connect(memory_limit="1GB", threads=4, temp_directory="") as database:
         for number, path in enumerate(inputs, 1):
             database.execute(f"CREATE TABLE t{number} AS FROM read_parquet(?)", [str(path)])
+        for number, name in enumerate(names, 1):
+            database.execute(f"CREATE OR REPLACE VIEW {quoted_name(name)} AS FROM t{number}")
         database.execute(DISTANCE_MACRO)
         if folder:
             database.execute(f"SET allowed_directories = [{quoted_text(str(folder))}]")
@@ -214,10 +216,10 @@ def single_select(sql: str) -> None:
         raise TableError("Use exactly one SELECT statement.")
 
 
-def run_query(sql: str, inputs: list[Path], folder: Path, preview: int) -> tuple[int, list[str], list[list[Any]]]:
+def run_query(sql: str, inputs: list[Path], folder: Path, preview: int, names: Sequence[str] = ()) -> tuple[int, list[str], list[list[Any]]]:
     """Runs one SELECT on the inputs, which are called t1, t2 and so on, and writes the result to the folder."""
     single_select(sql)
-    with sandbox(inputs, folder) as database:
+    with sandbox(inputs, folder, names) as database:
         database.execute(f"CREATE TABLE result AS\n{sql.strip().rstrip(';')}")
         total = database.execute("SELECT count(*) FROM result").fetchone()[0]
         if total > MAX_RESULT_ROWS:

@@ -132,6 +132,10 @@ class Step:
     session: JobSession | None = None
     # The images of its requests, by their data, with what the session says in their place.
     images: dict[str, str] = field(default_factory=dict)
+    # The tools that the model may call, as in chat completions. Only for a task of an agent (agent_task_jobs.py).
+    tools: list[dict[str, Any]] | None = None
+    # The tokens that its next request can take in all, as estimated before it is sent.
+    tokens: int = 0
 
 
 @dataclass
@@ -142,6 +146,8 @@ class Answer:
     input_tokens: int | None
     output_tokens: int | None
     cut_off: bool
+    # The tools that it calls, as the server sent them.
+    tool_calls: list[Any] = field(default_factory=list)
 
 
 def characters(messages: list[dict[str, Any]]) -> int:
@@ -241,6 +247,19 @@ class Caller:
         db.execute("UPDATE analysis_calls SET ended = ?, outcome = 'uncertain', code = 'app_stopped' WHERE ended IS NULL",
                    (now(),))
 
+    def tried(self, db: sqlite3.Connection, step: Step) -> int:
+        """How often this run asked for a step, without corrections."""
+        return db.execute(
+            "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
+            "AND repair = 0 AND outcome IS NOT 'limited'",
+            (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
+
+    def refused(self, db: sqlite3.Connection, step: Step) -> int:
+        """How often its server asked to wait."""
+        return db.execute(
+            "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
+            "AND outcome = 'limited'", (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
+
     # Asking
 
     @staticmethod
@@ -297,7 +316,7 @@ class Caller:
                    headers: dict[str, str], messages: list[dict[str, Any]], repair: bool) -> Answer:
         # How the model is loaded can have changed since the last request.
         await models.read_loaded(jobs.client, server, model)
-        limits, size = self.routes.limits(server, model, step.route.name), size_of(messages)
+        limits, size = self.routes.limits(server, model, step.route.name), size_of(messages, step.tools)
         # A repair has the last answer too, so it can be too long where the first request was not.
         plan = budget(limits, size, meter.correction((server, model)), needed=step.stage.output_tokens)
         if plan.state == "no_output":
@@ -305,7 +324,10 @@ class Caller:
             raise Halt(f"{plan.problem(f'“{step.stage.title}”', step.route.name)} Nothing more was sent. Resume goes on after that.")
         if not plan.possible:
             raise StepFailed(plan.problem(f"“{step.stage.title}”" + (" with a correction" if repair else ""), step.route.name), "too_large")
+        step.tokens = plan.input + step.stage.output_tokens
         body: dict[str, Any] = {"model": model, "messages": messages, "stream": False, limits.field: plan.output}
+        if step.tools:
+            body["tools"] = step.tools
         if step.route.level and models.EFFORTS[step.route.level]:
             body["reasoning_effort"] = models.EFFORTS[step.route.level]
         made: list[int] = []
@@ -364,7 +386,9 @@ class Caller:
                 tokens = [value if type(value := usage.get(name)) is int else None
                           for name in ("prompt_tokens", "completion_tokens")]
                 meter.add((server, model), size, tokens[0])
-                answer = Answer(text, made[0], seconds, *tokens, choice.get("finish_reason") == "length")
+                called = choice["message"].get("tool_calls") or []
+                answer = Answer(text, made[0], seconds, *tokens, choice.get("finish_reason") == "length",
+                                called if isinstance(called, list) else [])
             except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
                 await settle("invalid", "invalid", status)
                 raise await self.failed(jobs, step, endpoint, "invalid", f"{server.name} sent something that is no answer.") from None
@@ -372,6 +396,7 @@ class Caller:
             settled = True
             thought = choice["message"].get("reasoning_content") or choice["message"].get("reasoning")
             await self.note(jobs, step, "answer", call=made[0], text=said, **({"thinking": thought} if thought else {}),
+                            **({"tool_calls": answer.tool_calls} if answer.tool_calls else {}),
                             finish_reason=choice.get("finish_reason"), seconds=round(seconds, 2), input_tokens=tokens[0], output_tokens=tokens[1])
             return answer
         except ItemFailed as failure:
@@ -423,25 +448,13 @@ class Caller:
         self.trouble[key] = (code, count + 1 if last == code else 1)
         if self.trouble[key][1] >= SAME_FAILURES:
             return Halt(f"{reason} This happened {SAME_FAILURES} times in a row, so nothing more was sent. Resume tries again.")
-
-        def failures(db: sqlite3.Connection) -> int:
-            return db.execute(
-                "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
-                "AND repair = 0 AND outcome IS NOT 'limited'",
-                (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
-
-        count = await jobs.record(jobs.catalogue.write, failures)
+        count = await jobs.record(jobs.catalogue.write, lambda db: self.tried(db, step))
         if code == "refused" or count >= step.stage.tries:
             return StepFailed(reason, code)
         return ItemFailed(reason, code, after=RETRY_SECONDS * 3 ** max(0, count - 1))
 
     async def turned_away(self, jobs: Jobs, step: Step, endpoint: Endpoint, wait: float | None) -> Exception:
-        def refusals(db: sqlite3.Connection) -> int:
-            return db.execute(
-                "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
-                "AND outcome = 'limited'", (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
-
-        count = await jobs.record(jobs.catalogue.write, refusals)
+        count = await jobs.record(jobs.catalogue.write, lambda db: self.refused(db, step))
         seconds = max(1.0, wait if wait is not None else RETRY_SECONDS * 2 ** min(count - 1, 5))
         if seconds > LONGEST_WAIT or count > MOST_REFUSALS:
             return Halt(f"{endpoint.name} takes no more requests now" + (

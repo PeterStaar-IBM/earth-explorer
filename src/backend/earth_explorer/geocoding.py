@@ -3,6 +3,7 @@
 import asyncio
 import math
 import re
+import threading
 from time import monotonic
 from typing import Any
 
@@ -119,12 +120,25 @@ def importance_of(results: list[dict[str, Any]]) -> float:
     return value if type(value) in (int, float) else 0.0
 
 
+class Pace:
+    """One request a second at most, as Nominatim asks, for the chat and the jobs together: they have their own event loops."""
+
+    def __init__(self, seconds: float = 1.0) -> None:
+        self.seconds, self.lock, self.next = seconds, threading.Lock(), 0.0
+
+    async def turn(self) -> None:
+        with self.lock:
+            at = max(monotonic(), self.next)
+            self.next = at + self.seconds
+        await asyncio.sleep(max(0, at - monotonic()))
+
+
 class Geocoder:
-    def __init__(self, client: httpx.AsyncClient, cache: PlaceCache) -> None:
+    def __init__(self, client: httpx.AsyncClient, cache: PlaceCache, pace: Pace | None = None) -> None:
         self.client = client
         self.cache = cache
         self.nominatim_lock = asyncio.Lock()
-        self.next_nominatim_request = 0.0
+        self.pace = pace or Pace()
 
     def cached(self, url: str, q: str) -> list[dict[str, Any]] | None:
         results = self.cache.get(f"{url} {q.casefold()}")
@@ -142,8 +156,7 @@ class Geocoder:
             results = self.cached(url, q)
             if results is not None:
                 return results
-            await asyncio.sleep(max(0, self.next_nominatim_request - monotonic()))
-            self.next_nominatim_request = monotonic() + 1.0
+            await self.pace.turn()
             response = await fetch(self.client, "Nominatim", "GET", url, params={
                 "q": q, "format": "json", "limit": MAX_RESULTS, "polygon_geojson": 1, "extratags": 1,
                 "accept-language": "en",

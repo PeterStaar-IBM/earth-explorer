@@ -315,6 +315,19 @@ Ask "summarize this collection as a job: how do the papers read tables?", or cho
 
 A job that makes one table or document writes nothing when a document fails, and asks you: **Retry**, or **Write without 1 document**, which says so in the document. The same goes for a document that left the collection, or went to the trash, before the summary was saved: put it back and click **Retry**, which doesn't read it again, or write without it. When a later **Retry** does read it, the job makes a new version of the same table or document. If you changed it, or put it in the trash, the job makes a new one and leaves yours as it is.
 
+### Compare regions in the background
+
+Ask in the chat, such as "compare the geothermal power plants in Iceland and Italy in the background". An agent then works by itself: it chooses what to search for in each of 2 to 4 regions, and makes one table of all places with their region, position, link and source.
+
+- **You approve it first.** The overview says which agent does it, what it reads, where it looks things up, which model it asks and where that runs, and the most requests, lookups, tokens and minutes. Nothing goes out before **Start**.
+- **With a saved table** that has positions, it checks which of your places are on the map within 1 km (`confirmed_by`), and adds those that the table misses.
+- **The model can't make up a place.** It only says which rows of a search or of your table are the result. The app copies them.
+- **It can't do anything else:** no other tables or documents, no web pages, no other jobs, and it never changes what you see. When it ends, click **Open table** or **Show on the globe**.
+- **Stop, Resume and Retry** go on where it was. What succeeded is not asked again, and there is never more than you approved. When nothing is left, ask for a new job.
+- A service that you turn off in `/services` stops the job at once, and so does one that doesn't answer two searches in a row. Resume goes on with what is left, also later.
+
+The numbers are as complete as OpenStreetMap is there. Look at the tags that it searched: the session of the job has them.
+
 ## Sessions
 
 Each session has its own chat, memory and map. The name above the chat is the first question. Under it are the session's UUID, to give in the chat or to `/sessions`, and the model in use, with what its server says about it: its size and quantization, the runner, the longest context, its default temperature, and the thinking level. In the chat, a command that only opens a view, such as `/library`, is one grey line, and long paths are short (`~/…/GeoArabia/1996/Vol_1`): point at a command to see all of it.

@@ -35,8 +35,21 @@ const { createJobSession, createSessionList, sessionLine } = (() => {
       case "answer":
         return {
           title: `Answer ${entry.call}: ${entry.seconds} s, ${count(entry.input_tokens)} tokens in, ${count(entry.output_tokens)} out`,
-          texts: [...(entry.thinking ? [["thinking", entry.thinking]] : []), ["answer", entry.text]],
+          texts: [...(entry.thinking ? [["thinking", entry.thinking]] : []), ["answer", entry.text],
+            ...(entry.tool_calls ? [["tools", json(entry.tool_calls)]] : [])],
         };
+      case "tool":
+        return {
+          title: `${entry.name} ${entry.worked ? "answered" : `did not work: ${entry.result?.error ?? ""}`}`,
+          texts: [["asked", String(entry.arguments)], ["answer", json(entry.result)]],
+        };
+      case "lookup":
+        return {
+          title: `Looked up at ${entry.service}: ${entry.outcome}${entry.status ? ` (${entry.status})` : ""}`,
+          texts: [["asked", json(entry.asked)]],
+        };
+      case "made":
+        return { title: entry.table ? `Made the table “${entry.title}” (${entry.table})` : "Nothing was found, so no table was made", texts: [["regions", json(entry.regions)]] };
       case "check":
         return { title: entry.usable ? `Answer ${entry.call} was used` : `Answer ${entry.call} was not used: ${entry.reason}`, texts: [] };
       case "no_answer":

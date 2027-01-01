@@ -44,6 +44,7 @@ class TurnsTest(unittest.TestCase):
         self.addCleanup(self.assets.close)
         self.box = tools.Toolbox(mock.Mock(), mock.Mock(), self.assets)
         self.box.analysis = mock.Mock()
+        self.box.tasks = mock.Mock()
         for url in ("http://127.0.0.1:9/v1", "https://gateway.test/v1", "https://other.test/v1"):
             models.known_abilities[url, "m"] = {"chat": True, "modes": ["tools"], "thinking": {"options": ["off", "low"], "default": None}}
             self.addCleanup(models.known_abilities.pop, (url, "m"), None)

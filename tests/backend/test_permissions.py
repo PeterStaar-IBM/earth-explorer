@@ -43,6 +43,7 @@ class PermissionsTest(unittest.TestCase):
             analysis_operations.OPERATIONS[each.OPERATION.name] = each.OPERATION
         self.box = tools.Toolbox(mock.Mock(), mock.Mock(), self.assets)
         self.box.analysis = SimpleNamespace(prepare=mock.Mock(side_effect=AssertionError("prepared")))
+        self.box.tasks = mock.Mock()
         self.box.jobs = SimpleNamespace()
 
     def table(self, title):

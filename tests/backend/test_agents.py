@@ -96,6 +96,7 @@ class AgentsTest(unittest.TestCase):
     def test_a_prompt_names_only_what_the_agent_has(self):
         box = tools.Toolbox(mock.Mock(), mock.Mock(), mock.Mock())
         box.analysis = mock.Mock()
+        box.tasks = mock.Mock()
         for agent in agents.BUILT_IN.values():
             for grant in (agent.grant, tools.Grant(())):
                 allowed = box.permissions(grant)
@@ -147,6 +148,7 @@ class AgentsTest(unittest.TestCase):
         (self.file.parent / "models.yaml").write_text("models:\n  - { name: Gateway, url: 'https://gateway.test/v1', model: m }\n")
         box = tools.Toolbox(mock.Mock(), mock.Mock(), mock.Mock())
         box.analysis = mock.Mock()
+        box.tasks = mock.Mock()
         found = models.agents_overview(box, "Gateway")
         general, documents, _ = found["agents"]
         self.assertEqual((found["default"], general["now"]["model"], general["problems"]), ("general", "Gateway", []))

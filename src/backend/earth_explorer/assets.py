@@ -34,7 +34,7 @@ from uuid import uuid4
 
 import duckdb
 
-from earth_explorer import analysis_steps, document_metadata, paths
+from earth_explorer import agent_task_inputs, analysis_steps, document_metadata, paths
 from earth_explorer.editing import all_rows, checked_columns, checked_rows, current_columns, kind_of, schema, writer
 from earth_explorer.jobs import ItemFailed
 from earth_explorer.settings import AppError
@@ -699,6 +699,7 @@ class AssetStore:
         def change(db: sqlite3.Connection) -> None:
             if operation["job_item"]:
                 analysis_steps.check_publication(db, operation["job_item"])
+                agent_task_inputs.check_publication(db, operation["job_item"])
             key = (operation["asset_id"], operation["number"])
             db.execute("UPDATE versions SET state = 'live' WHERE asset_id = ? AND number = ?", key)
             # Also the title of a document, from its new version.
