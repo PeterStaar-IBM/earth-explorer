@@ -96,8 +96,10 @@ def file_name_of(original: dict[str, Any]) -> str:
     part = Path(original["part_path"])
     name = re.sub(r'[\x00-\x1f<>:"|?*]', "_", (original["name"] or "").replace("\\", "/").rpartition("/")[2]).strip(" .")
     name = name or part.name
-    ending = Path(name).suffix or part.suffix or mimetypes.guess_extension(original["mimetype"]) or ""
-    return f"{Path(name).stem[:150]}{ending}"
+    ending = part.suffix or mimetypes.guess_extension(original["mimetype"]) or ""
+    # Not by any dot: a paper can be called 2401.01234.
+    stem = name[:-len(ending)] if ending and name.lower().endswith(ending.lower()) else name
+    return f"{stem[:150]}{ending}"
 
 
 def extract_original(path: Path, folder: Path) -> Path:

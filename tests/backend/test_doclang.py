@@ -116,7 +116,8 @@ class OriginalTest(Folder):
                 ("../../evil.pdf", "source.pdf", "application/pdf", "evil.pdf"), ("C:\\x\\a.b.pdf", "source.pdf", "application/pdf", "a.b.pdf"),
                 ("..", "source.pdf", "application/pdf", "source.pdf"), ("a:b?\n.pdf", "source.pdf", "application/pdf", "a_b__.pdf"),
                 (None, "originals/x.docx", "", "x.docx"), ("report", "source.pdf", "application/pdf", "report.pdf"),
-                ("report", "original", "application/pdf", "report.pdf"), ("x" * 300 + ".pdf", "source.pdf", "application/pdf", "x" * 150 + ".pdf")):
+                ("report", "original", "application/pdf", "report.pdf"), ("2401.01234", "source.pdf", "application/pdf", "2401.01234.pdf"),
+                ("A.PDF", "source.pdf", "application/pdf", "A.pdf"), ("notes.v2", "original", "", "notes.v2"), ("x" * 300 + ".pdf", "source.pdf", "application/pdf", "x" * 150 + ".pdf")):
             with self.subTest(name=name):
                 self.assertEqual(file_name_of({"name": name, "part_path": part, "mimetype": kind}), expected)
 
