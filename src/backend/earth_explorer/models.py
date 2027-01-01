@@ -20,6 +20,7 @@ import httpx
 
 from earth_explorer import paths, screen_context, services
 from earth_explorer.model_slots import Endpoint, slots
+from earth_explorer.permissions import Permissions, asking
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
 from earth_explorer.tools import Question, Toolbox, save_edits
 from earth_explorer.trace import listening, trace_entry
@@ -1013,7 +1014,7 @@ async def run_tool(
     identifier, function = call["id"], call["function"]
     events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
     # Nothing is looked up for a call that won't run.
-    runs = not problem and (question is None or question.may_call(function["name"]))
+    runs = not problem and not toolbox.refusal(function["name"], function["arguments"], question)
     title, details = toolbox.describe(function["name"], function["arguments"]) if runs else (function["name"] or "Tool", "")
     yield {"tool": {
         "id": identifier, "name": function["name"], "title": title, "details": details,
@@ -1052,16 +1053,16 @@ async def run_tool(
                            **({"shown": True} if shown else {})}}
 
 
-def find_model(name: str, toolbox: Toolbox) -> tuple[Server, str, str | None, list[dict[str, Any]], int]:
-    """Returns the server, model, thinking level, tools and the minutes to keep the model loaded."""
+def find_model(name: str, toolbox: Toolbox) -> tuple[Server, str, str | None, Permissions, int]:
+    """Returns the server, model, thinking level, what it may do and the minutes to keep the model loaded."""
     document = read_document()[1]
     found = resolve(parse_document(document)[0], name)
     if not found:
         raise ModelError(f"{name} is no longer available. Type /model to choose another.")
     server, model = found
     abilities = known_abilities.get((server.url, model))
-    tools = toolbox.definitions() if not abilities or "tools" in abilities["modes"] else []
-    return server, model, saved_levels(document).get(name), tools, keep_loaded_minutes(document)
+    allowed = toolbox.permissions(can_call=not abilities or "tools" in abilities["modes"])
+    return server, model, saved_levels(document).get(name), allowed, keep_loaded_minutes(document)
 
 
 async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> AsyncIterator[dict[str, Any]]:
@@ -1069,7 +1070,8 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> Asy
 
     Only for Ollama. Other servers manage their memory themselves, and may charge for each request.
     """
-    server, model, level, tools, minutes = find_model(name, toolbox)
+    server, model, level, allowed, minutes = find_model(name, toolbox)
+    tools = toolbox.definitions(allowed)
     yield {"trace": trace_entry("system", prompt=system_prompt(), tools=tools)}
     if runs_in_ollama(server, model):
         asked = questions_asked
@@ -1110,11 +1112,11 @@ async def chat(
     """
     global questions_asked
     conversation = check_messages(messages)
-    server, model, level, tools, minutes = find_model(name, toolbox)
+    server, model, level, allowed, minutes = find_model(name, toolbox)
+    tools = toolbox.definitions(allowed)
     most_steps = tool_steps(read_document()[1])
     questions_asked += 1
-    offered = frozenset(tool["function"]["name"] for tool in tools)
-    question = Question(name, session, request_id or str(uuid4()), offered=offered)
+    question = Question(name, session, request_id or str(uuid4()), permissions=allowed)
     if not tools:
         # The session may have used tools before, with another model.
         conversation = [
@@ -1125,7 +1127,8 @@ async def chat(
     # The messages with images, and the text that replaces each in the conversation that the app keeps.
     shown: dict[int, str] = {}
     # Resolved once: every step of this answer has the same screen, and later navigation is for the next question.
-    screen_now = await asyncio.to_thread(screen_context.resolve, toolbox, screen)
+    with asking(allowed):
+        screen_now = await asyncio.to_thread(screen_context.resolve, toolbox, screen)
     note, question.subject = screen_now.note, screen_now.subject
     prompt = f"{system_prompt()}\n{note}" if note else system_prompt()
     history: list[dict[str, Any]] = [{"role": "system", "content": prompt}, *conversation]

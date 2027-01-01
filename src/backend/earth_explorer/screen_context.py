@@ -21,6 +21,7 @@ from typing import Any, Callable, Mapping
 from earth_explorer.assets import REFERENCE, STRUCTURED, UNSTRUCTURED, reference
 from earth_explorer.collection_store import FULL_ID
 from earth_explorer.jobs import STATES as JOB_STATES
+from earth_explorer.permissions import When, told
 from earth_explorer.settings import AppError
 from earth_explorer.tools import job_for_model, version_title
 
@@ -269,13 +270,14 @@ def collection_words(collection: dict[str, Any]) -> str:
             f"{plural(collection['documents'], 'document')}, {plural(collection['tables'], 'table')})")
 
 
-NO_COLLECTION = ("No collection is selected: if the user says \"this collection\", ask which one they mean, or "
-                 "use list_collections and ask.")
+def no_collection() -> str:
+    return told("No collection is selected: if the user says \"this collection\", ask which one they mean.",
+                When("list_collections", "list_collections gives their names."))
 
 
 def collections_list(_box: Any, clean: dict[str, Any]) -> ScreenContext:
     topic = f", only those with the topic {quoted(clean['topic'])}" if "topic" in clean else ""
-    return made(clean, RESOLVED, f"the user is browsing the list of collections{topic}. {NO_COLLECTION}")
+    return made(clean, RESOLVED, f"the user is browsing the list of collections{topic}. {no_collection()}")
 
 
 def collections_detail(box: Any, clean: dict[str, Any]) -> ScreenContext:
@@ -285,7 +287,7 @@ def collections_detail(box: Any, clean: dict[str, Any]) -> ScreenContext:
                     "says \"this collection\", say so and ask which one they mean.", "collection not found")
     editing = " and editing its name, description or topics (not saved yet)" if clean["mode"] == "edit" else ""
     return made(clean, RESOLVED, f"the user is viewing the {collection_words(collection)}{editing}. \"This "
-                "collection\" means this one: use its collection_id, or the scope on_screen for a job, unless the user names another collection.",
+                f"{told('collection" means this one: use its collection_id,', When('prepare_analysis_job', 'or the scope on_screen for a job,'), 'unless the user names another collection.')}",
                 collection_id=collection["id"])
 
 
@@ -295,7 +297,7 @@ def library_list(box: Any, clean: dict[str, Any]) -> ScreenContext:
         found = live_collection(box, clean["collection_id"])
         if found is None:
             return made(clean, MISSING, "the user is browsing the library, filtered by a collection that is no longer "
-                        f"there. {NO_COLLECTION}", "collection not found")
+                        f"there. {no_collection()}", "collection not found")
         words.append(f"only the members of the {collection_words(found)}")
         subject["collection_id"] = found["id"]
     if "search" in clean:
@@ -339,8 +341,8 @@ def library_document(box: Any, clean: dict[str, Any]) -> ScreenContext:
     document = reference(asset, version)
     pages = f", {version['pages']} pages" if version.get("pages") else ""
     note = (f"the user is reading the document {quoted(version_title(asset, version))} (document_id {document}{pages}). "
-            "\"This document\", \"the current document\" or \"it\" without another name mean this one: read it with "
-            "read_document.")
+            "\"This document\", \"the current document\" or \"it\" without another name mean this one"
+            f"{told(When('read_document', ': read it with read_document'))}.")
     shown_part = clean.get("part")
     if not shown_part:
         # How it is read, so that the original pages and the converted text can be told apart (Codex's review, R5).
@@ -352,7 +354,7 @@ def library_document(box: Any, clean: dict[str, Any]) -> ScreenContext:
     if not has_part(box, asset, version, kind, number):
         return made(clean, PARTIAL, note, f"{kind} not found", document=document)
     note += (f" The user is looking at {kind} {number} of this document, on its own: \"this {kind}\" or \"it\" mean "
-             f"that one. Look at it with read_document and {kind} {number}.")
+             f"{told('that one.', When('read_document', f'Look at it with read_document and {kind} {number}.'))}")
     return made(clean, RESOLVED, note, document=document, part=f"{kind} {number}")
 
 
@@ -362,7 +364,7 @@ def assets_list(box: Any, clean: dict[str, Any]) -> ScreenContext:
         found = live_collection(box, clean["collection_id"])
         if found is None:
             return made(clean, MISSING, "the user is browsing the saved tables, filtered by a collection that is no "
-                        f"longer there. {NO_COLLECTION}", "collection not found")
+                        f"longer there. {no_collection()}", "collection not found")
         words.append(f"only those of the {collection_words(found)}")
         subject["collection_id"] = found["id"]
     if "search" in clean:
@@ -379,8 +381,8 @@ def assets_table(box: Any, clean: dict[str, Any]) -> ScreenContext:
     asset, version = found
     table = reference(asset, version)
     return made(clean, RESOLVED, f"the user sees the table {quoted(asset['title'])} (asset_id {table}, "
-                f"{version['rows']:,} rows). \"This table\" or \"it\" without another name mean this one: read it with "
-                "query_tables.", asset=table)
+                f"{version['rows']:,} rows). \"This table\" or \"it\" without another name mean this one"
+                f"{told(When('query_tables', ': read it with query_tables'))}.", asset=table)
 
 
 def jobs_list(_box: Any, clean: dict[str, Any]) -> ScreenContext:
@@ -404,7 +406,7 @@ def jobs_detail(box: Any, clean: dict[str, Any]) -> ScreenContext:
         changed = " The job changed since the user's view of it was drawn: what the user sees may be out of date."
     return made(clean, RESOLVED, f"the user is viewing job #{about['job']} {quoted(about['title'])} ({about['state']}, "
                 f"{about['done']:,} of {about['items']:,} items done, {about['failed']:,} failed).{items}{changed} "
-                "\"This job\" means this one: list_jobs with its number gives the details.", job=about["job"])
+                f"\"This job\" means this one{told(When('list_jobs', ': list_jobs with its number gives the details'))}.", job=about["job"])
 
 
 def globe_map(box: Any, clean: dict[str, Any]) -> ScreenContext:

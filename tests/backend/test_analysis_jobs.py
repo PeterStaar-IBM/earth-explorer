@@ -828,7 +828,10 @@ class ChatTest(AnalysisTest):
                          (["measure"], ["plain", "short"]))
         analysis_operations.OPERATIONS.clear()
         self.assertNotIn("prepare_analysis_job", self.box.available())
-        self.assertNotIn("prepare_analysis_job", [each["name"] for each in self.box.overview()["tools"]])
+        self.assertNotIn("prepare_analysis_job", [each["function"]["name"] for each in self.box.definitions()])
+        # The Tools view shows it, and says why it can't be used.
+        [shown] = [each for each in self.box.overview()["tools"] if each["name"] == "prepare_analysis_job"]
+        self.assertIn("nothing to use it for", shown["reason"])
 
     def test_a_question_makes_one_job_with_its_session(self):
         request, request_id = {"scope": {"documents": [self.document]}, "operation": "measure"}, str(uuid4())
@@ -865,7 +868,7 @@ class ChatTest(AnalysisTest):
         for each in (extract_metadata, classify_types, classify_documents, extract_rows, gather_metrics, summarize, classify_pictures,
                      describe_pictures, describe_tables, repair_headings):
             analysis_operations.install(each.OPERATION)
-        options = tools.analysis_properties(self.box)["options"]["properties"]
+        options = tools.analysis_properties(self.box, None)["options"]["properties"]
         self.assertLessEqual({"save", "overwrite", "fill_missing", "review"}, set(options["write"]["enum"]))
         self.assertEqual(len(options["write"]["enum"]), len(set(options["write"]["enum"])))
         scope = {"documents": [self.document]}

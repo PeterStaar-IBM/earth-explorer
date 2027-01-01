@@ -1,5 +1,5 @@
 // The Services and Tools views: what the app can use, with a switch for each.
-const { createServicePanel, createToolPanel, settingsScreen } = (() => {
+const { createServicePanel, createToolPanel, inGroups, settingsScreen } = (() => {
   function create(tag, className, text) {
     const node = document.createElement(tag);
     node.className = className;
@@ -21,7 +21,7 @@ const { createServicePanel, createToolPanel, settingsScreen } = (() => {
 
   // Loads a list, draws it as rows of the Library, and saves changes. The calls return the whole list. A row opens
   // a page of its own (detail-view.js): its bar with the switch, then what draw shows of it.
-  function createPanel({ element, call, method, waiting, key, idOf, row, draw, title, label }) {
+  function createPanel({ element, call, method, waiting, key, idOf, row, draw, title, label, arrange }) {
     const list = element.querySelector(".card-list");
     list.classList.add("document-rows");
     const message = element.querySelector(".page-message");
@@ -84,7 +84,7 @@ const { createServicePanel, createToolPanel, settingsScreen } = (() => {
         const data = await call(name, ...args);
         if (current === latest) {
           items = data[key];
-          list.replaceChildren(...items.map(drawRow));
+          list.replaceChildren(...(arrange ? arrange(data, drawRow) : items.map(drawRow)));
           if (opened) {
             open(opened);
           }
@@ -254,28 +254,46 @@ const { createServicePanel, createToolPanel, settingsScreen } = (() => {
     return line;
   }
 
+  function groupTitle(text) {
+    const title = create("div", "row-group-title");
+    title.append(create("h3", "", text));
+    return title;
+  }
+
+  // The rows of the tools below the names of their groups. A tool of two groups has a row in both, with one switch.
+  function inGroups({ groups, tools }, drawRow) {
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    return groups.flatMap((group) => [
+      groupTitle(group.title),
+      ...group.tools.filter((name) => byName.has(name)).map((name) => drawRow(byName.get(name))),
+    ]);
+  }
+
   // A row of a tool: on or off as its picture, what it does, and its switch. Below it, why it can't run.
   function toolRow(tool, update) {
-    const missing = tool.enabled && tool.missing.length;
+    const missing = tool.enabled && tool.reason;
     return {
       picture: labelPicture(tool.enabled ? (missing ? "!" : "✓") : "OFF",
         `job-mark ${tool.enabled ? (missing ? "failed" : "done") : "off"}`),
       line: tool.summary,
       tools: [createSwitch(`Use ${tool.title}`, tool.enabled, (enabled) => update("saveTool", tool.name, enabled))],
-      note: missing ? create("p", "form-error", `Not available: turn on ${tool.missing.join(" and ")} in /services.`) : null,
+      note: missing ? create("p", "form-error", `Not available: ${tool.reason}`) : null,
     };
   }
 
   // The page of a tool: what it does (in its bar), why it can't run, and in Details its inputs and the services it uses.
   function drawTool(tool) {
     const parts = [];
-    if (tool.enabled && tool.missing.length) {
-      parts.push(create("p", "form-error", `Not available: turn on ${tool.missing.join(" and ")} in /services.`));
+    if (tool.enabled && tool.reason) {
+      parts.push(create("p", "form-error", `Not available: ${tool.reason}`));
     }
     return [...parts, detailsBox({ open: true, rows: [
       ["Name", idValue(tool.name)],
       ["State", tool.enabled ? "on" : "off"],
+      ["Groups", tool.groups.join(", ")],
+      ["Effect", tool.effect],
       ["Inputs", tool.inputs.join(", ") || "none"],
+      ...tool.withheld.map(({ input, about }) => ["Not allowed", `${input}: ${about}`]),
       ["Uses", tool.services.join(", ") || "no online service"],
     ] })];
   }
@@ -289,12 +307,13 @@ const { createServicePanel, createToolPanel, settingsScreen } = (() => {
     createToolPanel: ({ element, call }) => createPanel({
       element, call, method: "tools", waiting: "", key: "tools", draw: drawTool,
       idOf: (tool) => tool.name, title: (tool) => tool.title, label: "All tools",
-      row: toolRow,
+      row: toolRow, arrange: inGroups,
     }),
+    inGroups,
     settingsScreen,
   };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { settingsScreen };
+  module.exports = { inGroups, settingsScreen };
 }

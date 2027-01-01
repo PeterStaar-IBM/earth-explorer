@@ -10,10 +10,17 @@ from unittest import mock
 
 import httpx
 from earth_explorer import models
+from earth_explorer.permissions import Permissions
 
 
 class Toolbox:
-    def definitions(self):
+    def permissions(self, **_options):
+        return Permissions(frozenset({"read_document"}))
+
+    def refusal(self, *_call):
+        return None
+
+    def definitions(self, _allowed):
         return [{"type": "function", "function": {"name": "read_document", "parameters": {"type": "object"}}}]
 
     def describe(self, _name, _arguments):

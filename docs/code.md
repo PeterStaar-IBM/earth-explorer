@@ -34,6 +34,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/models.py` | The chat models, `models.yaml`, the model of each task, and an answer with its tool steps |
 | `src/backend/earth_explorer/screen_context.py` | What is open left of the chat: checks the payload of each view, looks its references up exactly, and writes the note for the model and the `screen` entry of the session log |
 | `src/backend/earth_explorer/services.py` | The online services and `services.yaml` |
+| `src/backend/earth_explorer/permissions.py` | What one question may do: the groups of tools, what some of their arguments need, and advice that is only given to who may use the tools it names |
 | `src/backend/earth_explorer/tools.py` | The tools for chat models |
 | `src/backend/earth_explorer/trace.py` | Reports the requests to services, for the session log |
 | `src/backend/earth_explorer/assets.py` | Saves and reads tables and documents, so that a crash never leaves half a version; the trash |

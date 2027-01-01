@@ -26,6 +26,7 @@ from earth_explorer.analysis_progress import Piece
 from earth_explorer.document_index import DocumentIndex, Unreadable
 from earth_explorer.job_sessions import JobSession, file_of
 from earth_explorer.jobs import OPEN_ITEMS, Item, ItemFailed, Jobs, Kind, add_item, change_job
+from earth_explorer.permissions import When, told
 from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
 from earth_explorer.store.sources import origin_number
@@ -328,7 +329,7 @@ class AnalysisJobs:
             row = db.execute("SELECT name FROM collections WHERE collection_id = ? AND state = 'live'",
                              (scope["collection_id"],)).fetchone()
             if not row:
-                raise AppError("There is no collection with this ID. list_collections shows them.")
+                raise AppError(told("There is no collection with this ID.", When("list_collections", "list_collections shows them.")))
             return row["name"]
         if len(scope["documents"]) > 1:
             return f"{len(scope['documents'])} documents"

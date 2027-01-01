@@ -6,7 +6,7 @@
 
 [Goals](#1-goals-and-examples) · [Baseline](#2-current-behavior-and-review-findings) · [Tools](#3-tool-groups-and-permissions) · [Profiles](#4-agent-profiles-and-session-settings) · [Limits](#5-model-context-and-output-limits) · [Navigation](#6-left-panel-navigation) · [Jobs](#7-background-job-selection-and-approval) · [Implementation](#8-implementation) · [Release checks](#9-release-checks) · [Review decisions](#10-decisions-from-claudes-review) · [Additional findings](#11-additional-findings-and-regression-cases)
 
-**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phase 0 is done; the other phases are open.
+**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 and 1 are done; the other phases are open.
 
 ## 1. Goals and examples
 
@@ -356,14 +356,16 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
 ### Phase 1. Group tools and enforce permissions
 
-- [ ] **01. Describe every tool and its effects.** Requires 02a, 03a.
+- [x] **01. Describe every tool and its effects.** Requires 02a, 03a.
 
     1. Extend [Tool](../../src/backend/earth_explorer/tools.py#L102) in the existing registry with ordered group membership, applicable modes, service needs, proposal behavior and argument-dependent effects. Describe the current 25 tools first. Reserve navigation for step 15.
     2. Implement group expansion and name-based deduplication in registry order. Check for missing classifications, invalid references and conflicting entries. Generate the global overview from the registry.
 
     **Verify** — With default switches General still gets all 25 current tools. `search_wikidata` belongs to two groups and appears once in the model schema. The matrix in §3 accounts for each name.
 
-- [ ] **02b. Resolve tools, operations, arguments and hints together.** Requires 01, 02a.
+    **Done, 1 January 2027** — The groups are in `permissions.py`, and each `Tool` has its effect, modes, resources and the grants of its arguments. Tests: `test_permissions.py`.
+
+- [x] **02b. Resolve tools, operations, arguments and hints together.** Requires 01, 02a.
 
     1. Build an immutable per-question permission record from profile grants, exclusions, execution mode, model support, resource scope, switches and service availability. Record why requested capabilities were excluded. Start with General and test synthetic restricted grants.
     2. Extend the dispatch gate from 02a to inspect argument effects and referenced versions before lookups or writes. A caller cannot gain an omitted permission by naming a tool, using an alias, supplying a replacement ID or accessing another asset indirectly.
@@ -371,19 +373,25 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — Test allowed document export and forbidden query export or replacement with the same profile. Verify that restricted tables cannot be read indirectly. Scan application guidance for unavailable dependencies while preserving a quoted document that mentions another tool.
 
-- [ ] **03b. Generate schemas from effective permissions.** Requires 02b, 03a.
+    **Done, 1 January 2027** — `Permissions` is made once for a question, by `Toolbox.permissions`, and `Toolbox.refusal` checks each call before anything is looked up. Advice that names a tool is a `When`. A test reads the source and fails if a function names a tool outside one. Under a resource scope, only tools that declare which arguments hold references can be used, so far `query_tables` and `read_document`. The system prompt is still the same for all: its advice follows with the profiles in 10a. Tests: `test_permissions.py`.
+
+- [x] **03b. Generate schemas from effective permissions.** Requires 02b, 03a.
 
     1. Generate each function definition from allowed arguments. Remove forbidden keys, related examples and invalid required-field references. Restrict analysis operations and option unions to those the caller may prepare.
     2. Use the same constraints during dispatch. Omit `prepare_analysis_job` if no operation remains. Preserve per-operation validation for fields shared by multiple operations. Keep schemas isolated between concurrent requests.
 
     **Verify** — Compare advertised definitions and actual dispatch for the same fixtures. For every hidden argument, issue a fabricated call and assert zero side effects. Verify read-only `query_tables` and a single-operation job schema.
 
-- [ ] **04. Expose grouped tools and exclusion reasons.** Requires 03b.
+    **Done, 1 January 2027** — Definitions and dispatch use the same `Permissions`. A forbidden argument that is null, empty or false is ignored, because some models fill in every argument. Tests: `test_permissions.py`.
+
+- [x] **04. Expose grouped tools and exclusion reasons.** Requires 03b.
 
     1. Extend `/api/tools` and [service-panel.js](../../src/frontend/renderer/panels/service-panel.js#L257) to show grouped tools, actual parameters, permissions and reasons for unavailable actions. Distinguish profile access from a service being offline or globally disabled.
     2. Keep one global switch per tool across all appearances. Refresh after model, profile or service changes. Correct the existing step count and operation list in [tools.md](../../docs/tools.md).
 
     **Verify** — Toggle a shared tool from either group and verify every occurrence and the next request agree. Ensure a missing service remains visible and an excluded tool cannot be enabled by a panel toggle.
+
+    **Done, 1 January 2027** — `/tools` has the groups, and a tool's page has its groups, effect, real inputs and the reason when it can't be used. A tool that has nothing to work with is now shown with its reason, where it was hidden. The view shows the agent's restrictions once agents can be chosen (12a). Tests: `test_permissions.py`. Checked in Electron: a tool in two groups switches in both.
 
 ### Phase 2. Resolve agents and preserve context
 

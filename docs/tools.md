@@ -2,7 +2,7 @@
 
 A **tool** is something a chat model can do, often with an online [service](services.md). You can turn each tool on or off; a model only gets the tools that are on, and a tool is off when a service that it needs is off.
 
-Type `/tools` to see what a model can do:
+Type `/tools` to see what a model can do. The tools are in groups, such as **Globe** or **Read documents**, and one that belongs to two groups is in both, with the same switch. Click a tool to see its inputs, what it changes, and why a model can't use it now:
 
 | Tool | What it does |
 | --- | --- |
@@ -25,7 +25,7 @@ Type `/tools` to see what a model can do:
 | `list_jobs` | Shows the background jobs, the documents they made, and why items failed. It only reads |
 | `edit_document_metadata` | Sets or removes the title and metadata of documents, never their content |
 | `propose_job_action` | Proposes to start, cancel, stop, resume or retry a job. Only you can do it |
-| `prepare_analysis_job` | Prepares a background job that asks a model about many documents. Only you can start it. So far it extracts metadata and references |
+| `prepare_analysis_job` | Prepares a background job that asks a model about many documents. Only you can start it. It can extract metadata and references, classify documents by type or with your labels, extract a table, gather values, summarize, classify and describe pictures, describe tables and repair headings |
 | `identify` | Tells what an ID is: a job, a collection, a document, a table or a session. It only reads |
 | `list_collections` | Shows the collections, with their descriptions and topics. It only reads |
 | `propose_collection_description` | Drafts the description and topics of a collection. Only you can save it |
@@ -34,8 +34,9 @@ Type `/tools` to see what a model can do:
 
 Good to know:
 
-- A model can take up to 10 steps for one question. The chat shows each tool it uses and what came out.
+- A model can take up to 100 steps for one question (`tool_steps` in `models.yaml`). The chat shows each tool it uses and what came out.
 - Click a result to fly to it, or **Source** to open its page in your browser.
+- **What a model may do is decided when you ask.** It only hears of the tools, inputs and operations that it may use, and the app refuses any other. A tool or service that you turn off stops at once. One that you turn on is for the next question.
 - More than 300 results are grouped into hexagons: the darker, the more results. Zoom in or click a hexagon to see single dots.
 - **Results are often incomplete.** Volunteers edit OpenStreetMap and Wikidata, and a search loads at most 100,000 results from OpenStreetMap or 2,000 from Wikidata.
 - The public Overpass server is often busy. The app waits and tries again up to three times.

@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from earth_explorer.permissions import When, told
 from earth_explorer.settings import AppError
 
 SCOPES = ("collection_id", "documents", "library")
@@ -318,7 +319,7 @@ def checked_scope(scope: Any, operation: Operation) -> dict[str, Any]:
     elif kind == "collection_id":
         value = value.strip().lower() if isinstance(value, str) else ""
         if not FULL_ID.fullmatch(value):
-            raise AppError("collection_id is the whole ID of a collection. list_collections shows it.")
+            raise AppError(told("collection_id is the whole ID of a collection.", When("list_collections", "list_collections shows it.")))
     elif kind == RESULTS:
         only(value, "results", ("job", "revision"))
         if type(value.get("job")) not in (int, str) or type(value.get("revision")) not in (int, type(None)):

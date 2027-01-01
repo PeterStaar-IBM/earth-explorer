@@ -44,7 +44,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | --- | --- | --- |
 | `GET /api/services` | – | The services, their addresses, whether they work, and whether a key is set (never the key). Docling in the app also has `presets` and `mlx`, as `GET /api/vlm-models` |
 | `POST /api/services/save` | `{"id": …, "enabled": …, "url": …, "key": …}` | Changes a service |
-| `GET /api/tools` | – | The tools, whether they are on, and the services they need |
+| `GET /api/tools` | – | The groups, and the tools: whether each is on, its groups, effect, inputs and services, and the `reason` when it can't be used now |
 | `POST /api/tools/save` | `{"name": …, "enabled": …}` | Turns a tool on or off |
 
 ### Assets (tables)

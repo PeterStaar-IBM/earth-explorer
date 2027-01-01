@@ -12,6 +12,7 @@ from unittest import mock
 
 import httpx
 from earth_explorer import models, services, tools
+from earth_explorer.permissions import Permissions
 
 CLEAR = {"name": "clear_map", "arguments": "{}"}
 
@@ -101,7 +102,7 @@ class ChatEndsTest(unittest.TestCase):
         self.assertTrue(any("clear" in event for event in events))
 
     def test_a_job_that_was_not_offered_does_not_discard_the_edits(self):
-        question = tools.Question("Test", None, "x", offered=frozenset({"edit_document_metadata"}))
+        question = tools.Question("Test", None, "x", permissions=Permissions(frozenset({"edit_document_metadata"})))
         question.asked_for(["prepare_analysis_job"])
         self.assertFalse(question.background)
 

@@ -18,6 +18,7 @@ from earth_explorer import models, paths
 from earth_explorer.assets import AssetStore, reference
 from earth_explorer.documents import DocumentError, Library
 from earth_explorer.main import document_picture
+from earth_explorer.permissions import Permissions
 from earth_explorer.settings import AppError
 
 IMAGE = "data:image/png;base64,iVBORw0KGgo="
@@ -96,7 +97,13 @@ class PictureTest(unittest.TestCase):
 class FakeToolbox:
     """A read_document that gives a picture."""
 
-    def definitions(self):
+    def permissions(self, **_options):
+        return Permissions(frozenset({"read_document"}))
+
+    def refusal(self, *_call):
+        return None
+
+    def definitions(self, _allowed):
         return [{"type": "function", "function": {"name": "read_document", "parameters": {"type": "object"}}}]
 
     def describe(self, _name, _arguments):

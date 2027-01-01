@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import httpx
@@ -34,6 +35,10 @@ from earth_explorer.editing import KINDS, checked_columns, checked_rows, edited
 from earth_explorer.geocoding import Geocoder, result_for
 from earth_explorer.jobs import STATES as JOB_STATES
 from earth_explorer.jobs import last_name
+from earth_explorer.permissions import (
+    CHAT, EFFECTS, EVERYTHING, EXPLORE, EXPORT_TABLES, GRANTS, GROUPS, SAVE_TABLES, Grant, Permissions, Text, When, asking, groups_of,
+    rendered, told,
+)
 from earth_explorer.settings import AppError
 from earth_explorer.tables import TableError, distance_km, run_query, with_tag_columns, write_table
 from earth_explorer.trace import fetch, report
@@ -95,11 +100,11 @@ class Question:
     edits: list[dict[str, Any]] = field(default_factory=list)
     # Changes that were refused because of the job. The model may still say that it made them.
     refused: int = 0
-    # The tools that this step of the answer may call: what the model was offered. None only outside the chat.
-    offered: frozenset[str] | None = None
+    # What this answer may do: the tools that the model was offered, and with which arguments. None only outside the chat.
+    permissions: Permissions | None = None
 
     def may_call(self, name: str) -> bool:
-        return self.offered is None or name in self.offered
+        return self.permissions is None or self.permissions.allows(name)
 
     def asked_for(self, names: list[str]) -> None:
         self.background = self.background or any(name == "prepare_analysis_job" and self.may_call(name) for name in names)
@@ -110,7 +115,8 @@ class Tool:
     name: str
     title: str
     summary: str
-    description: str
+    # Advice that names another tool is a When (permissions.py), here and in the properties.
+    description: Text
     properties: dict[str, Any]
     required: tuple[str, ...]
     # The tool needs one service from each group.
@@ -118,22 +124,37 @@ class Tool:
     run: Callable[["Toolbox", dict[str, Any], Notify], Awaitable[Outcome]]
     # Services that improve the results, but that the tool can do without.
     also: tuple[str, ...] = ()
+    # What it does besides answering: a key of permissions.EFFECTS.
+    effect: str = ""
+    # Arguments that do more than the tool itself, with the permission that each needs.
+    grants: Mapping[str, str] = field(default_factory=dict)
+    # Who can use it. A tool for EXPLORE reads only what its resources name.
+    modes: tuple[str, ...] = (CHAT,)
+    # The arguments with the references of what it reads.
+    resources: tuple[str, ...] = ()
     # Whether there is something to use it for now.
     offered: Callable[["Toolbox"], bool] = lambda box: True
-    # Its properties, when they depend on what the app has now.
-    live_properties: Callable[["Toolbox"], dict[str, Any]] | None = None
+    # Its properties, when they depend on what the app has now, or on the question.
+    live_properties: Callable[["Toolbox", Permissions | None], dict[str, Any]] | None = None
     # Called with the question and the ID of the call too.
     asks: bool = False
 
-    def definition_for(self, box: "Toolbox") -> dict[str, Any]:
+    def properties_for(self, box: "Toolbox", allowed: Permissions | None) -> dict[str, Any]:
+        """Its arguments, without those that this question may not give."""
+        known = self.live_properties(box, allowed) if self.live_properties else self.properties
+        return {name: rendered(about, allowed) for name, about in known.items()
+                if allowed is None or allowed.allows(f"{self.name}.{name}")}
+
+    def definition_for(self, box: "Toolbox", allowed: Permissions | None = None) -> dict[str, Any]:
+        properties = self.properties_for(box, allowed)
         return {
             "type": "function",
             "function": {
                 "name": self.name,
-                "description": self.description,
+                "description": rendered(self.description, allowed),
                 "parameters": {
-                    "type": "object", "required": list(self.required),
-                    "properties": self.live_properties(box) if self.live_properties else self.properties,
+                    "type": "object", "required": [name for name in self.required if name in properties],
+                    "properties": properties,
                 },
             },
         }
@@ -192,20 +213,88 @@ class Toolbox:
             if saved.get(name, {}).get("enabled", True) and not self.missing_services(tool) and tool.offered(self)
         }
 
-    def definitions(self) -> list[dict[str, Any]]:
-        return [tool.definition_for(self) for tool in self.available().values()]
-
-    def overview(self) -> dict[str, Any]:
+    def permissions(self, grant: Grant = EVERYTHING, mode: str = CHAT, can_call: bool = True,
+                    resources: frozenset[str] | None = None) -> Permissions:
+        """What a question may do now: what it is granted, as far as the app, the services and the model (can_call)
+        have it. Everything else is in excluded, with the reason."""
         saved = services.read_section("tools")
+        granted = grant.tools(TOOLS)
+        excluded = {}
+        for name, tool in TOOLS.items():
+            missing = self.missing_services(tool)
+            if name not in granted:
+                excluded[name] = "This agent doesn't have it."
+            elif mode not in tool.modes:
+                excluded[name] = "It is only for the chat."
+            elif not can_call:
+                excluded[name] = "The model can't use tools."
+            elif not saved.get(name, {}).get("enabled", True):
+                excluded[name] = "It is off in /tools."
+            elif missing:
+                excluded[name] = f"Turn on {' and '.join(missing)} in /services."
+            elif not tool.offered(self):
+                excluded[name] = "There is nothing to use it for now."
+            elif name == "prepare_analysis_job" and grant.operations is not None and not (
+                    grant.operations & set(analysis_operations.OPERATIONS)):
+                excluded[name] = "This agent has no operations for jobs."
+        withheld = {
+            name: frozenset(argument for argument, needed in tool.grants.items() if needed not in grant.grants)
+            for name, tool in TOOLS.items()
+        }
+        return Permissions(frozenset(TOOLS) - set(excluded), MappingProxyType(withheld), grant.operations, resources,
+                           MappingProxyType(excluded))
+
+    def refusal(self, name: str, arguments: str, question: Question | None) -> str | None:
+        """Why a question may not make this call, before anything of it is looked up. A model can call what it was not
+        offered, and give arguments that are not in the definition."""
+        allowed = question.permissions if question else None
+        if allowed is None:
+            return None
+        if not allowed.allows(name):
+            return f"The tool {name} is not available."
+        try:
+            values = self.parse(arguments)
+        except ToolError:
+            return None  # run says so.
+        forbidden = [argument for argument in values if values[argument] not in (None, "", False)
+                     and not allowed.allows(f"{name}.{argument}")]
+        if forbidden:
+            return f"{name} can't be used with {' and '.join(forbidden)} here. Nothing was done."
+        operation = values.get("operation")
+        if name == "prepare_analysis_job" and isinstance(operation, str) and not allowed.prepares(operation):
+            return f"The operation {operation[:80]} is not available. Nothing was prepared."
+        if allowed.resources is not None:
+            tool = TOOLS[name]
+            wanted = [item for argument in tool.resources
+                      for item in (values.get(argument) if isinstance(values.get(argument), list) else [values.get(argument)])]
+            if not tool.resources or any(str(item) not in allowed.resources for item in wanted if item is not None):
+                return "This is not among the documents and tables that may be read here."
+        return None
+
+    def definitions(self, allowed: Permissions | None = None) -> list[dict[str, Any]]:
+        """What the model is told of the tools that a question may use."""
+        allowed = allowed or self.permissions()
+        return [tool.definition_for(self, allowed) for name, tool in TOOLS.items() if allowed.allows(name)]
+
+    def overview(self, grant: Grant = EVERYTHING, can_call: bool = True) -> dict[str, Any]:
+        """Every tool, in its groups, and why it can't be used now. The switches are for all agents."""
+        saved = services.read_section("tools")
+        allowed = self.permissions(grant, can_call=can_call)
         return {
             "file": str(services.services_file()),
+            "groups": [{"id": name, "title": group.title, "tools": list(group.tools)} for name, group in GROUPS.items()],
             "tools": [{
                 "name": tool.name, "title": tool.title, "summary": tool.summary,
-                "inputs": list(tool.properties),
+                "groups": [GROUPS[group].title for group in groups_of(tool.name)],
+                "effect": EFFECTS[tool.effect],
+                "inputs": list(tool.properties_for(self, allowed)),
+                "withheld": [{"input": argument, "about": GRANTS[needed]} for argument, needed in tool.grants.items()
+                             if argument in allowed.withheld[tool.name]],
+                "reason": allowed.excluded.get(tool.name),
                 "services": [services.SERVICES[service].name for group in (*tool.needs, tool.also) for service in group],
                 "enabled": saved.get(tool.name, {}).get("enabled", True),
                 "missing": self.missing_services(tool),
-            } for tool in TOOLS.values() if tool.offered(self)],
+            } for tool in TOOLS.values()],
         }
 
     @staticmethod
@@ -280,8 +369,10 @@ class Toolbox:
         """Returns the answer for the model, a summary for the user, whether it worked, and an image (a data URL)
         for a model that can see images, such as a picture of a document. The image is not in the answer."""
         try:
-            # A model can call what it was not offered. What was offered can be switched off since.
-            tool = self.available().get(name) if question is None or question.may_call(name) else None
+            if refused := self.refusal(name, arguments, question):
+                raise ToolError(refused)
+            # What was offered can be switched off since.
+            tool = self.available().get(name)
             if not tool:
                 raise ToolError(f"The tool {name} is not available.")
             if question and question.background and name in DIRECT_CHANGES:
@@ -289,8 +380,9 @@ class Toolbox:
                 raise ToolError("This answer prepares a job, which waits for the user's Start. Nothing is changed directly "
                                 "in the same answer. If the user wants a direct change instead, they can ask for it next.")
             values = self.parse(arguments)
-            content, summary = await (tool.run(self, values, notify, question, call_id) if tool.asks else
-                                      tool.run(self, values, notify))
+            with asking(question.permissions if question else None):
+                content, summary = await (tool.run(self, values, notify, question, call_id) if tool.asks else
+                                          tool.run(self, values, notify))
         except AppError as error:
             return json.dumps({"error": str(error)}), str(error), False, None
         image = content.pop("image", None)
@@ -393,7 +485,7 @@ class Toolbox:
                 raise ToolError(f"Wikidata can't read this query. {problem[1] if problem else ''}".strip())
             if service == "wikidata" and response.status_code in (500, 504):
                 # Wikidata answers like this after a minute. Trying again would not help.
-                raise ToolError("This search is too large for Wikidata. Try find_features, or another area.")
+                raise ToolError(told("This search is too large for Wikidata.", When("find_features", "Try find_features."), "Try another area."))
             if response.status_code not in services.BUSY_STATUSES:
                 break
             if delay is None:
@@ -966,9 +1058,9 @@ async def show_markers(box: Toolbox, arguments: dict[str, Any], notify: Notify) 
     markers = await box.markers(wanted)
     shown = sum(item["lat"] is not None for entry in markers["sets"] for item in entry["items"])
     if not shown:
-        raise ToolError("There are no locations to show: a table needs the columns latitude and longitude, or a coordinate column, "
-                        "with values in them. Tell the user. If a column has addresses or names of places, offer to look them up "
-                        "with search_places.")
+        raise ToolError(told("There are no locations to show: a table needs the columns latitude and longitude, or a coordinate "
+                             "column, with values in them. Tell the user.",
+                             When("search_places", "If a column has addresses or names of places, offer to look them up with search_places.")))
     notify({"markers": {"keep": arguments.get("keep_existing") is True, **markers}})
     return {"markers_shown": shown}, f"{shown:,} {'marker' if shown == 1 else 'markers'} on the globe"
 
@@ -1024,8 +1116,8 @@ EDITS = ("add_rows", "update", "delete_where", "add_columns", "remove_columns", 
 async def edit_table(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
     found = box.assets.resolve(arguments.get("asset")) if isinstance(arguments.get("asset"), str) else None
     if found and found[0]["origin"]["type"] == "search":
-        raise ToolError("The results of a search can't be changed. Copy them first with query_tables, "
-                        "SELECT * FROM t1 and save_as, then edit the copy.")
+        raise ToolError(told("The results of a search can't be changed.",
+                             When("query_tables.save_as", "Copy them first with query_tables, SELECT * FROM t1 and save_as, then edit the copy.")))
     asset, version = box.assets.editable(arguments.get("asset"))
     changes = {name: arguments[name] for name in EDITS if arguments.get(name)}
     if not changes:
@@ -1063,7 +1155,7 @@ async def query_tables(box: Toolbox, arguments: dict[str, Any], _notify: Notify)
     found = [box.assets.resolve(item) for item in wanted]
     missing = [item for item, known in zip(wanted, found) if not known]
     if missing:
-        raise ToolError(f"There is no table called {', '.join(missing)}. Use list_assets to see them.")
+        raise ToolError(told(f"There is no table called {', '.join(missing)}.", When("list_assets", "Use list_assets to see them.")))
     title = text_argument(arguments, "save_as") if arguments.get("save_as") else None
     for asset, version in found:
         report_dataset("used", asset, version)
@@ -1104,7 +1196,7 @@ async def chart(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outc
     wanted = arguments.get("asset")
     found = box.assets.resolve(wanted) if isinstance(wanted, str) else None
     if not found:
-        raise ToolError(f"There is no table called {wanted}. Use list_assets to see them.")
+        raise ToolError(told(f"There is no table called {wanted}.", When("list_assets", "Use list_assets to see them.")))
     asset, version = found
     title = text_argument(arguments, "title") if arguments.get("title") else None
     try:
@@ -1271,8 +1363,9 @@ async def query_wikidata(box: Toolbox, arguments: dict[str, Any], notify: Notify
             **({"years": content["years"]} if "years" in content else {}),
             "asset_id": content["asset_id"], "found": content["found"], "columns": [column["name"] for column in page["columns"]],
             "rows": page["rows"], **({"searched": content["searched"]} if "searched" in content else {}),
-            "note": f"These are the first {len(page['rows'])} rows. Use query_tables or make_chart with the asset_id for more, "
-            "or create a table from them." if page["total"] > len(page["rows"]) else "These are all the rows.",
+            "note": told(f"These are the first {len(page['rows'])} rows.",
+                         When("query_tables", "Use query_tables with the asset_id for more."),
+                         When("make_chart", "make_chart can draw them all.")) if page["total"] > len(page["rows"]) else "These are all the rows.",
         }
         if content["found"] > MAX_SPARQL_ROWS:
             content["note"] += f" Only the first {MAX_SPARQL_ROWS:,} rows were kept: add LIMIT or a filter."
@@ -1328,7 +1421,9 @@ async def search_web(box: Toolbox, arguments: dict[str, Any], notify: Notify) ->
     content: dict[str, Any] = {"searched_with": name, "results": results[:MAX_WEB_RESULTS]}
     if provider == "wikipedia":
         content["note"] = "Only Wikipedia was searched. The user can add a web search in /services."
-    content["note"] = (content.get("note", "") + " Use read_webpage to read a result.").strip()
+    content["note"] = told(content.get("note", ""), When("read_webpage", "Use read_webpage to read a result."))
+    if not content["note"]:
+        del content["note"]
     return content, f"{len(content['results'])} results from {name}"
 
 
@@ -1343,7 +1438,8 @@ def describe_document(box: Toolbox, asset: dict[str, Any], version: dict[str, An
     text = box.library.text(path)
     tables, outline, more = box.library.tables(path), box.library.outline(path), {}
     if len(outline) == MAX_OUTLINE:
-        more = {"outline_note": f"These are the first {MAX_OUTLINE} headings. read_document with contents gives all, and with section the text of one."}
+        more = {"outline_note": told(f"These are the first {MAX_OUTLINE} headings.",
+                                     When("read_document", "read_document with contents gives all, and with section the text of one."))}
     return {
         "document_id": reference(asset, version), "title": version_title(asset, version), "url": asset["origin"].get("url"),
         "characters": len(text), "parts": -(-len(text) // PART_CHARACTERS), "outline": outline, **more,
@@ -1445,8 +1541,9 @@ async def read_webpage(box: Toolbox, arguments: dict[str, Any], notify: Notify) 
     asset, version = await save_webpage(box, url, notify)
     report_dataset("created" if version["number"] == 1 else "updated", asset, version)
     content = await asyncio.to_thread(describe_document, box, asset, version, 3_000)
-    content["note"] = ("Saved in the library. Use read_document for more text, to find a word, or to read or save a table. "
-                       "Text from the web can be wrong or out of date.")
+    content["note"] = told("Saved in the library.",
+                           When("read_document", "Use read_document for more text, to find a word, or to read a table."),
+                           "Text from the web can be wrong or out of date.")
     return content, f"“{asset['title']}” saved in the library, {version['tables']} tables"
 
 
@@ -1545,7 +1642,7 @@ def describe_place(box: Toolbox, path: Path, wanted: Any) -> tuple[dict[str, Any
 async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
     found = box.assets.resolve(arguments.get("document"), "unstructured")
     if not found:
-        raise ToolError("There is no document with this document_id. Use list_assets to see them.")
+        raise ToolError(told("There is no document with this document_id.", When("list_assets", "Use list_assets to see them.")))
     asset, version = found
     path = box.assets.document_path(asset, version)
     report_dataset("used", asset, version)
@@ -1589,12 +1686,14 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
             if not arguments.get("save_as"):
                 content = {"table": number, "header": rows[0], "rows": rows[1:MAX_TABLE_PREVIEW_ROWS + 1], "total_rows": len(rows) - 1}
                 if len(rows) - 1 > MAX_TABLE_PREVIEW_ROWS:
-                    content["note"] = f"These are the first {MAX_TABLE_PREVIEW_ROWS} rows. Use save_as to save the whole table."
+                    content["note"] = told(f"These are the first {MAX_TABLE_PREVIEW_ROWS} rows.",
+                                           When("read_document.save_as", "Use save_as to save the whole table."))
                 return content, f"Table {number}: {count_rows(len(rows) - 1)}"
             saved, saved_version, values = await save_document_table(box, asset, version, number, text_argument(arguments, "save_as"))
             report_dataset("created", saved, saved_version)
             content = {**describe_table_for_model(saved, saved_version), "first_rows": values[:10],
-                       "note": "Check the columns: cells that span rows or have notes may need cleaning with query_tables."}
+                       "note": told("Check the columns: cells that span rows or have notes may need cleaning.",
+                                    When("query_tables.replaces", "query_tables can do that, with replaces."))}
             return content, f"“{saved['title']}” saved, {count_rows(saved_version['rows'])}"
         text = await asyncio.to_thread(box.library.text, path)
         if arguments.get("find"):
@@ -1627,19 +1726,19 @@ def wanted_collection(box: Toolbox, arguments: dict[str, Any]) -> dict[str, Any]
         raise ToolError("Give collection (a name) or collection_id, not both.")
     if wanted_id is not None:
         if not isinstance(wanted_id, str) or not FULL_ID.fullmatch(wanted_id.strip().lower()):
-            raise ToolError("collection_id is the whole UUID of a collection, as list_collections gives it.")
+            raise ToolError(told("collection_id is the whole UUID of a collection.", When("list_collections", "list_collections gives it.")))
         found = box.collections.live(wanted_id.strip().lower())
         if found is None:
-            raise ToolError("There is no collection with this collection_id. Use list_collections to see them.")
+            raise ToolError(told("There is no collection with this collection_id.", When("list_collections", "Use list_collections to see them.")))
         return found
     if name is None:
         return None
     if not isinstance(name, str) or not name.strip():
-        raise ToolError("collection is the name of a collection. Use list_collections to see them.")
+        raise ToolError(told("collection is the name of a collection.", When("list_collections", "Use list_collections to see them.")))
     try:
         return box.collections.read(html.unescape(name))
     except AppError as error:
-        raise ToolError(f"{error} Use list_collections to see them.") from error
+        raise ToolError(told(str(error), When("list_collections", "Use list_collections to see them."))) from error
 
 
 async def list_assets(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
@@ -1677,7 +1776,7 @@ async def list_assets(box: Toolbox, arguments: dict[str, Any], _notify: Notify) 
     # A cursor belongs to its list: the next page of a collection needs the same collection (Codex's review, R4).
     scope = f", collection_id {chosen['id']}" if chosen else ""
     notes = [
-        f"There are more {name}: call list_assets with kind {name}{scope} and cursor {page['next_cursor']}."
+        told(f"There are more {name}:", When("list_assets", f"call list_assets with kind {name}{scope} and cursor {page['next_cursor']}."))
         for name, page in found.items() if page["has_more"]
     ]
     if notes:
@@ -1701,7 +1800,7 @@ async def list_collections(box: Toolbox, arguments: dict[str, Any], _notify: Not
         "documents": found["documents"], "tables": found["tables"],
     } for found in page["collections"]]}
     if page["has_more"]:
-        content["note"] = f"There are more: call list_collections with cursor {page['next_cursor']}."
+        content["note"] = told("There are more:", When("list_collections", f"call list_collections with cursor {page['next_cursor']}."))
     return content, f"{len(page['collections'])} {'collection' if len(page['collections']) == 1 else 'collections'}"
 
 
@@ -1843,7 +1942,7 @@ def found_job(box: Toolbox, reference: Any) -> int:
         box.jobs.read(number)
         return number
     except AppError as error:
-        raise ToolError(f"{error} list_jobs shows the jobs.") from error
+        raise ToolError(told(str(error), When("list_jobs", "list_jobs shows the jobs."))) from error
 
 
 def item_for_model(item: dict[str, Any], every: bool) -> dict[str, Any]:
@@ -1881,8 +1980,8 @@ async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) ->
         items = [item_for_model(item, which == "all") for item in page["items"]]
         content = {**job_for_model(job), f"{which}_items": items}
         if page["has_more"]:
-            content["note"] = (f"There are more items: call list_jobs with job {job['id']}, items {which} and cursor "
-                               f"{page['next_cursor']}.")
+            content["note"] = told("There are more items:", When("list_jobs", f"call list_jobs with job {job['id']}, items {which} and "
+                                                                                f"cursor {page['next_cursor']}."))
         return content, f"Job #{number}: {job['state'].replace('_', ' ')}"
     if kind is not None and not isinstance(kind, str):
         raise ToolError("kind is the kind of job, such as library_add.")
@@ -1891,7 +1990,8 @@ async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) ->
     content = {"jobs": [job_for_model(job) for job in page["jobs"]]}
     if page["has_more"]:
         same = "".join(f", {name} {value}" for name, value in (("kind", kind), ("state", state)) if value)
-        content["note"] = (f"There are older jobs: call list_jobs with the same filters{same} and cursor {page['next_cursor']}.")
+        content["note"] = told("There are older jobs:", When("list_jobs", f"call list_jobs with the same filters{same} and cursor "
+                                                                                f"{page['next_cursor']}."))
     return content, f"{len(page['jobs'])} {'job' if len(page['jobs']) == 1 else 'jobs'}"
 
 
@@ -1899,7 +1999,7 @@ async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) ->
 ID_TEXT = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f-]{0,28})?)(?:_v(\d+))?")
 
 
-def identified(box: Toolbox, wanted: str, question: Question | None = None) -> list[dict[str, Any]]:
+def identified(box: Toolbox, wanted: str) -> list[dict[str, Any]]:
     """Everything whose ID starts with wanted: jobs, collections, documents, tables and sessions."""
     text = wanted.strip().lower().lstrip("#")
     if text.isdigit() and len(text) <= 7 and box.jobs is not None:
@@ -1929,23 +2029,29 @@ def identified(box: Toolbox, wanted: str, question: Question | None = None) -> l
         if collection:
             found.append({"kind": "collection", "collection_id": collection["id"], "name": collection["name"],
                           "documents": collection["documents"], "tables": collection["tables"],
-                          "use": "list_assets with collection_id for its members; propose_collection_change to add or "
-                                 "remove members"})
+                          **use(When("list_assets", "list_assets with collection_id for its members."),
+                                When("propose_collection_change", "propose_collection_change to add or remove members."))})
     for asset_id in assets:
-        found.append(asset_found(box, asset_id, version, question))
+        found.append(asset_found(box, asset_id, version))
     found += [{"kind": "session", "session_id": row["session_id"], "title": row["title"], "started": row["created"]}
               for row in sessions]
     return found
 
 
+def use(*parts: When) -> dict[str, str]:
+    """What to do next with something that was found, if this question can."""
+    text = told(*parts)
+    return {"use": text} if text else {}
+
+
 def job_found(job: dict[str, Any]) -> dict[str, Any]:
     about = job_for_model(job)
     return {"kind": "job", "job_kind": about.pop("kind"), **about,
-            "use": "list_jobs with job and items all for the documents that it made; propose_collection_change with "
-                   "job to put them in a collection"}
+            **use(When("list_jobs", "list_jobs with job and items all for the documents that it made."),
+                  When("propose_collection_change", "propose_collection_change with job to put them in a collection."))}
 
 
-def asset_found(box: Toolbox, asset_id: str, version: int | None, question: Question | None = None) -> dict[str, Any]:
+def asset_found(box: Toolbox, asset_id: str, version: int | None) -> dict[str, Any]:
     with box.assets.catalogue.reading() as db:
         row = db.execute("SELECT kind, state, origin_type, current_number FROM assets WHERE asset_id = ?",
                          (asset_id,)).fetchone()
@@ -1957,23 +2063,23 @@ def asset_found(box: Toolbox, asset_id: str, version: int | None, question: Ques
         return {"kind": "table" if table else "document", "asset_uuid": asset_id, "state": "in the trash"}
     if row["origin_type"] == "collection":
         return {"kind": "collection description", "document_id": reference_text, "title": asset["title"],
-                "use": "read_document"}
+                **use(When("read_document", "read_document"))}
     if table:
         return {"kind": "table", "asset_id": reference_text, "title": asset["title"],
-                **({"use": "query_tables"} if question is None or question.may_call("query_tables") else {})}
+                **use(When("query_tables", "query_tables"))}
     return {"kind": "document", "document_id": reference_text, "title": asset["title"],
             **({"collections": [item["name"] for item in asset["collections"]]} if asset["collections"] else {}),
             **({"metadata": metadata_for_model(asset["metadata"])} if asset.get("metadata") else {}),
-            "use": "read_document; edit_document_metadata to change its title or metadata"}
+            **use(When("read_document", "read_document to read it."),
+                  When("edit_document_metadata", "edit_document_metadata to change its title or metadata."))}
 
 
-async def identify(box: Toolbox, arguments: dict[str, Any], _notify: Notify, question: Question | None = None,
-                   _call_id: str | None = None) -> Outcome:
+async def identify(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
     """Read only: what an ID that the user gave stands for."""
     wanted = arguments.get("id")
     if not isinstance(wanted, str) or not wanted.strip():
         raise ToolError("Give the ID, such as c43bdddd-5e7a-4658-922d-10217bae6968.")
-    found = await asyncio.to_thread(identified, box, wanted, question)
+    found = await asyncio.to_thread(identified, box, wanted)
     if not found:
         return {"id": wanted, "found": [], "note": "No job, collection, document, table or session has this ID."}, \
             "Nothing has this ID"
@@ -2145,9 +2251,9 @@ async def prepare_analysis_job(box: Toolbox, arguments: dict[str, Any], _notify:
     }, f"Job #{number}: {job['title']}"
 
 
-def analysis_properties(_box: Toolbox) -> dict[str, Any]:
-    """What prepare_analysis_job takes, with the operations of this version."""
-    offered = list(analysis_operations.OPERATIONS.values())
+def analysis_properties(_box: Toolbox, allowed: Permissions | None) -> dict[str, Any]:
+    """What prepare_analysis_job takes, with the operations of this version that the question may prepare."""
+    offered = [each for each in analysis_operations.OPERATIONS.values() if allowed is None or allowed.prepares(each.name)]
     using = [each.name for each in offered if analysis_operations.RESULTS in each.scopes]
     options: dict[str, Any] = {}
     texts = {"type": "string"}
@@ -2230,8 +2336,8 @@ async def propose_collection_change(box: Toolbox, arguments: dict[str, Any], _no
             if arguments.get("collection_id") is not None:
                 raise
             if action == "remove" or not arguments.get("create"):
-                raise ToolError(f"There is no collection “{wanted}”. list_collections shows them; with create true, "
-                                "a new one of that name is proposed.") from None
+                raise ToolError(told(f"There is no collection “{wanted}”.", When("list_collections", "Use list_collections to see them."), "With create true, "
+                                     "a new one of that name is proposed.")) from None
             collection, create = {"id": None, "name": " ".join(wanted.split())}, True
         chosen = list(ids)
         if job is not None:
@@ -2296,6 +2402,8 @@ COLUMNS = {
         },
     },
 }
+COLLECTION_ID = {"type": "string", "description": "The whole collection_id (UUID) of a collection, from the screen note or "
+                                                  "another tool. Instead of collection"}
 REFRESH = {"type": "boolean", "description": "True to search again, only if the user asks for the latest data"}
 TOOLS = {tool.name: tool for tool in (
     Tool(
@@ -2304,6 +2412,7 @@ TOOLS = {tool.name: tool for tool in (
         "Use it when a name is ambiguous.",
         {"query": {"type": "string", "description": "A name that OpenStreetMap knows, such as 'Lyon, France'"}},
         ("query",), (PLACE_SEARCH,), search_places, ("wikidata",),
+        effect="reads",
     ),
     Tool(
         "show_place", "Show place", "Moves the globe to a place and highlights it.",
@@ -2311,16 +2420,18 @@ TOOLS = {tool.name: tool for tool in (
         "which may differ from what you meant, and the other matches.",
         {"place": {"type": "string", "description": "A name such as 'Lyon, France', or the id of a place"}},
         ("place",), (PLACE_SEARCH,), show_place, ("wikidata",),
+        effect="shows",
     ),
     Tool(
         "find_features", "Find map features", "Finds everything of one kind in an area, such as airports or oil wells.",
-        "Find all features with certain OpenStreetMap tags, either in one or more areas, or within a distance of a "
+        ("Find all features with certain OpenStreetMap tags, either in one or more areas, or within a distance of a "
         "place with near and radius_km. That also gives the distance of each result. Searches are slow, so search "
         "all areas in one call. For a region without a border, such as an oil basin, list the counties or "
         "states that it covers. Good for physical things such as "
         'airports {"aeroway": "aerodrome"}, hospitals {"amenity": "hospital"}, power plants {"power": "plant"}, '
         'oil wells {"man_made": "petroleum_well"} or water wells {"man_made": "water_well"}. Returns the number '
-        "found, some names, and an asset_id for show_markers. Earlier results are reused for a day.",
+        "found, some names, and an asset_id. Earlier results are reused for a day.",
+         When("show_markers", "Show them on the globe with show_markers.")),
         {
             "title": {"type": "string", "description": "What the results are, in the plural, such as 'Airports'"},
             "tags": {
@@ -2336,13 +2447,16 @@ TOOLS = {tool.name: tool for tool in (
             "refresh": REFRESH,
         },
         ("title", "tags"), (("nominatim",), ("overpass",)), find_features,
+        effect="saves",
     ),
     Tool(
         "search_wikidata", "Search Wikidata", "Finds notable things of one kind in an area, such as oil fields or volcanoes.",
-        "Find notable things of one kind with a location in an area, with Wikidata. For things without a place, "
-        "such as periods or people, use query_wikidata. Good for things that have a name and an "
+        ("Find notable things of one kind with a location in an area, with Wikidata.",
+         When("query_wikidata", "For things without a place, such as periods or people, use query_wikidata."),
+        "Good for things that have a name and an "
         "article, such as oil fields, volcanoes, castles, museums or universities. Returns the number found, "
-        "some names, the kind that was used, and an asset_id for show_markers. Earlier results are reused for a day.",
+        "some names, the kind that was used, and an asset_id. Earlier results are reused for a day.",
+         When("show_markers", "Show them on the globe with show_markers.")),
         {
             "title": {"type": "string", "description": "What the results are, in the plural, such as 'Oil fields'"},
             "kind": {
@@ -2352,10 +2466,11 @@ TOOLS = {tool.name: tool for tool in (
             "area": AREA, "refresh": REFRESH,
         },
         ("title", "kind", "area"), (("nominatim",), ("wikidata",)), search_wikidata,
+        effect="saves",
     ),
     Tool(
         "show_markers", "Show markers", "Puts search results on the globe, as dots or as hexagons when there are many.",
-        "Show the rows of saved tables on the globe: results of find_features or search_wikidata, or any other table with "
+        "Show the rows of saved tables on the globe: results of a search, or any other table with "
         "latitude and longitude or a coordinate column. When the user wants to see a table on the globe, call this: it "
         "looks for the locations, and says so when there are none. With the results of a search comes the outline of the "
         "area if there is only one. Many results are grouped into hexagons until the user zooms in. Replaces earlier markers. To compare searches, pass several in one call.",
@@ -2367,34 +2482,40 @@ TOOLS = {tool.name: tool for tool in (
             "keep_existing": {"type": "boolean", "description": "True to keep the markers that are already shown"},
         },
         ("assets",), (), show_markers,
+        effect="shows",
     ),
     Tool(
         "measure_distance", "Measure distance", "Calculates the distance in a straight line between places.",
-        "Calculate the distance in km, in a straight line, from one place to one or more others. For the distance of "
-        "every row in a table, use query_tables with distance_km instead.",
+        ("Calculate the distance in km, in a straight line, from one place to one or more others.",
+         When("query_tables", "For the distance of every row in a table, use query_tables with distance_km instead.")),
         {
             "from": {"type": "string", "description": POINT},
             "to": {"type": "array", "items": {"type": "string"}, "description": f"1 to {MAX_AREAS} places. {POINT}"},
         },
         ("from", "to"), (PLACE_SEARCH,), measure_distance, ("wikidata",),
+        effect="reads",
     ),
     Tool(
         "draw_circle", "Draw circle", "Draws a circle with a radius in km around a place.",
-        "Draw a circle on the globe around a place. It replaces earlier circles, and stays until clear_map. "
-        "show_markers already draws the circle of a search with near.",
+        ("Draw a circle on the globe around a place. It replaces earlier circles, and stays until the map is cleared.",
+         When("clear_map", "clear_map does that."),
+         When("show_markers", "show_markers already draws the circle of a search with near.")),
         {
             "center": {"type": "string", "description": POINT},
             "radius_km": {"type": "number", "description": "The radius in km"},
             "keep_existing": {"type": "boolean", "description": "True to keep the circles that are already shown"},
         },
         ("center", "radius_km"), (PLACE_SEARCH,), draw_circle, ("wikidata",),
+        effect="shows",
     ),
     Tool(
         "create_table", "Create table", "Makes a new table with the columns and rows that you ask for.",
-        "Create and save a new table from values that the user gave, or that tools returned. It can also be empty. "
+        ("Create and save a new table from values that the user gave, or that tools returned. It can also be empty. "
         "A choice column only accepts its options. A coordinate column holds a position, such as '46.54, 10.13': "
-        "never guess one, look the address up with search_places. Tables with a coordinate can be shown on the globe. "
-        "To make a table from saved results, use query_tables with save_as instead: it copies all values exactly.",
+        "never guess one.", When("search_places", "Look the address up with search_places."),
+         When("show_markers", "Tables with a coordinate can be shown on the globe."),
+         When("query_tables.save_as",
+              "To make a table from saved results, use query_tables with save_as instead: it copies all values exactly.")),
         {
             "title": {"type": "string", "description": "A short name for the table"},
             "columns": COLUMNS,
@@ -2406,12 +2527,14 @@ TOOLS = {tool.name: tool for tool in (
             "replaces": REPLACES,
         },
         ("title", "columns"), (), create_table,
+        effect="saves",
     ),
     Tool(
         "edit_table", "Edit table", "Adds, changes and deletes rows and columns of a table made in a chat or the app.",
-        "Change a table that was made with create_table, query_tables or in the app, and save it as a new version. "
+        ("Change a table that was made in a chat or in the app, and save it as a new version. "
         "Rows are chosen with a SQL condition on the table as it was before this edit, such as name = 'Casa Rossa'. "
-        "Use list_assets or query_tables first to see the columns and values.",
+        "Look at its columns and values first.", When("list_assets", "list_assets gives the columns."),
+         When("query_tables", "query_tables gives the values.")),
         {
             "asset": {"type": "string", "description": "The asset_id of the table"},
             "add_rows": {"type": "array", "items": {"type": "object"}, "description": "New rows, as objects with column names"},
@@ -2426,17 +2549,20 @@ TOOLS = {tool.name: tool for tool in (
             "change_columns": {**COLUMNS, "description": "New types or options for existing columns. The values must fit"},
         },
         ("asset",), (), edit_table,
+        effect="saves",
     ),
     Tool(
         "query_tables", "Query tables", "Filters, calculates and combines saved tables, and can save the result.",
-        "Read, filter, count, sort or combine saved tables with one SELECT statement in DuckDB SQL. The tables are "
+        ("Read, filter, count, sort or combine saved tables with one SELECT statement in DuckDB SQL. The tables are "
         "called t1, t2 and so on, in the order of assets. Quote column names with special characters, such as "
         '"addr:city". distance_km(lat1, lon1, lat2, lon2) gives the distance in km. A coordinate column has '
         "coordinate.latitude and coordinate.longitude. Returns the first "
-        f"{MAX_PREVIEW_ROWS} rows. With replaces, the result becomes the next version of a table "
-        "that is there: use this when the user asks to change it, in one statement if you can, and keep its other columns "
-        "with their names. With save_as, the result becomes a new table: only when the user wants another one. Keep latitude, longitude, name and "
-        "url in it, so that show_markers can show it.",
+        f"{MAX_PREVIEW_ROWS} rows.",
+         When("query_tables.replaces",
+              "With replaces, the result becomes the next version of a table that is there: use this when the user asks to "
+              "change it, in one statement if you can, and keep its other columns with their names."),
+         When("query_tables.save_as", "With save_as, the result becomes a new table: only when the user wants another one."),
+         When(("query_tables.save_as", "show_markers"), "Keep latitude, longitude, name and url in it, so that show_markers can show it.")),
         {
             "assets": {"type": "array", "items": {"type": "string"}, "description": "The asset_id of each table"},
             "sql": {
@@ -2448,6 +2574,8 @@ TOOLS = {tool.name: tool for tool in (
             "replaces": REPLACES,
         },
         ("assets", "sql"), (), query_tables,
+        effect="reads", grants={"save_as": SAVE_TABLES, "replaces": SAVE_TABLES},
+        modes=(CHAT, EXPLORE), resources=("assets",),
     ),
     Tool(
         "make_chart", "Make chart", "Draws a histogram, bar, line or scatter chart of a saved table.",
@@ -2468,6 +2596,7 @@ TOOLS = {tool.name: tool for tool in (
             "title": {"type": "string", "description": "A short title"},
         },
         ("asset", "type", "x"), (), chart,
+        effect="shows",
     ),
     Tool(
         "query_wikidata", "Query Wikidata", "Runs a SPARQL query on Wikidata, or looks up the ids of items and properties.",
@@ -2488,32 +2617,36 @@ TOOLS = {tool.name: tool for tool in (
             "refresh": REFRESH,
         },
         (), (("wikidata",),), query_wikidata,
+        effect="saves",
     ),
     Tool(
         "search_web", "Search the web", "Searches the web, or only Wikipedia when no web search is set up.",
-        "Search the web for pages about a topic. Returns titles, addresses and short snippets. Snippets are not "
-        "enough to answer from: read the best page with read_webpage.",
+        ("Search the web for pages about a topic. Returns titles, addresses and short snippets. Snippets are not "
+         "enough to answer from.", When("read_webpage", "Read the best page with read_webpage.")),
         {"query": {"type": "string", "description": "What to search for, such as 'geologic time scale'"}},
         ("query",), (("web_search",),), search_web,
+        effect="reads",
     ),
     Tool(
         "read_webpage", "Read web page", "Reads a web page or a PDF, converts it with Docling, and saves it in the library.",
-        "Read a web page or a PDF that the user named or that search_web found. It is converted with Docling and saved "
-        "in the library as a document. Returns its title, outline, tables and the start of its text, and a document_id "
-        "for read_document. Pages are reused for a day. PDFs need Docling's models, and at most 100 pages and 50 MB; "
-        "other files are for the user to add with /library add.",
+        ("Read a web page or a PDF that the user named or that a search found. It is converted with Docling and saved "
+        "in the library as a document. Returns its title, outline, tables and the start of its text, and a document_id.",
+         When("read_document", "Read more of it with read_document."), "Pages are reused for a day. PDFs need Docling's models, and at most 100 pages and 50 MB; "
+        "other files are for the user to add with /library add."),
         {"url": {"type": "string", "description": "The address, starting with https://"}, "refresh": REFRESH},
         ("url",), (("web_pages",),), read_webpage,
+        effect="saves",
     ),
     Tool(
         "read_document", "Read document", "Reads more of a saved document, finds words in it, looks at its pictures, or turns its tables into tables.",
-        "Read a document from the library: a part of its text, the passages with a word, one of its tables, or one of "
+        ("Read a document from the library: a part of its text, the passages with a word, one of its tables, or one of "
         "its pictures. A picture is a line such as [Picture 2, page 3: caption] in the text; with picture, a model that "
         "can see images gets the image. [Description of picture 2: …] and [Description of table 1: …] were written by a "
-        "model that looked at it, and are not the words of the document: say so when you use them. With table and save_as, the table becomes a saved table with an asset_id, for "
-        "query_tables, make_chart and the globe. places says where the text comes from, such as e12 p3 (element 12, page "
+        "model that looked at it, and are not the words of the document: say so when you use them.",
+         When("read_document.save_as", "With table and save_as, the table becomes a saved table with an asset_id."),
+        "places says where the text comes from, such as e12 p3 (element 12, page "
         "3); with place, you get that element exactly as the document has it. contents gives all headings with their places, "
-        "pages and levels, and section the text below one of them.",
+        "pages and levels, and section the text below one of them."),
         {
             "document": {"type": "string", "description": "The document_id"},
             "contents": {"type": "integer", "description": "All headings of the document: which page of them, from 1"},
@@ -2526,6 +2659,8 @@ TOOLS = {tool.name: tool for tool in (
             "place": {"type": "string", "description": "A place from places, such as e12, or a cell of a table, such as e40:r3c2"},
         },
         ("document",), (), read_document,
+        effect="reads", grants={"save_as": EXPORT_TABLES},
+        modes=(CHAT, EXPLORE), resources=("document",),
     ),
     Tool(
         "list_assets", "List assets", "Lists the saved tables and documents, also those of other sessions.",
@@ -2535,48 +2670,50 @@ TOOLS = {tool.name: tool for tool in (
         "and the same collection_id, as the note says. "
         "Use it when the user refers to a table that this conversation doesn't mention.",
         {
-            "collection": {"type": "string", "description": "The name of a collection, from list_collections"},
-            "collection_id": {"type": "string", "description": "The whole collection_id (UUID) of a collection, from the "
-                                                              "screen note, list_collections or identify. Instead of collection"},
+            "collection": {"type": "string", "description": ("The name of a collection.", When("list_collections", "list_collections gives them."))},
+            "collection_id": COLLECTION_ID,
             "kind": {"type": "string", "enum": ["tables", "documents"], "description": "Only tables or documents"},
             "cursor": {"type": "string", "description": "The cursor from the note of the last answer, with its kind"},
         },
         (), (), list_assets,
+        effect="reads",
     ),
     Tool(
         "list_collections", "List collections", "Shows the collections of documents and tables, with their topics.",
-        "List the collections: named groups of documents and tables, with their ID (collection_id), a short description, topics and the number "
-        "of members, 40 at a time. With topic, only the collections with that topic. Use list_assets with collection "
-        "to see the members of one. It only reads.",
+        ("List the collections: named groups of documents and tables, with their ID (collection_id), a short description, topics and the number "
+        "of members, 40 at a time. With topic, only the collections with that topic. It only reads.",
+         When("list_assets", "Use list_assets with collection to see the members of one.")),
         {
             "topic": {"type": "string", "description": "Only collections with this topic"},
             "cursor": {"type": "string", "description": "The cursor from the note of the last answer"},
         },
         (), (), list_collections,
+        effect="reads",
     ),
     Tool(
         "propose_collection_description", "Propose a description",
         "Drafts the description and topics of a collection, for the user to save.",
-        "Draft a short description (at most 2000 characters) and topics of a collection. It saves nothing: the user "
+        ("Draft a short description (at most 2000 characters) and topics of a collection. It saves nothing: the user "
         "sees the draft and clicks Save or Cancel. Use it only when the user asks for a description of a collection, "
-        "after you read its members with list_assets and read_document.",
+        "after you read its members.",
+         When(("list_assets", "read_document"), "list_assets lists them, and read_document reads them.")),
         {
             "collection": {"type": "string", "description": "The name of the collection"},
-            "collection_id": {"type": "string", "description": "The whole collection_id (UUID) of a collection, from the "
-                                                              "screen note, list_collections or identify. Instead of collection"},
+            "collection_id": COLLECTION_ID,
             "description": {"type": "string", "description": "A few sentences on what the collection holds"},
             "topics": {"type": "array", "items": {"type": "string"}, "description": "Short topics, such as basins"},
         },
         ("description",), (), propose_collection_description,
+        effect="proposes",
     ),
     Tool(
         "list_jobs", "List jobs",
         "Shows the background jobs, such as documents that are being added, the documents they made and why items failed.",
-        "List the background jobs, newest first, with their number, UUID (job_id), name, state and counts: how many "
+        ("List the background jobs, newest first, with their number, UUID (job_id), name, state and counts: how many "
         "items are done, failed or waiting, and the minutes left. With job, one job: its failed items and why they "
         "failed, or with items all, every item with the document that it made (document_id), 100 at a time. It only "
-        "reads: to start, stop or retry a job, use propose_job_action. Use it when the user asks about work in the background, such "
-        "as 'is the conversion of my papers done?', or about the documents that a job added.",
+        "reads.", When("propose_job_action", "To start, stop or retry a job, use propose_job_action."), "Use it when the user asks about work in the background, such "
+        "as 'is the conversion of my papers done?', or about the documents that a job added."),
         {
             "kind": {"type": "string", "description": "Only jobs of this kind, such as library_add"},
             "state": {"type": "string", "enum": list(JOB_STATES),
@@ -2588,17 +2725,18 @@ TOOLS = {tool.name: tool for tool in (
             "cursor": {"type": "string", "description": "The cursor from the note of the last answer"},
         },
         (), (), list_jobs,
+        effect="reads",
     ),
     Tool(
         "edit_document_metadata", "Edit document metadata",
         "Sets the title and metadata of documents, such as authors, year, journal and DOI. Never their content.",
-        "Set or remove the title and metadata of documents in the library: " + ", ".join(document_metadata.FIELDS) +
+        ("Set or remove the title and metadata of documents in the library: " + ", ".join(document_metadata.FIELDS) +
         ". It never changes the content: the text, pages, pictures and tables stay as the converter made them, and "
         "removing the title gives back the one it read. Use it when the user asks to give documents a title or "
-        "metadata, after reading what the document says with read_document: write only what the document shows. "
-        "Up to 50 documents at a time; list_assets shows their metadata. Give each author with "
+        "metadata, after reading what the document says: write only what the document shows.",
+         When("list_assets", "list_assets shows the metadata that documents have."), "Up to 50 documents at a time. Give each author with "
         "the affiliations that the document gives this author (by its numbers or marks), and references from its list "
-        "of references, often on its last pages.",
+        "of references, often on its last pages."),
         {
             "documents": {
                 "type": "array", "description": "The documents and what to change in each",
@@ -2618,19 +2756,21 @@ TOOLS = {tool.name: tool for tool in (
             },
         },
         ("documents",), (), edit_document_metadata, asks=True,
+        effect="changes",
     ),
     Tool(
         "propose_job_action", "Propose a job action",
         "Proposes to start, cancel, stop, resume or retry a job, for the user to confirm.",
         "Propose to start a job that waits for Start, cancel one that hasn't started, stop a running one, resume a "
         "stopped one, or retry the failed items (and those to review) of one. It changes nothing: the user sees the "
-        "job with a button for it and Cancel. Use identify or list_jobs first, and say what the job is.",
+        "job with a button for it and Cancel. Look the job up first, and say what it is.",
         {
             "job": {"type": "string", "description": "The job: its number such as 3, its UUID, or the first 8 "
                                                      "characters of its UUID"},
             "action": {"type": "string", "enum": list(JOB_ACTIONS)},
         },
         ("job", "action"), (), propose_job_action,
+        effect="proposes",
     ),
     Tool(
         "prepare_analysis_job", "Prepare an analysis job",
@@ -2643,27 +2783,28 @@ TOOLS = {tool.name: tool for tool in (
         {}, ("scope", "operation"), (), prepare_analysis_job,
         offered=lambda box: box.analysis is not None and bool(analysis_operations.OPERATIONS),
         live_properties=analysis_properties, asks=True,
+        effect="proposes",
     ),
     Tool(
         "identify", "Identify an ID", "Tells what an ID is: a job, a collection, a document, a table or a session.",
         "Find what an ID that the user gives stands for: a job, a collection, a document, a table or a session. "
         "It takes a UUID such as c43bdddd-5e7a-4658-922d-10217bae6968, its first 8 characters, a reference such as "
-        "3f0c1a2b_v1, or a job number such as #3, and returns each match with its kind, name and the tool to use "
-        "next. Use it first whenever the user names something by an ID. It only reads.",
+        "3f0c1a2b_v1, or a job number such as #3, and returns each match with its kind and name, and what "
+        "to do next. Use it first whenever the user names something by an ID. It only reads.",
         {"id": {"type": "string", "description": "The ID as the user gave it"}},
-        ("id",), (), identify, asks=True,
+        ("id",), (), identify,
+        effect="reads",
     ),
     Tool(
         "propose_collection_change", "Propose a collection change",
         "Proposes documents and tables to add to a collection, or to take out of it, for the user to confirm.",
-        "Propose to add documents and tables to a collection, or to remove them from it: by their IDs, or all the "
+        ("Propose to add documents and tables to a collection, or to remove them from it: by their IDs, or all the "
         "documents that a job added. It changes nothing: the user sees the list and clicks Add (or Remove) or Cancel. "
-        "With create true, a collection that doesn't exist yet is proposed with that name. Use identify first when "
-        "the user names a job, a collection or a document by an ID.",
+        "With create true, a collection that doesn't exist yet is proposed with that name.",
+         When("identify", "Use identify first when the user names a job, a collection or a document by an ID.")),
         {
             "collection": {"type": "string", "description": "The name or the ID of the collection"},
-            "collection_id": {"type": "string", "description": "The whole collection_id (UUID) of a collection, from the "
-                                                              "screen note, list_collections or identify. Instead of collection"},
+            "collection_id": COLLECTION_ID,
             "action": {"type": "string", "enum": ["add", "remove"], "description": "add (the default) or remove"},
             "ids": {"type": "array", "items": {"type": "string"},
                     "description": "Documents or tables: document_id or asset_id such as 3f0c1a2b_v1, or their UUIDs"},
@@ -2672,9 +2813,11 @@ TOOLS = {tool.name: tool for tool in (
             "create": {"type": "boolean", "description": "True to propose a new collection of that name"},
         },
         (), (), propose_collection_change,
+        effect="proposes",
     ),
     Tool(
         "clear_map", "Clear map", "Removes the markers, circles and the highlighted place.",
         "Remove all markers, circles and the highlighted place from the globe.", {}, (), (), clear_map,
+        effect="shows",
     ),
 )}

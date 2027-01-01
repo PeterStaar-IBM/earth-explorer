@@ -13,6 +13,7 @@ from earth_explorer import tools
 from earth_explorer.assets import AssetStore, reference
 from earth_explorer.collection_store import CollectionStore
 from earth_explorer.editing import checked_columns
+from earth_explorer.permissions import Permissions, asking
 from earth_explorer.settings import AppError
 
 
@@ -221,7 +222,8 @@ class CollectionTest(unittest.TestCase):
         # The tool that it names exists, and is one that the model has.
         self.assertEqual(content["found"][0]["use"], "query_tables")
         self.assertIn("query_tables", tools.TOOLS)
-        content, _ = asyncio.run(tools.identify(box, {"id": table["id"]}, None, tools.Question("m", None, "x", offered=frozenset({"identify"}))))
+        with asking(Permissions(frozenset({"identify"}))):
+            content, _ = asyncio.run(tools.identify(box, {"id": table["id"]}, None))
         self.assertEqual((content["found"][0]["title"], "use" in content["found"][0]), ("Basins", False))
         self.collections.create("Oil & Gas", "", [])
         self.assertEqual(self.collections.read("oil &amp; gas")["name"], "Oil & Gas")
