@@ -480,7 +480,7 @@ class WindowTest(StayTest):
             return {"rows": [{"Model": {"at": line.split(":")[0], "quote": "AlphaNet"}}] if line else []}
 
         self.said = [answer]
-        with mock.patch.object(document_windows, "WINDOW", 1500):
+        with mock.patch.dict(analysis_operations.OPERATIONS, {"extract": replace(extract_rows.OPERATION, windows=(1500,))}):
             number = self.do("extract", [paper], columns=COLUMNS)
         self.assertGreater(len(self.asked), 5)
         self.assertEqual(len(self.changes(number)), 1)

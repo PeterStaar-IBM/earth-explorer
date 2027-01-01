@@ -74,8 +74,9 @@ def readable(index: DocumentIndex, without: set[int] = frozenset()) -> list[Elem
             and (element.cells if element.kind == "table" else element.text)]
 
 
-def windows(index: DocumentIndex, without: set[int] = frozenset()) -> list[dict[str, Any]]:
-    """The whole text in windows: own, the parts of each, and before, what it shows of the text before it."""
+def windows(index: DocumentIndex, without: set[int] = frozenset(), size_of_each: int = WINDOW) -> list[dict[str, Any]]:
+    """The whole text in windows: own, the parts of each, and before, what it shows of the text before it. size_of_each: fewer
+    characters, for a model with little room. A row of a table is never divided, so a window can have more."""
     pieces: list[tuple[Part, int, int]] = []
     for element in readable(index, without):
         if element.kind == "table":
@@ -84,9 +85,9 @@ def windows(index: DocumentIndex, without: set[int] = frozenset()) -> list[dict[
             continue
         start = 0
         while start < len(element.text):
-            end = min(len(element.text), start + WINDOW)
+            end = min(len(element.text), start + size_of_each)
             if end < len(element.text):  # Between two words.
-                end = max(element.text.rfind(" ", start + WINDOW // 2, end), start + WINDOW // 2)
+                end = max(element.text.rfind(" ", start + size_of_each // 2, end), start + size_of_each // 2)
             pieces.append(([element.path, start, end], end - start + 12, element.page))
             start = end
     found: list[dict[str, Any]] = []
@@ -98,7 +99,7 @@ def windows(index: DocumentIndex, without: set[int] = frozenset()) -> list[dict[
             found.append({"own": list(own), "before": before(index, own[0], without), "page": page})
 
     for part, length, at in pieces:
-        if own and size + length > WINDOW:
+        if own and size + length > size_of_each:
             close()
             own, size = [], 0
         if not own:

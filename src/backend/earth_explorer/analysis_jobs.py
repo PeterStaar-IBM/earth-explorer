@@ -470,12 +470,11 @@ class AnalysisJobs:
                     path = self.path_of(source["asset_id"], source["number"])
                     index = self.index_of(path, source["sha256"])
                     self.check_numbers(index, request["parts"])
-                    units = operation.units(index, request, {**source, "baseline": json.loads(source["baseline"]), "path": path})
+                    coverage = document_index.coverage(index, source["conversion"])
+                    units = self.units_that_fit(sizes, index, request, {**source, "baseline": json.loads(source["baseline"]), "path": path},
+                                                coverage["complete"])
                     if not units:
                         raise Skip("There is nothing in it to read.")
-                    coverage = document_index.coverage(index, source["conversion"])
-                    self.measure(sizes, units, index=index, request=request, path=path, complete=coverage["complete"],
-                                 source={**source, "baseline": json.loads(source["baseline"])})
                 except Skip as skip:
                     reason, code = skip.reason, skip.code
                 except Unreadable as error:
@@ -505,18 +504,40 @@ class AnalysisJobs:
             for step in steps:
                 for unit in step.units:
                     sizes.add(unit, None, later=True)
-        self.catalogue.write(lambda db: db.execute("UPDATE analysis_requests SET plan = ? WHERE job_no = ?",
-                                                   (json.dumps(sizes.saved(), ensure_ascii=False), job_no)))
+        smaller = {name: each["window"] for name, each in sizes.stages.items() if each["window"]}
+        # Steps with smaller windows take less time: they are not compared with the usual ones.
+        basis = digest([row["basis"], smaller]) if smaller else row["basis"]
+        self.catalogue.write(lambda db: db.execute("UPDATE analysis_requests SET plan = ?, basis = ? WHERE job_no = ?",
+                                                   (json.dumps(sizes.saved(), ensure_ascii=False), basis, job_no)))
 
     @staticmethod
-    def measure(sizes: analysis_plan.Sizes, units: list[Unit], **about: Any) -> None:
-        """How long the requests of a document are. Nothing is sent."""
-        operation = sizes.operation
-        for number, group in enumerate(operation.groups([unit.stage for unit in units])):
-            for unit in (units[place] for place in group):
-                if operation.stage(unit.stage).role:
-                    size, looks_back = analysis_plan.request_size(operation, unit, **about)
-                    sizes.add(unit, size, later=looks_back and number > 0)
+    def units_that_fit(sizes: analysis_plan.Sizes, index: DocumentIndex, request: dict[str, Any], source: dict[str, Any], complete: bool) -> list[Unit]:
+        """The steps of a document, with the largest windows with which each request fits. Nothing is sent: each step makes its
+        request, and that is measured."""
+        operation, units, measured = sizes.operation, [], []
+        for window in operation.windows or (None,):
+            asked = {**request, "window": window} if window else request
+            try:
+                found = operation.units(index, asked, source)
+            except Skip:
+                if units:
+                    break  # Too many small windows: the larger ones stay, and the overview says what doesn't fit.
+                raise
+            units = [operation.smaller(unit, window) for unit in found] if window else found
+            measured = []
+            for number, group in enumerate(operation.groups([unit.stage for unit in units])):
+                for unit in (units[place] for place in group):
+                    stage = operation.stage(unit.stage)
+                    if stage.role:
+                        size, looks_back = analysis_plan.request_size(operation, unit, index=index, request=request, source=source,
+                                                                      path=source["path"], complete=complete)
+                        less = window if stage.least_output and window and window < operation.windows[0] else None
+                        measured.append((unit, size, looks_back and number > 0, less))
+            if all(sizes.fits(unit, size) for unit, size, _, _ in measured):
+                break
+        for each in measured:
+            sizes.add(*each)
+        return units
 
     def limits_now(self, routes: dict[str, Route], loaded: bool = False) -> dict[str, Limits]:
         """What fits in the model of each part. loaded: asks a server on this computer how it has the model in memory, which
@@ -832,7 +853,8 @@ class AnalysisJobs:
             return [found[position] for position in sorted(found)]
 
         async def do_step(unit: sqlite3.Row) -> None:
-            position, stage = unit["position"], work.operation.stage(unit["stage"])
+            position, selector = unit["position"], json.loads(unit["selector"])
+            stage = work.operation.stage_of(unit["stage"], selector)
             step = Step(item.job_no, item.ordinal, position, item.generation, work.run_revision, stage,
                         work.routes[stage.role], session=session) if stage.role else None
             await jobs.record(lambda: session.write("step", position=position, stage=unit["stage"], label=unit["label"]))
@@ -841,7 +863,7 @@ class AnalysisJobs:
             try:
                 result = await work.operation.run(
                     replace(context, step=step, results=in_order({place: each for place, each in results.items() if place < position})),
-                    Unit(unit["key"], unit["stage"], unit["label"], json.loads(unit["selector"])))
+                    Unit(unit["key"], unit["stage"], unit["label"], selector))
             except StepFailed as failure:
                 failures[position] = failure
                 await jobs.record(lambda: session.write("step_result", position=position, state="failed", reason=failure.reason))

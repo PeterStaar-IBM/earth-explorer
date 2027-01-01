@@ -38,6 +38,8 @@ LATER = re.compile(r"\bdoi\b|10\.\d{4,9}/|\bISSN\b|\bISBN\b|©|\(c\) \d{4}|\bcop
 # A window of the references: the characters that are its own, and what it shows before and after. An entry has at most
 # 1,000 characters, so one that starts in the window ends in what it shows.
 WINDOW, OVERLAP = 9_000, 1_200
+# Smaller ones, for a model with little room. The overlap stays, so that an entry at the border is whole in one of them.
+REFERENCE_WINDOWS = (WINDOW, 6_000, 4_000, 2_500)
 # Fewer entries without a heading are no list of references.
 FEWEST = 4
 # So many characters before the first entry of an element can be a number or a mark. More are part of an entry.
@@ -132,18 +134,18 @@ def goes_on(body: list[Element], heading: int) -> bool:
     return len(after) > 1 and all(map(could_be_entry, after[:2]))
 
 
-def windows(elements: list[Element]) -> list[dict[str, Any]]:
+def windows(elements: list[Element], size_of_each: int = WINDOW) -> list[dict[str, Any]]:
     """The steps: what each shows, as parts of elements, and from where to where the entries are its own."""
     pieces = []
     for element in elements:
         start = 0
         while start < len(element.text):
-            end = len(element.text) if len(element.text) - start <= WINDOW else start + WINDOW
+            end = len(element.text) if len(element.text) - start <= size_of_each else start + size_of_each
             pieces.append((element, start, end))
             start = end
     found, own, size = [], [], 0
     for piece in pieces:
-        if own and size + piece[2] - piece[1] > WINDOW:
+        if own and size + piece[2] - piece[1] > size_of_each:
             found.append(own)
             own, size = [], 0
         own.append(piece)
@@ -220,7 +222,7 @@ def units(index: DocumentIndex, request: dict[str, Any], source: dict[str, Any])
             found.append(Unit("front", "front", "front matter", {"parts": parts}))
     if request["options"]["references"]:
         found += [Unit(f"references:{number}", "references", f"references, page {window['page']}", {**window, "how": how})
-                  for number, window in enumerate(windows(listed), 1)]
+                  for number, window in enumerate(windows(listed, request.get("window") or WINDOW), 1)]
     if not found:
         raise Skip("There is no text in it to read." if wanted_fields(request) else
                    "No list of references was found in it. It is left as it is.", "nothing_found")
@@ -772,9 +774,10 @@ def remarks(request: dict[str, Any], baselines: list[dict[str, Any]]) -> list[st
 OPERATION = Operation(
     NAME, "Extract metadata and references",
     "Reads the title, authors, year, journal and other metadata of each document, and its list of references, with the "
-    "places that say so", 2,
+    "places that say so", 3,
     (Stage("front", "Reading front matter", ("document", "documents"), input_characters=30_000, output_tokens=16_000, timeout=240, together="reading"),
-     Stage("references", "Reading references", ("window", "windows"), input_characters=30_000, output_tokens=16_000, timeout=240, together="reading")),
+     Stage("references", "Reading references", ("window", "windows"), input_characters=30_000, output_tokens=16_000, timeout=240, together="reading",
+           least_output=6_000)),
     units, run, finish,
     options={
         "fields": Option("names", "Metadata", "all", FIELDS),
@@ -784,5 +787,5 @@ OPERATION = Operation(
                         hint="overwrite only when the user asks to overwrite or replace the values that are there; what they typed stays. "
                              "review only when the user asks to check the results before they are saved"),
     },
-    fields=(*FIELDS, "references"), writes_for=writes, remarks=remarks, check=check,
+    fields=(*FIELDS, "references"), writes_for=writes, remarks=remarks, check=check, windows=REFERENCE_WINDOWS,
 )

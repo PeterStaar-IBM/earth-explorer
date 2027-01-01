@@ -17,7 +17,7 @@ from earth_explorer.analysis_calls import Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.analysis_results import OWN_WORDS, ROW, ROWS, Found, Kept, keep
 from earth_explorer.document_index import DocumentIndex, PlaceNotFound, PlaceUnclear, quote_pattern
-from earth_explorer.document_windows import Places, lines, windows
+from earth_explorer.document_windows import WINDOW, Places, lines, windows
 from earth_explorer.printed_numbers import ABOUT, LIMIT, numbers
 from earth_explorer.printed_units import LARGER, same_unit, unit_after, units_in_header
 from earth_explorer.settings import AppError
@@ -56,7 +56,7 @@ When nothing in this part belongs in the table: {{"rows": []}}"""
 
 def units(index: DocumentIndex, request: dict[str, Any], source: dict[str, Any]) -> list[Unit]:
     listed = {element.order for element in extract_metadata.reference_elements(index)[0]}
-    found = [Unit(f"rows:{number}", "rows", f"page {window['page']}", window) for number, window in enumerate(windows(index, listed), 1)]
+    found = [Unit(f"rows:{number}", "rows", f"page {window['page']}", window) for number, window in enumerate(windows(index, listed, request.get("window") or WINDOW), 1)]
     if not found:
         raise Skip("There is no text in it to read.", "nothing_found")
     return found
@@ -359,8 +359,8 @@ def remarks(request: dict[str, Any], baselines: list[dict[str, Any]]) -> list[st
 
 OPERATION = Operation(
     NAME, "Extract a table", "Reads the whole text and the tables of each document, and collects rows with the columns that the user "
-    "chooses, such as the model, dataset and score of each experiment, each value with its place in the document", 1,
-    (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300, together="reading"),
+    "chooses, such as the model, dataset and score of each experiment, each value with its place in the document", 2,
+    (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300, together="reading", least_output=6_000),
      analysis_outputs.JOIN),
     units, run, finish,
     writes="Makes one new table in Assets. The documents don't change.",
@@ -370,5 +370,5 @@ OPERATION = Operation(
         "instruction": Option("text", "Which rows", hint="which rows to collect, and which not, in the user's words"),
         "title": Option("text", "Name of the table", longest=200),
     },
-    check=check, table=table, steps=analysis_outputs.table_step, gaps=True,
+    check=check, table=table, steps=analysis_outputs.table_step, gaps=True, windows=(WINDOW, 8_000, 5_000, 3_000),
 )

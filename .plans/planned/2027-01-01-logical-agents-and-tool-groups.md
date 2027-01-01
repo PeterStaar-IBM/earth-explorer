@@ -6,7 +6,7 @@
 
 [Goals](#1-goals-and-examples) · [Baseline](#2-current-behavior-and-review-findings) · [Tools](#3-tool-groups-and-permissions) · [Profiles](#4-agent-profiles-and-session-settings) · [Limits](#5-model-context-and-output-limits) · [Navigation](#6-left-panel-navigation) · [Jobs](#7-background-job-selection-and-approval) · [Implementation](#8-implementation) · [Release checks](#9-release-checks) · [Review decisions](#10-decisions-from-claudes-review) · [Additional findings](#11-additional-findings-and-regression-cases)
 
-**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 7 are done; the other phases are open.
+**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 8 are done; the other phases are open.
 
 ## 1. Goals and examples
 
@@ -614,7 +614,7 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
 ### Phase 8. Adapt document windows
 
-- [ ] **08b. Adapt one operation at a time after the first release.** Requires 19.
+- [x] **08b. Adapt one operation at a time after the first release.** Requires 19.
 
     1. Pass resolved per-role budgets into [operation planning](../../src/backend/earth_explorer/analysis_operations.py#L213), including `units` and `steps` where present. Inventory consumers of the shared window helper and operations with their own planning logic. Preserve current behavior for unconverted operations.
     2. Begin with one shared-window consumer. Deduct fixed prompt, schema, overlap, image and output costs. Split at evidence-preserving boundaries. Recalculate the plan and maximum requests before approval. Keep a stored plan reproducible across Resume and Retry.
@@ -622,6 +622,8 @@ For each change, reproduce the case with a focused test, implement the smallest 
     4. For each migrated operation, update its revision, timing basis and tests. Re-run its evidence and output comparisons before moving to the next. Preserve DocLang and Docling responsibilities from §7.
 
     **Verify** — Compare small and large limits on identical documents. Prove that citations, versions, ordering and deduplication survive splitting, observed calls stay inside the approved count, and an unsplittable unit produces a specific explanation. Make a separate release decision for each migrated operation.
+
+    **Done, 1 January 2027** — `Operation.windows`, `Stage.least_output` and `units_that_fit` in `analysis_jobs.py`: the scan takes the largest windows with which every request of a document fits. Budgets are not passed into `units`; the scan measures the real requests, which also counts prompts, overlap and headers. Migrated, each with a new revision: `extract`, `gather_metrics`, the reading of `summarize`, and the references of `extract_metadata`. Jobs of an earlier revision that did not finish must be asked for again, as with each new revision; finished ones stay readable. Rows, places, references and their order are the same from each size, and calls stay within what was approved (`test_window_fit.py`, `test_extract_metadata.py`). `repair_headings` stays as it is and says why it can not run. All four can be released: with room enough nothing changes. Not measured: how much a real model finds in small windows.
 
 ### Phase 9. Run bounded exploratory jobs
 

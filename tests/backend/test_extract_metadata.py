@@ -380,11 +380,11 @@ class WindowTest(unittest.TestCase):
             elements.append(Element(order, kind, f"/d:doclang/d:text[{order}]", text, level=1 if kind == "heading" else None))
         return DocumentIndex("0" * 64, "0.11", 1, elements, {})
 
-    def all_entries(self, index):
+    def all_entries(self, index, size):
         """What a perfect model finds in all windows, as texts."""
         listed, _ = extract_metadata.reference_elements(index)
         found = []
-        for window in extract_metadata.windows(listed):
+        for window in extract_metadata.windows(listed, size):
             answer = {"references": [], "other": []}
             for path, start, end in window["parts"]:
                 element = index.by_path[path]
@@ -406,10 +406,13 @@ class WindowTest(unittest.TestCase):
             "all in one element": [("text", " ".join(texts))],
             "some of each": [("text", " ".join(texts[:150])), *(("text", text) for text in texts[150:])],
         }.items():
-            with self.subTest(name):
-                index = self.index(("heading", "References"), *items)
-                self.assertGreater(len(extract_metadata.windows(extract_metadata.reference_elements(index)[0])), 2)
-                self.assertEqual(self.all_entries(index), texts)
+            index, counts = self.index(("heading", "References"), *items), []
+            for size in extract_metadata.REFERENCE_WINDOWS:
+                with self.subTest(name, size=size):
+                    counts.append(len(extract_metadata.windows(extract_metadata.reference_elements(index)[0], size)))
+                    self.assertEqual(self.all_entries(index, size), texts)
+            self.assertGreater(counts[0], 2)
+            self.assertEqual(counts, sorted(set(counts)))
 
     def test_an_entry_goes_on_in_the_next_element_also_over_the_edge_of_a_window(self):
         items = [("text", reference(1)), ("text", "[2] Smith, A., and Miller, B., 1952. A title that goes"), ("text", "on after the page, 2-3."), ("text", reference(3))]
@@ -427,11 +430,12 @@ class WindowTest(unittest.TestCase):
             "two elements": [("text", authors[:3000]), ("text", authors[3000:].strip()), ("text", reference(3))],
             "the next entry in the same element": [("text", authors + reference(3))],
         }.items():
-            with self.subTest(name):
+          for size in extract_metadata.REFERENCE_WINDOWS:
+            with self.subTest(name, size=size):
                 index = self.index(("heading", "References"), ("text", reference(1)), *items, *(("text", reference(each)) for each in range(4, 9)))
                 listed, _ = extract_metadata.reference_elements(index)
                 results = []
-                for window in extract_metadata.windows(listed):
+                for window in extract_metadata.windows(listed, size):
                     answer = {"references": [], "other": []}
                     names = [index.by_path[path].handle for path, _, _ in window["parts"]]
                     for path, start, end in window["parts"]:

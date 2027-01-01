@@ -152,3 +152,17 @@ So the real count can be higher than the estimate, and as low as 0.63 of it (1 /
 | Geo | 17 | 17,327 bytes | 4 of 5, 135,699, 17 s | 4 of 5, 123,768, 30 s |
 
 "Done" counts only questions that the agent has tools for. The models are small, and one run says little about how good an agent is: in an earlier run General did 4 of 7 with both, and Documents used 131,354 tokens with the larger model. What holds in each run is that Documents and Geo send about half of the definitions, and fewer tokens in all than General. No call of a tool that wasn't offered did anything. Most failed calls gave the name of a table where its ID is needed; the answers to those now say where the ID is.
+
+## Windows that fit in a model
+
+An operation that reads a document in windows can have smaller ones for a model with little room: `windows` of its `Operation` has the sizes in characters, from the usual one down, and a stage with `least_output` says how little room the answer about a small window needs. The scan makes the requests of a document with the first size, and with the next one while any does not fit. Each step keeps its window and its room in the catalogue, so Resume and Retry do the same work as the overview said.
+
+| Operation | Smaller windows | Checked with |
+| --- | --- | --- |
+| `extract`, `gather_metrics` | 8,000, 5,000 and 3,000 characters instead of 12,000 | The same rows and places from each size (`test_window_fit.py`) |
+| `summarize` | The same, only for reading. Combining, writing and checking stay as they are | `test_window_fit.py` |
+| `extract_metadata` | References: 6,000, 4,000 and 2,500 instead of 9,000, with the same overlap | The same references from each size, also when an entry crosses a border (`test_extract_metadata.py`) |
+| `repair_headings` | None: its plan needs all headings at once. A document that is too long for the model is said before Start | `test_analysis_plan.py` |
+| The others | None: they read a part of fixed size, one picture or one table | |
+
+These tests use a model that is made up and finds everything. Whether a real model finds as much in small windows was not measured.

@@ -15,7 +15,7 @@ from typing import Any
 from earth_explorer import analysis_outputs, evidence, extract_metadata, extract_rows
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.document_index import DocumentIndex
-from earth_explorer.document_windows import readable
+from earth_explorer.document_windows import WINDOW, readable
 from earth_explorer.settings import AppError
 
 NAME = "gather_metrics"
@@ -179,8 +179,8 @@ def check(options: dict[str, Any]) -> None:
 
 OPERATION = Operation(
     NAME, "Gather values", "Finds the documents that name something, such as a model, reads them in full, and makes one new table of every "
-    "value that they report for it, each with its place in the document", 1,
-    (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300, together="reading"),
+    "value that they report for it, each with its place in the document", 2,
+    (Stage("rows", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=24_000, timeout=300, together="reading", least_output=6_000),
      analysis_outputs.JOIN),
     units, run, finish,
     writes="Makes one new table in Assets. The documents don't change.",
@@ -193,7 +193,7 @@ OPERATION = Operation(
         "everywhere": Option("flag", "Also documents without the name", False, hint="reads every document, also those where no name was found"),
         "title": Option("text", "Name of the table", longest=200),
     },
-    check=check, table=table, steps=analysis_outputs.table_step,
+    check=check, table=table, steps=analysis_outputs.table_step, windows=(WINDOW, 8_000, 5_000, 3_000),
     skips={NO_MATCH: "none of the names is in the text or the tables. Pictures and lists of references were not searched. Choose "
                      "“Also documents without the name” to read them too."},
 )

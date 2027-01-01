@@ -19,7 +19,7 @@ from earth_explorer.analysis_calls import StepFailed, Unusable, json_of
 from earth_explorer.analysis_operations import RESULTS, SCOPES, WRITE, Operation, Option, Skip, Stage, StepItem, Unit
 from earth_explorer.analysis_results import NOTE, NOTES, Found, Kept, keep, result_texts, revision_now
 from earth_explorer.document_index import DocumentIndex, PlaceNotFound
-from earth_explorer.document_windows import Places, lines, windows
+from earth_explorer.document_windows import WINDOW, Places, lines, windows
 from earth_explorer.printed_numbers import numbers
 
 NAME = "summarize"
@@ -131,7 +131,7 @@ def units(index: DocumentIndex, request: dict[str, Any], source: dict[str, Any])
             raise Skip(f"It has {len(source['texts'])} results, which is too much for a summary.", "too_long")
         return [Unit("load", "load", "its results", {"job": request["scope"][RESULTS]["job"], "most": count})]
     listed = {element.order for element in extract_metadata.reference_elements(index)[0]}
-    found = windows(index, listed)
+    found = windows(index, listed, request.get("window") or WINDOW)
     if not found:
         raise Skip("There is no text in it to read.", "nothing_found")
     if len(found) > MOST_PARTS:
@@ -694,8 +694,8 @@ def places_of(index: DocumentIndex, paragraphs: list[dict[str, Any]]) -> dict[in
 
 OPERATION = Operation(
     NAME, "Summarize", "Reads each document, puts what they say together, and writes one new document about all of them, by theme, with "
-    "where they disagree. Every sentence cites its documents", 1,
-    (Stage("read", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=8_000, timeout=240, together="reading"),
+    "where they disagree. Every sentence cites its documents", 2,
+    (Stage("read", "Reading documents", ("part", "parts"), input_characters=50_000, output_tokens=8_000, timeout=240, together="reading", least_output=4_000),
      Stage("load", "Taking the results", ("document", "documents"), None, seconds=0.2),
      Stage("combine", "Combining", ("step", "steps"), input_characters=100_000, output_tokens=16_000, timeout=300),
      Stage("draft", "Writing", ("text", "texts"), WRITE, input_characters=100_000, output_tokens=24_000, timeout=420),
@@ -710,5 +710,5 @@ OPERATION = Operation(
         "instruction": Option("text", "What it is about", hint="what the user wants to know, such as compare the approaches to table structure"),
         "title": Option("text", "Title", longest=200, hint="only when the user gives one"),
     },
-    steps=steps,
+    steps=steps, windows=(WINDOW, 8_000, 5_000, 3_000),
 )

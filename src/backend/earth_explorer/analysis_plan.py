@@ -8,6 +8,7 @@ A size is an estimate (model_limits.py), so only what can't fit holds a job back
 """
 
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -43,7 +44,7 @@ class Measured(SimpleNamespace):
 def request_size(operation: Operation, unit: Unit, **about: Any) -> tuple[Size | None, bool]:
     """How long the request of a step is, without what earlier steps will find, and whether it uses that. None when that decides
     everything. about: index, request, source, path and complete, as its Context has them."""
-    stage = operation.stage(unit.stage)
+    stage = operation.stage_of(unit.stage, unit.selector)
 
     async def ask(messages: list[dict[str, Any]], _read: Any) -> Any:
         raise Asked(size_of(messages))
@@ -78,12 +79,17 @@ class Sizes:
         self.operation, self.limits = operation, limits
         self.stages: dict[str, dict[str, Any]] = {}
 
-    def add(self, unit: Unit, size: Size | None, later: bool) -> None:
-        """later: the step also gets what earlier steps found."""
-        stage = self.operation.stage(unit.stage)
+    def add(self, unit: Unit, size: Size | None, later: bool, window: int | None = None) -> None:
+        """later: the step also gets what earlier steps found. window: the characters of its window, when they are fewer than
+        usual."""
+        stage = self.operation.stage_of(unit.stage, unit.selector)
         if not stage.role:
             return
-        found = self.stages.setdefault(stage.name, {"steps": 0, "measured": 0, "text": 0, "images": 0, "later": False, "too_long": 0, "first": None})
+        found = self.stages.setdefault(stage.name, {
+            "steps": 0, "measured": 0, "text": 0, "images": 0, "output": 0, "later": False, "too_long": 0, "first": None, "window": None})
+        found["output"] = max(found["output"], stage.output_tokens)
+        if window:
+            found["window"] = min(found["window"] or window, window)
         found["steps"] += 1
         found["later"] |= later
         if size is None:
@@ -93,6 +99,11 @@ class Sizes:
         if state_of(stage, size, self.limits[stage.role]) == "too_large":
             found["too_long"] += 1
             found["first"] = found["first"] or unit.label
+
+    def fits(self, unit: Unit, size: Size | None) -> bool:
+        """Whether a smaller window would not help: it fits, or nobody knows."""
+        stage = self.operation.stage_of(unit.stage, unit.selector)
+        return not stage.least_output or size is None or state_of(stage, size, self.limits[stage.role]) in ("fits", "unknown")
 
     def saved(self) -> dict[str, Any]:
         return {"version": VERSION, "limits": {role: limits_as_values(each) for role, each in self.limits.items()}, "stages": self.stages}
@@ -107,6 +118,11 @@ def state_of(stage: Stage, size: Size, limits: Limits) -> str:
     return found.state
 
 
+def stage_in(operation: Operation, name: str, found: dict[str, Any]) -> Stage:
+    """A stage with the most that an answer in this job needs."""
+    return replace(operation.stage(name), output_tokens=found["output"]) if found.get("output") else operation.stage(name)
+
+
 def usable(plan: dict[str, Any] | None) -> bool:
     return bool(plan) and plan.get("version") == VERSION
 
@@ -114,7 +130,7 @@ def usable(plan: dict[str, Any] | None) -> bool:
 def what_blocks(operation: Operation, plan: dict[str, Any] | None, limits: Mapping[str, Limits], names: Mapping[str, str]) -> str | None:
     """Why no step of one kind can run with these limits, for people, or None. Then the job can't do what it says."""
     for name, found in plan["stages"].items() if usable(plan) else ():
-        stage = operation.stage(name)
+        stage = stage_in(operation, name, found)
         size = Size(found["text"], found["images"])
         verdict = budget(limits[stage.role], size, needed=stage.output_tokens)
         # How many are too long is known for the limits of the scan. With other limits only the longest one is.
@@ -136,7 +152,7 @@ def what_changed(operation: Operation, plan: dict[str, Any] | None, limits: Mapp
         if now["loaded"] == before["loaded"]:
             continue
         for name, found in plan["stages"].items():
-            stage = operation.stage(name)
+            stage = stage_in(operation, name, found)
             if stage.role == role and found["measured"]:
                 size = Size(found["text"], found["images"])
                 then = state_of(stage, size, Limits(configured=before["configured"], output=before["output"], loaded=before["loaded"]))
@@ -162,15 +178,17 @@ def lines(operation: Operation, plan: dict[str, Any] | None, names: Mapping[str,
                      f"The context of {name} is not known, so the app can't say whether everything fits.")
                     + (f" It writes at most {limits['output']:,} tokens." if limits["output"] else ""))
     for name, found in plan["stages"].items():
-        stage = operation.stage(name)
+        stage = stage_in(operation, name, found)
         limits = Limits(**{key: plan["limits"][stage.role][key] for key in ("configured", "loaded", "output")})
         size = Size(found["text"], found["images"])
         if not found["measured"]:
             said.append(f"{stage.title}: how long its requests are shows when the job runs. At most {stage.input_characters:,} characters.")
             continue
         about = budget(limits, size, needed=stage.output_tokens)
+        less = (f" It reads in parts of about {found['window']:,} characters, smaller than usual, so that they fit: that takes more requests."
+                if found.get("window") else "")
         text = (f"{stage.title}: the longest request has {'at least ' if found['later'] else ''}about {about.input:,} tokens (an estimate)"
-                f"{', with what earlier steps find on top' if found['later'] else ''}, and {stage.output_tokens:,} for the answer.")
+                f"{', with what earlier steps find on top' if found['later'] else ''}, and {stage.output_tokens:,} for the answer.{less}")
         state = state_of(stage, size, limits)
         if found["too_long"]:
             text += (f" {found['too_long']:,} of {found['steps']:,} {stage.unit[1]} can't fit, such as {found['first']}: they fail without being sent. "

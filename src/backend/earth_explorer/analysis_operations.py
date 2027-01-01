@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from earth_explorer.permissions import When, told
@@ -172,6 +172,9 @@ class Stage:
     # Steps that follow each other and have the same word here don't need each other: several agents do them at the same
     # time. A step without one starts after all before it, and those after it wait for it.
     together: str | None = None
+    # For a stage that reads windows (Operation.windows): the least tokens that the answer about a small one may need, also
+    # with thinking. The answer about half a window needs half of output_tokens, and never less than this.
+    least_output: int | None = None
 
     @property
     def most_calls(self) -> int:
@@ -246,6 +249,9 @@ class Operation:
     skips: dict[str, str] = field(default_factory=dict)
     # The kind of element that parts can choose, such as picture.
     parts: str | None = None
+    # How many characters a window of the text has, from the usual size to the smallest. The scan takes the largest with which
+    # every request fits in the model, and gives it to units as window in the request. Empty: it has no windows to make smaller.
+    windows: tuple[int, ...] = ()
     # The agent (agents.py) whose kind of work it is, for people. It adds no request, and the prompt of that agent is not used.
     specialization: str = "documents"
     # The metadata that it may change: a change of one of them before Start asks for another look.
@@ -253,6 +259,19 @@ class Operation:
 
     def stage(self, name: str) -> Stage:
         return next(stage for stage in (*self.stages, FINISH) if stage.name == name)
+
+    def stage_of(self, name: str, selector: dict[str, Any]) -> Stage:
+        """The stage of one step, whose answer can need less room than usual."""
+        stage = self.stage(name)
+        return replace(stage, output_tokens=selector["output_tokens"]) if "output_tokens" in selector else stage
+
+    def smaller(self, unit: Unit, window: int) -> Unit:
+        """The step with the room that its answer needs, when it reads a window smaller than usual."""
+        stage = self.stage(unit.stage)
+        if not stage.least_output or window >= self.windows[0]:
+            return unit
+        output = max(stage.least_output, stage.output_tokens * window // self.windows[0])
+        return replace(unit, selector={**unit.selector, "output_tokens": output})
 
     def groups(self, stages: list[str]) -> list[list[int]]:
         """The steps of a document, by their places: those of one group can run at the same time (Stage.together), and
