@@ -147,17 +147,19 @@ FIELDS: dict[tuple[str, str], dict[str, Callable[[Any], Any]]] = {
     ("tools", "list"): {},
     ("tools", "detail"): {"name": text},
     ("settings", "list"): {},
+    ("agents", "list"): {},
+    ("agents", "detail"): {"name": text},
     ("diagnostics", "log"): {},
 }
 REQUIRED = {
     ("collections", "detail"): {"collection_id"}, ("collections", "edit"): {"collection_id"},
     ("library", "document"): {"document"}, ("assets", "table"): {"asset"}, ("jobs", "detail"): {"job"},
     ("sessions", "detail"): {"session"}, ("models", "detail"): {"name"}, ("services", "detail"): {"name"},
-    ("tools", "detail"): {"name"},
+    ("tools", "detail"): {"name"}, ("agents", "detail"): {"name"},
 }
 VIEW_NAMES = {
     "globe": "globe", "collections": "Collections", "library": "Library", "assets": "Assets", "jobs": "Jobs",
-    "sessions": "Sessions", "models": "Models", "services": "Services", "tools": "Tools", "settings": "Settings",
+    "sessions": "Sessions", "models": "Models", "services": "Services", "tools": "Tools", "settings": "Settings", "agents": "Agents",
     "diagnostics": "Diagnostics",
 }
 BASE = {"v", "view", "mode", "status"}
@@ -475,6 +477,8 @@ DESCRIBERS: dict[tuple[str, str], Callable[[Any, dict[str, Any]], ScreenContext]
     ("tools", "list"): settings("Tools"),
     ("tools", "detail"): settings("Tools"),
     ("settings", "list"): speed_settings,
+    ("agents", "list"): settings("Agents"),
+    ("agents", "detail"): settings("Agents"),
     ("diagnostics", "log"): diagnostics_log,
 }
 assert set(DESCRIBERS) == set(FIELDS)

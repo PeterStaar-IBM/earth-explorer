@@ -21,8 +21,6 @@ const home = dataHome(root);
 const sessions = new Map();
 // The last writes of closed sessions, also of windows that are gone: the quit waits for them.
 const pendingWrites = createPendingWrites();
-// The latest system prompt and tools, for the start of each new session's log.
-let lastSystem = null;
 const attributionLinks = new Set([
   "https://www.openstreetmap.org/copyright",
   "https://cesium.com/",
@@ -57,9 +55,6 @@ function closeSessions(page = null) {
 function openSession(backend, page, id, file = null) {
   const log = createSessionLog(backend, { id, file });
   const session = { page, log, recorder: createSessionRecorder(log), answer: null, controller: null };
-  if (!file && lastSystem) {
-    session.recorder.prepare({ ...lastSystem, time: new Date().toISOString() });
-  }
   sessions.set(id, session);
 }
 
@@ -93,7 +88,7 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim(), findSession(id, page).recorder.trace);
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "setTask", "settings", "saveSettings", "services", "saveService", "tools", "saveTool", "chatDestination", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentSection", "thumbnail", "picture", "tableRows", "documentTable", "jobs", "job", "jobItems", "changeJob", "analysisOperations", "prepareAnalysis", "jobResults", "jobResult",
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "setTask", "settings", "saveSettings", "services", "saveService", "tools", "saveTool", "agents", "saveAgent", "saveDefaultAgent", "chatDestination", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentSection", "thumbnail", "picture", "tableRows", "documentTable", "jobs", "job", "jobItems", "changeJob", "analysisOperations", "prepareAnalysis", "jobResults", "jobResult",
   "jobEvidence", "jobHeadings", "jobWritten", "jobSession", "collections", "collectionMembers", "changeCollection"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }
@@ -133,9 +128,6 @@ function registerHandlers(backend) {
   handle("backend:prepare", ([id, name, agent], page) => {
     const session = findSession(id, page);
     return backend.prepare(name, agent, (entry) => {
-      if (entry.type === "system") {
-        lastSystem = entry;
-      }
       session.answer?.flush();
       session.recorder.prepare(entry);
     });

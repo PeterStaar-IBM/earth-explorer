@@ -2,11 +2,11 @@
 const { createSettingsPanel, activityLines, settingValue } = (() => {
   const POLL_MS = 2000;
 
-  // What runs now, one line each: "Agents: 12 of 16", then why something waits.
+  // What runs now, one line each: "Model tasks: 12 of 16", then why something waits.
   function activityLines(activity) {
     const { agents, threads, conversions, servers, waiting } = activity;
     return [
-      `Agents: ${agents.active} of ${agents.limit}${agents.active > agents.limit ? ", fewer as they finish" : ""}`,
+      `Model tasks: ${agents.active} of ${agents.limit}${agents.active > agents.limit ? ", fewer as they finish" : ""}`,
       `Threads: ${threads.active} of ${threads.limit}${threads.active > threads.limit ? ", fewer as they finish" : ""}`,
       ...(conversions ? [`Conversions: ${conversions}`] : []),
       ...servers.map(({ name, active, limit }) => `${name}: ${active} of ${limit} at the same time`),

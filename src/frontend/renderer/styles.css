@@ -2782,3 +2782,52 @@ code.row-id {
   max-width: 70ch;
   overflow-wrap: anywhere;
 }
+
+/* The agents: who answers, below the name of the session, and the form of an agent. */
+#active-agent {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+  padding: 0;
+  font: inherit;
+}
+
+#active-agent:hover {
+  text-decoration: underline;
+}
+
+.agent-form textarea,
+.agent-form select {
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0a1a32;
+  color: var(--text);
+  padding: 0.55rem 0.7rem;
+  font: inherit;
+  font-size: 0.9rem;
+  resize: vertical;
+}
+
+.agent-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.3rem 1rem;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.6rem 0.8rem;
+}
+
+.agent-checks legend {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.agent-form details label {
+  grid-template-columns: 1fr 12rem;
+  align-items: center;
+  margin: 0.3rem 0;
+}

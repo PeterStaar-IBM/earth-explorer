@@ -2,6 +2,8 @@
 
 An agent is a prompt, what it may do (permissions.py), and maybe a model of its own."""
 
+import hashlib
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
@@ -11,7 +13,7 @@ from typing import Any
 
 from earth_explorer import analysis_operations, paths
 from earth_explorer.permissions import EXPORT_TABLES, GRANTS, GROUPS, SAVE_TABLES, Grant, When, advice
-from earth_explorer.settings import AppError, read_yaml
+from earth_explorer.settings import AppError, read_yaml, write_yaml
 from earth_explorer.tools import TOOLS
 
 PROMPTS = Path(__file__).parent / "prompts"
@@ -22,6 +24,8 @@ CHAT_MODEL = "chat"
 # The most characters of the user's own instructions for an agent.
 MOST_INSTRUCTIONS = 4_000
 MOST_STEPS = 1_000
+# One change of agents.yaml at a time.
+SAVING = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -175,3 +179,65 @@ def parse(document: Mapping[str, Any]) -> Agents:
 
 def read() -> Agents:
     return parse(read_yaml(paths.agents_file())[1])
+
+
+def read_all() -> tuple[Agents, dict[str, Any], str]:
+    """The agents, what agents.yaml says itself, and which text of the file that was, for changed."""
+    text, document = read_yaml(paths.agents_file())
+    return parse(document), document, revision_of(text)
+
+
+def revision_of(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def change(wanted: Any, settings: Any, revision: Any, write: bool = True) -> Agent:
+    """Saves the settings of one agent, or only checks them. A setting of None goes back to the built-in one, and None
+    for all of them resets the agent. revision: of the file that the user saw, so that nothing is lost that somebody
+    else saved since."""
+    with SAVING:
+        text, document = read_yaml(paths.agents_file())
+        if wanted not in BUILT_IN:
+            raise AppError("There is no such agent.")
+        if settings is not None and not isinstance(settings, dict):
+            raise AppError("Give the settings of the agent.")
+        if write and revision != revision_of(text):
+            raise AppError(f"{paths.agents_file().name} changed since you opened this agent. Nothing was saved: open it again to see what it has now.")
+        saved = document.get("agents")
+        entries = saved if isinstance(saved, dict) else {}
+        entry = entries.get(wanted)
+        entry = entry if isinstance(entry, dict) else {}
+        if settings is None:
+            entry = {}
+        for name, value in (settings or {}).items():
+            if value is None:
+                entry.pop(name, None)
+            else:
+                entry[name] = value
+        # An error in the rest of the file is an error here too: it is for the user to correct.
+        if entry:
+            entries[wanted] = entry
+        else:
+            entries.pop(wanted, None)
+        if entries:
+            document["agents"] = entries
+        else:
+            document.pop("agents", None)
+        found = parse(document).agents[wanted]
+        if write:
+            write_yaml(paths.agents_file(), text, document)
+        return found
+
+
+def set_default(wanted: Any) -> None:
+    """The agent of new sessions."""
+    with SAVING:
+        text, document = read_yaml(paths.agents_file())
+        if not isinstance(wanted, str) or wanted not in BUILT_IN:
+            raise AppError("There is no such agent.")
+        if wanted == GENERAL:
+            document.pop("default", None)
+        else:
+            document["default"] = wanted
+        parse(document)
+        write_yaml(paths.agents_file(), text, document)

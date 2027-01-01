@@ -160,6 +160,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/list-pager.js` | "Show more" below a list, and "New items · Refresh" when it changed |
 | `src/frontend/renderer/detail-view.js` | What the views share, as the Library first did it: the ID in a row, the folded Details of a detail, the bar of a detail with ←, rows with a picture, a title, one line and a ⋯ menu, the menu, the pictures of first pages, and the way back (← , Escape, ⌘[ or Alt+←, the back button of a mouse) |
 | `src/frontend/renderer/panels/model-panel.js` | The Models view: a heading for each server, and one row for each model, as in the Library |
+| `src/frontend/renderer/panels/agent-panel.js` | The Agents view: who answers in this session, and the form of each agent |
 | `src/frontend/renderer/panels/settings-panel.js` | The Settings view: threads and agents, and what the jobs do now |
 | `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views: one row for each with its switch, as in the Library, and a page for each |
 | `src/frontend/renderer/panels/asset-panel.js` | The Assets view: one row for each table with a ⋯ menu, as in the Library, and the page of a table with its Details |

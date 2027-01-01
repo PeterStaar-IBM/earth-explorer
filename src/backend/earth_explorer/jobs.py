@@ -472,7 +472,7 @@ class Jobs:
                   AND i.state IN ('waiting', 'retry_wait') LIMIT 1""", (job_no, *full)).fetchone()
             if row:
                 self.waiting[job_no] = {
-                    "model": f"All {self.speed.agents} agents are busy.",
+                    "model": f"All {self.speed.agents} concurrent model tasks are busy.",
                     "default": f"All {self.speed.threads} threads are busy.",
                 }.get(row[0], "Other files are being converted.")
 

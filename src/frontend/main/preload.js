@@ -17,8 +17,13 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   chatDestination: (agent, model, earlier) => ipcRenderer.invoke("backend:chatDestination", agent, model, earlier),
   services: () => ipcRenderer.invoke("backend:services"),
   saveService: (id, changes) => ipcRenderer.invoke("backend:saveService", id, changes),
-  tools: () => ipcRenderer.invoke("backend:tools"),
-  saveTool: (name, enabled) => ipcRenderer.invoke("backend:saveTool", name, enabled),
+  // agent and model: whose tools these are. Without them, for everybody.
+  tools: (agent, model) => ipcRenderer.invoke("backend:tools", agent, model),
+  saveTool: (name, enabled, agent, model) => ipcRenderer.invoke("backend:saveTool", name, enabled, agent, model),
+  // model: the one of the chat, for what each agent can do now. settings null resets; check: only look at the result.
+  agents: (model) => ipcRenderer.invoke("backend:agents", model),
+  saveAgent: (id, settings, revision, model, check) => ipcRenderer.invoke("backend:saveAgent", id, settings, revision, model, check),
+  saveDefaultAgent: (id, model) => ipcRenderer.invoke("backend:saveDefaultAgent", id, model),
   // The lists come in pages: without a cursor the first one, else the one after it.
   assets: (cursor, collection) => ipcRenderer.invoke("assets:list", cursor, collection),
   assetByReference: (reference) => ipcRenderer.invoke("assets:byReference", reference),

@@ -6,7 +6,7 @@
 
 [Goals](#1-goals-and-examples) · [Baseline](#2-current-behavior-and-review-findings) · [Tools](#3-tool-groups-and-permissions) · [Profiles](#4-agent-profiles-and-session-settings) · [Limits](#5-model-context-and-output-limits) · [Navigation](#6-left-panel-navigation) · [Jobs](#7-background-job-selection-and-approval) · [Implementation](#8-implementation) · [Release checks](#9-release-checks) · [Review decisions](#10-decisions-from-claudes-review) · [Additional findings](#11-additional-findings-and-regression-cases)
 
-**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 2 are done; the other phases are open.
+**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 3 are done; the other phases are open.
 
 ## 1. Goals and examples
 
@@ -438,14 +438,16 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
 ### Phase 3. Select and edit agents
 
-- [ ] **11b. Prepare the correct model without cross-session prompt reuse.** Requires 11a.
+- [x] **11b. Prepare the correct model without cross-session prompt reuse.** Requires 11a.
 
     1. Debounce Ollama preparation after an agent change or activation of a session with a different effective configuration. Cancel obsolete preparation when another switch or a question supersedes it. Keep preparation separate from stopping an active reply.
     2. Remove cross-session reuse of [lastSystem](../../src/frontend/main/main.js#L60). Use the [recorder’s request trace](../../src/frontend/main/session-recorder.js#L43) for the actual prompt and tools. Scope any warm-up cache to the destination, model, prompt, tools, relevant configuration and date. Invalidate changes.
 
     **Verify** — Rapidly switch General → Geo → Documents, then ask a question. Only the final needed preparation survives. A new session never starts with another session’s system entry. Measure cold and warm latency separately before claiming a performance improvement.
 
-- [ ] **12a. Implement selection, matching and session feedback.** Requires 04, 11b.
+    **Done, 1 January 2027** — Preparation starts 0.6 s after the last change, and only when the agent, its model or the day is another, or a setting changed. A newer choice stops the one that runs, and so does a question to another agent. A new session starts without the system entry of another one: its first question or preparation writes it. Latency was not measured, so nothing is claimed about it. Tests: `tests/integration/models.test.js`.
+
+- [x] **12a. Implement selection, matching and session feedback.** Requires 04, 11b.
 
     1. Add `/agents` and `/agent` to [commands.js](../../src/frontend/renderer/commands.js), help, suggestions and [app.js](../../src/frontend/renderer/app.js#L915). Use one optional argument. Implement the matching order in §4. Reuse the model selector’s matching behavior without its `active.stop()` action.
     2. Add the Agents list and clickable agent and model header. Use the same list order for numbers and rendering. On ambiguous or absent matches, explain the result and open the panel without changing selection. Give next-question feedback during an answer.
@@ -453,13 +455,17 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — Exercise every command row in §4, mixed case, ambiguous partial matches, zero and out-of-range numbers, `/help agents` and alias suggestions. Test `/agents general` with Geo as default, no model, `/model off`, two sessions, switching during a response and restart.
 
-- [ ] **12b. Add editable settings and reset behavior.** Requires 12a.
+    **Done, 1 January 2027** — A name matches an ID or title exactly, or else a part that only one agent has. With no or several matches the panel opens and nothing changes. An agent with its own model needs a chat model too, so that `/model off` is for all agents. Concurrency is now "Concurrent model tasks" in Settings, in the docs and in why a job waits. Tests: `agent-panel.test.js`. Checked in Electron: selection, a switch during an answer, restart, `/model off` and a new session with another default.
+
+- [x] **12b. Add editable settings and reset behavior.** Requires 12a.
 
     1. Expose profile list, validated save, reset and new-session default through backend routes and the Electron bridge. Route writes through the backend. Preserve unrelated YAML entries and comments. Reject invalid or stale edits without losing the stored values or the draft.
     2. Show description, instructions and length counter, inherited and overridden model, thinking level, step limit, tool groups, inclusions, exclusions, effective tools and reasons. Display the difference between editing a shared profile, selecting it here and **Use for new sessions**.
     3. Use server validation for preview and save. Refresh the header, `/tools` and next preparation on successful edits. Reset only the selected profile. Provide a safe screen note for the panel without user-entered drafts. Update [commands.md](../../docs/commands.md) and [guide.md](../../docs/guide.md#threads-and-agents).
 
     **Verify** — Save, reload and reset each profile. Check another session’s selection, an in-flight answer, global switches, the existing scheduler limit and saved defaults. Attempt invalid and concurrent changes. Inspect screen notes while an unsaved prompt is visible.
+
+    **Done, 1 January 2027** — A save sends only what changed, with the revision of `agents.yaml` that the user saw; an older one saves nothing and keeps the draft. A value that is the built-in one is taken out of the file. **Check** uses the same validation without saving. `/tools` shows what the agent of the session can do. Tests: `test_agents.py`, `agent-panel.test.js`. In Electron an unsaved draft was not in the request of a question. The milestone below was run with a stand-in model server, not with a live model, and its table was put in the catalogue beforehand: Documents queried it, and Geo showed its 3 places, also after a restart.
 
 **Interactive milestone.** Open three sessions on the same model. Confirm distinct instructions and actual permissions for General, Documents and Geo. Use Documents to save a table, query it, switch to Geo and display the correct saved locations. Repeat after restart.
 

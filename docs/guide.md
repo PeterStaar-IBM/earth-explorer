@@ -29,15 +29,34 @@ Good to know:
 - A new message stops the reply that is being written.
 - Your conversation is sent to the server you choose.
 
-### Threads and agents
+### Agents
+
+An agent is who answers in a session, with its own instructions and tools:
+
+- **General** can use everything. It answers in new sessions.
+- **Documents** reads, compares and analyzes your documents, and cites them. It has no web and no maps.
+- **Geo** finds places and things on the map, measures, and shows results on the globe.
+
+Type `/agents` to see them, or `/agents geo`, a part of a name or a number to use one in this session, from your next question. An answer that is being written goes on with its own agent. Each session keeps its agent, also after a restart. The line below the name of the session says who answers, and with which model; click the agent to open the list.
+
+Another agent goes on with the same session: it gets your earlier questions, their answers, and the tables and documents that they saved, but not the steps in between. So let Documents make a table, type `/agents geo`, and ask "show those on the globe".
+
+Open an agent to see its tools and why it doesn't have the others:
+
+- **Edit** changes its instructions, model, thinking, steps and tools, in all sessions. **Check** shows what it would have, without saving. **Reset** goes back to what is built in. The choices are saved in `.local/config/agents.yaml`; see [`config/agents.example.yaml`](config/agents.example.yaml).
+- **Use for new sessions** makes it the agent of new sessions. The open ones keep theirs.
+
+**Earlier questions stay where they were answered until you say otherwise.** When the next answer comes from another server, because you chose another model or the agent has its own, the chat asks once if your earlier questions may go there. To a model on this computer they may always go.
+
+### Threads and concurrent model tasks
 
 Jobs work in the background. `/settings` says how much they do at the same time, and shows what they do now:
 
 - **Threads** is work on this computer. The default is the number of processor cores minus 2.
-- **Agents** is how many documents a model works on at the same time, in all jobs. Agents that no waiting document needs help with the others: the pictures, tables or parts of one document are then read at the same time. The default is 16. With a model that runs elsewhere it can be much higher than the threads, because an agent mostly waits.
+- **Concurrent model tasks** (`agents` in `app.yaml`) is how many documents a model works on at the same time, in all jobs. Those that no waiting document needs help with the others: the pictures, tables or parts of one document are then read at the same time. The default is 16. With a model that runs elsewhere it can be much higher than the threads, because such a task mostly waits.
 - **A server on this computer gets one request of the jobs at a time,** and your questions in the chat go first. For another number, edit the server in `/model`: **Requests of jobs at the same time**.
 
-A change counts at once. With fewer agents, those that are working finish first. The jobs of the library convert documents, which has its own limits: agents are for the [jobs that ask a model about documents](#jobs-that-ask-a-model-about-documents).
+A change counts at once. With fewer model tasks, those that are running finish first. The jobs of the library convert documents, which has its own limits: model tasks are for the [jobs that ask a model about documents](#jobs-that-ask-a-model-about-documents).
 
 When a server answers that it gets too many requests, the jobs wait as long as it asks, and then send it half as many at the same time. The number goes up again with each round that works.
 

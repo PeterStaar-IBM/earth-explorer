@@ -67,6 +67,9 @@ async function boot() {
   const suggestions = document.getElementById("suggestions");
   const modelsView = document.getElementById("models-view");
   const modelLabel = document.getElementById("active-model");
+  const agentButton = document.getElementById("active-agent");
+  const modelName = document.getElementById("active-model-name");
+  const agentsView = document.getElementById("agents-view");
   const sessionLabel = document.getElementById("session-id");
   const servicesView = document.getElementById("services-view");
   const toolsView = document.getElementById("tools-view");
@@ -78,7 +81,7 @@ async function boot() {
   const collectionsView = document.getElementById("collections-view");
   const resultList = document.getElementById("results");
 
-  if (![globeContainer, chatForm, chatInput, chats, sessionBar, status, suggestions, modelsView, modelLabel,
+  if (![globeContainer, chatForm, chatInput, chats, sessionBar, status, suggestions, modelsView, modelLabel, agentButton, modelName, agentsView,
     servicesView, toolsView, settingsView, sessionsView, assetsView, libraryView, jobsView, collectionsView, resultList].every(Boolean)) {
     throw new Error("Required DOM elements are missing.");
   }
@@ -471,6 +474,10 @@ async function boot() {
     fitInput();
     hideSuggestions();
     updateSession(session);
+    drawModelLabel();
+    agentPanel.redraw();
+    showToolsOfAgent();
+    prepareSoon();
     drawMap(session);
     chatInput.focus();
   }
@@ -483,7 +490,9 @@ async function boot() {
     }
     const id = await call("newSession");
     if (opening === latestOpening) {
-      showSession(addSession({ id }));
+      const session = addSession({ id });
+      session.setAgent(agentPanel.standard());
+      showSession(session);
     }
   }
 
@@ -557,17 +566,50 @@ async function boot() {
 
   let preparing = null;
 
+  // The agent of the session, and the model that it answers with.
+  function activeAgent() {
+    return agentPanel.agents().find(({ id }) => id === active?.agent) ?? null;
+  }
+
   function drawModelLabel() {
-    const level = thinkingLevel(activeModel);
-    const facts = panel.choices().find((item) => item.name === activeModel)?.facts ?? {};
-    modelLabel.textContent = activeModel
-      ? ["Using " + activeModel, ...modelFacts(facts), level && `thinking: ${level}`,
-        preparing === activeModel && "getting ready…"].filter(Boolean).join(" · ") : "";
-    modelLabel.hidden = !activeModel;
+    const agent = activeAgent();
+    // Without a chat model no agent answers, also not one with a model of its own: /model off is for all of them.
+    const name = activeModel && agentLabel(agent, activeModel);
+    const level = agent?.settings.thinking && !agent.problems.length ? agent.settings.thinking : thinkingLevel(name);
+    const facts = panel.choices().find((item) => item.name === name)?.facts ?? {};
+    agentButton.textContent = agent?.title ?? "";
+    modelName.textContent = ["", ...(name ? ["Using " + name, ...modelFacts(facts), level && `thinking: ${level}`,
+      preparing === name && "getting ready…"] : ["no chat model"])].filter((part) => part || part === "").join(" · ");
+    modelLabel.hidden = !agent;
+  }
+
+  // What was made ready last: the agent, its model and the day, which is in the prompt. Null after any change of
+  // the agents, the tools, the services or the models.
+  let prepared = null;
+  let prepareTimer = null;
+  let latestPreparation = 0;
+
+  // Makes the agent of the session ready once the user stays with it: going through sessions or agents quickly
+  // prepares only the last one, and a question first needs no preparation at all.
+  function prepareSoon(changed = false) {
+    clearTimeout(prepareTimer);
+    if (changed) {
+      prepared = null;
+    }
+    prepareTimer = setTimeout(() => {
+      const agent = activeAgent();
+      const name = activeModel && agentLabel(agent, activeModel);
+      const wanted = JSON.stringify([agent?.id, name, new Date().toDateString()]);
+      if (agent && name && wanted !== prepared) {
+        prepared = wanted;
+        prepareModel(name);
+      }
+    }, 600);
   }
 
   // Loads the model in the background, so that the first answer is faster. Questions can already be asked.
   async function prepareModel(name) {
+    const current = ++latestPreparation;
     preparing = name;
     drawModelLabel();
     const started = performance.now();
@@ -575,15 +617,65 @@ async function boot() {
       await call("prepare", active.id, name, active.agent);
       debug(`${name} was ready after ${((performance.now() - started) / 1000).toFixed(1)} s`);
     } catch (error) {
+      if (current === latestPreparation) {
+        prepared = null;
+      }
       debug(`Could not prepare ${name}: ${error.message}`, "error");
     } finally {
-      if (preparing === name) {
+      if (current === latestPreparation) {
         preparing = null;
         drawModelLabel();
       }
     }
   }
 
+  // Uses an agent in the open session, from its next question. An answer that is being written goes on.
+  function useAgent({ id, title }) {
+    if (active.agent === id) {
+      addMessage(`${title} already answers in this session.`);
+      return;
+    }
+    active.setAgent(id);
+    const own = activeModel ? "" : " It needs a chat model first: type /model.";
+    addMessage(active.answering ? `${title} answers from your next question.${own}` : `${title} answers in this session now.${own}`);
+    drawModelLabel();
+    agentPanel.redraw();
+    showToolsOfAgent();
+    prepareSoon();
+  }
+
+  // The Tools view, when it is open, is about the agent of the session.
+  function showToolsOfAgent() {
+    if (!toolsView.classList.contains("hidden-view")) {
+      toolPanel.load();
+    }
+  }
+
+  async function changeAgents(wanted) {
+    if (wanted) {
+      await agentPanel.refresh();
+      const { agent, problem } = findAgent(agentPanel.agents(), wanted);
+      if (agent) {
+        useAgent(agent);
+        return;
+      }
+      addMessage(problem);
+    }
+    layout.showView("agents");
+    await agentPanel.load();
+  }
+
+  const agentPanel = createAgentPanel({
+    element: agentsView, call,
+    getActive: () => active?.agent, getModel: () => activeModel,
+    getModels: () => panel.choices().filter(({ chat }) => chat).map(({ name }) => name),
+    onUse: useAgent,
+    onChange: () => {
+      drawModelLabel();
+      prepareSoon(true);
+    },
+  });
+  agentButton.addEventListener("click", () => changeAgents("").catch(showError));
   const servicePanel = createServicePanel({ element: servicesView, call });
   // The presets that --model can use on this computer, for the suggestions: loaded at the start, and again with
   // /services, as a setup or a job can add one.
@@ -596,7 +688,9 @@ async function boot() {
     }
   }
   loadVlmPresets();
-  const toolPanel = createToolPanel({ element: toolsView, call });
+  const toolPanel = createToolPanel({
+    element: toolsView, call, context: () => [active?.agent, activeModel], onChange: () => prepareSoon(true),
+  });
   const settingsPanel = createSettingsPanel({ element: settingsView, call });
   const sessionPanel = createSessionPanel({
     element: sessionsView,
@@ -666,6 +760,7 @@ async function boot() {
       models: () => panel.screen(),
       services: () => servicePanel.screen(),
       tools: () => toolPanel.screen(),
+      agents: () => agentPanel.screen(),
       settings: () => settingsPanel.screen(),
       diagnostics: () => ({ mode: "log", status: "ready" }),
     },
@@ -907,7 +1002,10 @@ async function boot() {
     element: modelsView,
     call,
     onUse: (name) => useModel(name).catch(showError),
-    onChange: ({ active }) => setActiveModel(active),
+    onChange: ({ active }) => {
+      setActiveModel(active);
+      prepareSoon(true);
+    },
   });
 
   // All sessions use the same model. Answers in other sessions finish with the model they started with.
@@ -916,6 +1014,7 @@ async function boot() {
     await call("useModel", name);
     setActiveModel(name);
     panel.setActive(name);
+    agentPanel.refresh().catch((error) => debug(error.message, "error"));
     if (!name) {
       addMessage("No chat model. Plain text searches for places.");
       return;
@@ -923,7 +1022,7 @@ async function boot() {
     const { known, modes } = panel.choices().find((item) => item.name === name) ?? {};
     addMessage(`Now chatting with ${name}.${known && !modes.includes("Tools")
       ? " It doesn't support tools, so it can't search or use the globe." : ""}`);
-    prepareModel(name);
+    prepareSoon(true);
   }
 
   async function changeModels(wanted) {
@@ -968,7 +1067,7 @@ async function boot() {
       if (active && !server?.ready) {
         addMessage(`${active} is not available right now. ${server?.status ?? "Its server may not be running."}`);
       } else if (active) {
-        prepareModel(active);
+        prepareSoon(true);
       }
     } catch (error) {
       addMessage(`Could not load the models. ${error.message}`);
@@ -978,6 +1077,7 @@ async function boot() {
   // Asks the agent of the session, or the one that is named. Before earlier questions go to a server that they were
   // not answered at, the user decides.
   async function ask(text, agent = active.agent) {
+    clearTimeout(prepareTimer);
     const session = active;
     const screen = whatIsOnScreen();
     session.stop();
@@ -1016,6 +1116,7 @@ async function boot() {
       layout.showView("globe");
     },
     model: changeModels,
+    agents: changeAgents,
     async services() {
       loadVlmPresets();
       layout.showView("services");
@@ -1316,6 +1417,12 @@ async function boot() {
     }
     if (!error) {
       await restoreModel();
+      await agentPanel.refresh().catch(showError);
+      // The first session was there before the agents were known.
+      if (!active.started && active.agent !== agentPanel.standard()) {
+        active.setAgent(agentPanel.standard());
+        drawModelLabel();
+      }
     }
   } catch (error) {
     status.textContent = `Could not connect to the geocoding service. ${error.message}`;

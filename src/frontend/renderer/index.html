@@ -41,7 +41,7 @@
             </label>
             <label>
               Requests of jobs at the same time
-              <input name="parallel" type="number" min="1" max="1000" step="1" placeholder="1 on this computer, else as many as agents" />
+              <input name="parallel" type="number" min="1" max="1000" step="1" placeholder="1 on this computer, else as many as the concurrent model tasks" />
             </label>
             <label id="remove-key" class="checkbox">
               <input name="remove_key" type="checkbox" /> Remove the saved API key
@@ -60,6 +60,14 @@
           <p id="model-file" class="model-detail"></p>
         </section>
 
+        <section id="agents-view" class="view page hidden-view" aria-label="Agents">
+          <header class="page-header"><h2>Agents</h2></header>
+          <p class="model-detail page-intro">Who answers in this session. Each agent has its own instructions and tools.</p>
+          <p class="page-message" role="status"></p>
+          <div class="card-list"></div>
+          <p class="model-detail page-file"></p>
+        </section>
+
         <section id="services-view" class="view page hidden-view" aria-label="Services">
           <header class="page-header"><h2>Services</h2></header>
           <p class="model-detail page-intro">The online services that Earth Explorer uses. Services that are off are never contacted.</p>
@@ -70,7 +78,7 @@
 
         <section id="tools-view" class="view page hidden-view" aria-label="Tools">
           <header class="page-header"><h2>Tools</h2></header>
-          <p class="model-detail page-intro">What a chat model can do. It only gets the tools that are on.</p>
+          <p id="tools-intro" class="model-detail page-intro">What a chat model can do. It only gets the tools that are on.</p>
           <p class="page-message" role="status"></p>
           <div class="card-list"></div>
           <p class="model-detail page-file"></p>
@@ -87,7 +95,7 @@
             </label>
             <p id="threads-help" class="model-detail">Work on this computer, such as reading documents. Docling uses as many when it starts next.</p>
             <label>
-              Agents
+              Concurrent model tasks
               <input name="agents" type="number" step="1" aria-describedby="agents-help" />
             </label>
             <p id="agents-help" class="model-detail">Items that a model works on at the same time, in all jobs. With a model that runs elsewhere, this can be many more than the threads. A server on this computer gets one request at a time, unless you change that in <code>/model</code>.</p>
@@ -304,7 +312,7 @@
             </div>
           </div>
           <p id="session-id" class="session-id" hidden></p>
-          <p id="active-model" hidden></p>
+          <p id="active-model" hidden><button id="active-agent" type="button" class="text-button" title="Show the agents"></button><span id="active-model-name"></span></p>
         </header>
 
         <div id="chats" class="chats"></div>
@@ -349,6 +357,7 @@
     <script defer src="./panels/job-session.js"></script>
     <script defer src="./job-card.js"></script>
     <script defer src="./panels/service-panel.js"></script>
+    <script defer src="./panels/agent-panel.js"></script>
     <script defer src="./panels/settings-panel.js"></script>
     <script defer src="./panels/session-panel.js"></script>
     <script defer src="./chart-view.js"></script>

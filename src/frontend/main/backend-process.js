@@ -182,16 +182,22 @@ function startBackend(root, home = dataHome(root)) {
   // question: { session, request_id, agent, turns, forward }, from the main process, which knows the session of the window. A job that the
   // model prepares belongs to them, so that the same question makes it once.
   function chat(model, messages, onEvent, onTrace, stopSignal = signal, screen = null, question = {}) {
+    // Getting something else ready would only make this answer wait.
+    if (preparing && (preparing.name !== model || preparing.agent !== question.agent)) {
+      preparing.controller.abort(new Error("A question came first."));
+      preparing = null;
+    }
     return stream("/api/chat", { model, messages, ...(screen ? { screen } : {}), ...question }, stopSignal, onEvent, onTrace);
   }
 
-  let currentPreparation = null;
+  let preparing = null;
 
-  // Loads a model, so that its first answer is faster. Choosing another model stops this.
+  // Loads a model, so that its first answer is faster. Choosing another model or agent stops this, and so does a
+  // question to another one.
   function prepare(name, agent, onTrace) {
-    currentPreparation?.abort(new Error("Another model was chosen."));
-    currentPreparation = new AbortController();
-    return stream("/api/models/prepare", { name, agent }, currentPreparation.signal, null, onTrace);
+    preparing?.controller.abort(new Error("Another model or agent was chosen."));
+    preparing = { name, agent, controller: new AbortController() };
+    return stream("/api/models/prepare", { name, agent }, preparing.controller.signal, null, onTrace);
   }
 
   return {
@@ -213,8 +219,11 @@ function startBackend(root, home = dataHome(root)) {
     saveSettings: (settings) => request("/api/settings/save", { settings }),
     services: () => request("/api/services"),
     saveService: (id, { enabled, url, key, approve }) => request("/api/services/save", { id, enabled, url, key, approve }),
-    tools: () => request("/api/tools"),
-    saveTool: (name, enabled) => request("/api/tools/save", { name, enabled }),
+    tools: (agent, model) => request(`/api/tools${pageQuery(null, { agent, model })}`),
+    saveTool: (name, enabled, agent, model) => request("/api/tools/save", { name, enabled, agent, model }),
+    agents: (model) => request(`/api/agents${pageQuery(null, { model })}`),
+    saveAgent: (id, settings, revision, model, check) => request("/api/agents/save", { id, settings, revision, model, check }),
+    saveDefaultAgent: (id, model) => request("/api/agents/default", { id, model }),
     assets: (cursor, collection) => request(`/api/assets${pageQuery(cursor, { collection })}`),
     byReference: (reference, kind) => request(`/api/assets/by-reference/${encodeURIComponent(reference)}?kind=${kind}`),
     assetMarkers: (assets, selection) => request("/api/assets/markers", { assets, selection }),

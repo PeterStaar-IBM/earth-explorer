@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from earth_explorer import agents, analysis_operations, extract_metadata, summarize, tools
+from earth_explorer import agents, analysis_operations, extract_metadata, models, summarize, tools
 from earth_explorer.permissions import SAVE_TABLES, rendered
 from earth_explorer.settings import AppError, read_yaml
 
@@ -103,6 +103,66 @@ class AgentsTest(unittest.TestCase):
                 named = {name for name in tools.TOOLS if name in text}
                 self.assertLessEqual(named, allowed.tools, agent.id)
                 self.assertNotRegex(text, r"(?m)^(- )?\[[a-z_.]+[\],]")
+
+    # Saving
+
+    def revision(self):
+        return agents.read_all()[2]
+
+    def test_a_change_keeps_comments_and_other_agents_and_a_reset_takes_it_away(self):
+        self.file.write_text("# Mine\ndefault: geo\nagents:\n  geo:\n    max_steps: 5  # few\n")
+        agents.change("documents", {"instructions": "Cite pages.", "thinking": "low", "model": None}, self.revision())
+        text = self.file.read_text()
+        for kept in ("# Mine", "default: geo", "max_steps: 5  # few", "Cite pages."):
+            self.assertIn(kept, text)
+        self.assertEqual(agents.read().agents["documents"].changed, {"instructions", "thinking"})
+        agents.change("documents", {"thinking": None}, self.revision())
+        self.assertEqual(agents.read().agents["documents"].changed, {"instructions"})
+        agents.change("documents", None, self.revision())
+        self.assertEqual(agents.read().agents["documents"], agents.BUILT_IN["documents"])
+        self.assertEqual(agents.read().agents["geo"].max_steps, 5)
+        agents.set_default("general")
+        self.assertEqual(agents.read().default, "general")
+        self.assertIn("# few", self.file.read_text())
+
+    def test_a_wrong_or_late_change_saves_nothing(self):
+        seen = self.revision()
+        with self.assertRaisesRegex(AppError, "agents.geo.max_steps"):
+            agents.change("geo", {"max_steps": 0}, seen)
+        self.assertFalse(self.file.exists())
+        # Only looked at.
+        self.assertEqual(agents.change("geo", {"tool_groups": []}, None, write=False).grant.groups, ())
+        self.assertFalse(self.file.exists())
+        agents.change("geo", {"max_steps": 7}, seen)
+        before = self.file.read_text()
+        with self.assertRaisesRegex(AppError, "changed since you opened"):
+            agents.change("geo", {"max_steps": 9}, seen)
+        with self.assertRaisesRegex(AppError, "no such agent"):
+            agents.change("maps", {}, self.revision())
+        with self.assertRaisesRegex(AppError, "no such agent"):
+            agents.set_default("maps")
+        self.assertEqual(self.file.read_text(), before)
+
+    def test_the_overview_says_what_each_agent_can_do_now(self):
+        (self.file.parent / "models.yaml").write_text("models:\n  - { name: Gateway, url: 'https://gateway.test/v1', model: m }\n")
+        box = tools.Toolbox(mock.Mock(), mock.Mock(), mock.Mock())
+        box.analysis = mock.Mock()
+        found = models.agents_overview(box, "Gateway")
+        general, documents, _ = found["agents"]
+        self.assertEqual((found["default"], general["now"]["model"], general["problems"]), ("general", "Gateway", []))
+        self.assertTrue(all(tool["reason"] is None for tool in general["tools"]))
+        reasons = {tool["name"]: tool["reason"] for tool in documents["tools"]}
+        self.assertIsNone(reasons["read_document"])
+        self.assertIn("agent", reasons["show_markers"])
+        [query] = [tool for tool in documents["tools"] if tool["name"] == "query_tables"]
+        self.assertEqual(query["withheld"], ["replaces", "save_as"])
+        # Without a chat model the settings are still there.
+        self.assertIn("Choose a chat model", models.agents_overview(box, None)["agents"][0]["problems"][0])
+        with self.assertRaisesRegex(AppError, "There is no model Gone"):
+            models.change_agent(box, "geo", {"model": "Gone"}, found["revision"], "Gateway", True)
+        changed = models.change_agent(box, "geo", {"model": "Gateway", "max_steps": 3}, None, None, False)
+        self.assertEqual((changed["now"], changed["built_in"]["model"]), ({"model": "Gateway", "thinking": None, "max_steps": 3}, "chat"))
+        self.assertFalse(self.file.exists())
 
 
 if __name__ == "__main__":

@@ -187,6 +187,17 @@ models:
   await backend.prepare("Gateway", "general", (entry) => prepared.push(entry.type));
   assert.deepEqual([prepared, chats.length], [["system"], 0]);
   await assert.rejects(backend.prepare("Gone"), /no longer available/);
+
+  // Going through the agents quickly prepares only the last one, and a question to another agent comes first.
+  const quickly = ["general", "geo", "documents"].map((agent) => backend.prepare("Local/large", agent, () => {}));
+  const [first, second, third] = await Promise.allSettled(quickly);
+  assert.deepEqual([first.status, second.status, third.status], ["rejected", "rejected", "fulfilled"]);
+  assert.match(second.reason.message, /Another model or agent was chosen/);
+  assert.match(chats.at(-1).messages[0].content, /You are the guide for documents/);
+  const obsolete = backend.prepare("Local/large", "geo", () => {});
+  const answered = backend.chat("Gateway", [{ role: "user", content: "Hello" }], () => {}, () => {}, undefined, null, { agent: "general" });
+  await assert.rejects(obsolete, /A question came first/);
+  await answered.catch(() => {});
   await backend.saveServer(null, { name: "Studio", url: `${host}/studio/v1` });
   const studio = await about("Studio/large");
   assert.deepEqual([studio.modes, studio.thinking],

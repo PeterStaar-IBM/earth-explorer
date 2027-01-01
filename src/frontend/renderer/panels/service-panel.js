@@ -21,7 +21,7 @@ const { createServicePanel, createToolPanel, inGroups, settingsScreen } = (() =>
 
   // Loads a list, draws it as rows of the Library, and saves changes. The calls return the whole list. A row opens
   // a page of its own (detail-view.js): its bar with the switch, then what draw shows of it.
-  function createPanel({ element, call, method, waiting, key, idOf, row, draw, title, label, arrange }) {
+  function createPanel({ element, call, method, waiting, key, idOf, row, draw, title, label, arrange, context = () => [], onLoaded = () => {} }) {
     const list = element.querySelector(".card-list");
     list.classList.add("document-rows");
     const message = element.querySelector(".page-message");
@@ -81,9 +81,10 @@ const { createServicePanel, createToolPanel, inGroups, settingsScreen } = (() =>
       details.inert = true;
       message.textContent = waiting;
       try {
-        const data = await call(name, ...args);
+        const data = await call(name, ...args, ...context());
         if (current === latest) {
           items = data[key];
+          onLoaded(data);
           list.replaceChildren(...(arrange ? arrange(data, drawRow) : items.map(drawRow)));
           if (opened) {
             open(opened);
@@ -269,15 +270,20 @@ const { createServicePanel, createToolPanel, inGroups, settingsScreen } = (() =>
     ]);
   }
 
+  // On and not usable for the agent is not a mistake, as a missing service is: it is quiet.
+  function toolNote(tool) {
+    return create("p", tool.missing.length ? "form-error" : "model-detail", `Not available: ${tool.reason}`);
+  }
+
   // A row of a tool: on or off as its picture, what it does, and its switch. Below it, why it can't run.
   function toolRow(tool, update) {
     const missing = tool.enabled && tool.reason;
     return {
-      picture: labelPicture(tool.enabled ? (missing ? "!" : "✓") : "OFF",
-        `job-mark ${tool.enabled ? (missing ? "failed" : "done") : "off"}`),
+      picture: labelPicture(tool.enabled ? (tool.missing.length ? "!" : missing ? "–" : "✓") : "OFF",
+        `job-mark ${tool.enabled ? (tool.missing.length ? "failed" : missing ? "off" : "done") : "off"}`),
       line: tool.summary,
       tools: [createSwitch(`Use ${tool.title}`, tool.enabled, (enabled) => update("saveTool", tool.name, enabled))],
-      note: missing ? create("p", "form-error", `Not available: ${tool.reason}`) : null,
+      note: missing ? toolNote(tool) : null,
     };
   }
 
@@ -285,7 +291,7 @@ const { createServicePanel, createToolPanel, inGroups, settingsScreen } = (() =>
   function drawTool(tool) {
     const parts = [];
     if (tool.enabled && tool.reason) {
-      parts.push(create("p", "form-error", `Not available: ${tool.reason}`));
+      parts.push(toolNote(tool));
     }
     return [...parts, detailsBox({ open: true, rows: [
       ["Name", idValue(tool.name)],
@@ -304,10 +310,16 @@ const { createServicePanel, createToolPanel, inGroups, settingsScreen } = (() =>
       idOf: (service) => service.id, title: (service) => service.name, label: "All services",
       row: serviceRow,
     }),
-    createToolPanel: ({ element, call }) => createPanel({
+    // context: the agent of the session and the model of the chat, whose tools these are.
+    createToolPanel: ({ element, call, context, onChange }) => createPanel({
       element, call, method: "tools", waiting: "", key: "tools", draw: drawTool,
       idOf: (tool) => tool.name, title: (tool) => tool.title, label: "All tools",
-      row: toolRow, arrange: inGroups,
+      row: toolRow, arrange: inGroups, context,
+      onLoaded: ({ agent }) => {
+        const who = agent ? `What ${agent.title} can do, the agent of this session.` : "What a chat model can do.";
+        element.querySelector(".page-intro").textContent = `${who} The switches are for all agents.`;
+        onChange?.();
+      },
     }),
     inGroups,
     settingsScreen,

@@ -18,12 +18,12 @@ from uuid import uuid4
 
 import httpx
 
-from earth_explorer import agents, paths, screen_context, services, turns
+from earth_explorer import agents, analysis_operations, paths, screen_context, services, turns
 from earth_explorer.agents import CHAT_MODEL, Agent
 from earth_explorer.model_slots import Endpoint, slots
-from earth_explorer.permissions import GROUPS, Permissions, asking, rendered
+from earth_explorer.permissions import GRANTS, GROUPS, Permissions, asking, rendered
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
-from earth_explorer.tools import Question, Toolbox, save_edits
+from earth_explorer.tools import TOOLS, Question, Toolbox, save_edits
 from earth_explorer.trace import listening, trace_entry
 
 LOCAL_SERVERS = (
@@ -1065,9 +1065,9 @@ class Answerer:
 
 
 def find_answerer(toolbox: Toolbox, agent_id: Any, chat_model: str) -> Answerer:
-    """The agent with this ID, with the model of the chat or its own. A model that is gone is an error: another one is
+    """The agent (or the one with this ID), with the model of the chat or its own. A model that is gone is an error: another one is
     never taken in its place."""
-    agent = agents.read().find(agent_id)
+    agent = agent_id if isinstance(agent_id, Agent) else agents.read().find(agent_id)
     document = read_document()[1]
     own = agent.model != CHAT_MODEL
     name = agent.model if own else chat_model
@@ -1089,6 +1089,59 @@ def find_answerer(toolbox: Toolbox, agent_id: Any, chat_model: str) -> Answerer:
     allowed = toolbox.permissions(agent.grant, can_call=not abilities or "tools" in abilities["modes"])
     return Answerer(agent, name, server, model, level, allowed, keep_loaded_minutes(document),
                     min(tool_steps(document), agent.max_steps or MOST_TOOL_STEPS), problems)
+
+
+def can_call_tools(agent: Agent, chat_model: str | None) -> bool:
+    """Whether the model of an agent can use tools, as far as its server says."""
+    found = resolve(parse_document(read_document()[1])[0], agent.model if agent.model != CHAT_MODEL else chat_model or "")
+    abilities = known_abilities.get((found[0].url, found[1])) if found else None
+    return not abilities or "tools" in abilities["modes"]
+
+
+def describe_agent(toolbox: Toolbox, agent: Agent, chat_model: str | None) -> dict[str, Any]:
+    """An agent for the panel: its settings, what is built in, and what it can do now."""
+    built_in = agents.BUILT_IN[agent.id]
+
+    def settings(of: Agent) -> dict[str, Any]:
+        return {
+            "instructions": of.instructions, "model": of.model, "thinking": of.thinking, "max_steps": of.max_steps,
+            "tool_groups": list(of.grant.groups), "tools": list(of.grant.include), "exclude_tools": list(of.grant.exclude),
+            "grants": sorted(of.grant.grants), "operations": None if of.grant.operations is None else sorted(of.grant.operations),
+        }
+
+    try:
+        answerer = find_answerer(toolbox, agent, chat_model or "")
+        problems, now = list(answerer.problems), {"model": answerer.name, "thinking": answerer.level, "max_steps": answerer.steps}
+        allowed = answerer.allowed
+    except ModelError as error:
+        problems, allowed = [str(error)], toolbox.permissions(agent.grant)
+        now = {"model": None, "thinking": None, "max_steps": None}
+    return {
+        "id": agent.id, "title": agent.title, "about": agent.about, "settings": settings(agent), "built_in": settings(built_in),
+        "changed": sorted(agent.changed), "problems": problems, "now": now,
+        "tools": [{"name": tool.name, "title": tool.title, "reason": allowed.excluded.get(tool.name),
+                   "withheld": sorted(allowed.withheld.get(tool.name, ()))} for tool in TOOLS.values()],
+    }
+
+
+def agents_overview(toolbox: Toolbox, chat_model: str | None) -> dict[str, Any]:
+    known, _, revision = agents.read_all()
+    return {
+        "file": str(paths.agents_file()), "default": known.default, "revision": revision,
+        "agents": [describe_agent(toolbox, agent, chat_model) for agent in known.agents.values()],
+        "most_instructions": agents.MOST_INSTRUCTIONS, "most_steps": agents.MOST_STEPS, "thinking": list(EFFORTS),
+        "groups": [{"id": name, "title": group.title} for name, group in GROUPS.items()],
+        "grants": [{"id": name, "title": about} for name, about in GRANTS.items()],
+        "operations": [{"id": name, "title": operation.title} for name, operation in analysis_operations.OPERATIONS.items()],
+    }
+
+
+def change_agent(toolbox: Toolbox, wanted: Any, settings: Any, revision: Any, chat_model: str | None, write: bool) -> dict[str, Any]:
+    """Checks the settings of an agent and its model, and saves them if write. Gives the agent as it is then."""
+    model = settings.get("model") if isinstance(settings, dict) else None
+    if isinstance(model, str) and model.strip() != CHAT_MODEL and not resolve(parse_document(read_document()[1])[0], model.strip()):
+        raise ModelError(f"There is no model {model[:80]}. Choose one of /model, or the one that the chat uses.")
+    return describe_agent(toolbox, agents.change(wanted, settings, revision, write), chat_model)
 
 
 def destination(toolbox: Toolbox, agent_id: Any, chat_model: str, earlier: Any) -> dict[str, Any]:

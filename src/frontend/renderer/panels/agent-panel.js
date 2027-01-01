@@ -1,0 +1,347 @@
+// The Agents view: who answers in this session, and the instructions, model and tools of each agent.
+const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
+  // The agent that a name or a number means: its number in the list, its ID or title, or else a part of one that
+  // only it has. Returns { agent } or { problem }.
+  function findAgent(agents, wanted) {
+    const text = wanted.trim().toLowerCase();
+    if (/^\d+$/.test(text)) {
+      const agent = agents[Number(text) - 1];
+      return agent ? { agent } : { problem: `There is no agent ${text}. Choose one from the list.` };
+    }
+    const names = ({ id, title }) => [id.toLowerCase(), title.toLowerCase()];
+    const exact = agents.filter((agent) => names(agent).includes(text));
+    const found = exact.length ? exact : agents.filter((agent) => names(agent).some((name) => name.includes(text)));
+    return found.length === 1 ? { agent: found[0] }
+      : { problem: `${found.length ? "Several agents match" : "No agent matches"} '${wanted}'. Choose one from the list.` };
+  }
+
+  // The model that an agent answers with, for the line below the session: its own, or the one of the chat.
+  function agentLabel(agent, chatModel) {
+    const own = agent?.settings.model;
+    return own && own !== "chat" ? own : chatModel;
+  }
+
+  // What the form changes: only settings that differ from what the agent has now. One that is the same as what is
+  // built in is null, so that a later version of the app can improve it.
+  function editedSettings(values, { settings, built_in: builtIn }) {
+    const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
+    return Object.fromEntries(Object.entries(values).filter(([name, value]) => !same(value, settings[name]))
+      .map(([name, value]) => [name, same(value, builtIn[name]) ? null : value]));
+  }
+
+  // onUse: the user chose an agent for this session. getModels: the names of the models that can chat. onChange: the
+  // agents were loaded or changed.
+  function createAgentPanel({ element, call, getActive, getModel, getModels, onUse, onChange }) {
+    const list = element.querySelector(".card-list");
+    const message = element.querySelector(".page-message");
+    const file = element.querySelector(".page-file");
+    const details = document.createElement("div");
+    details.className = "row-details";
+    details.hidden = true;
+    list.classList.add("document-rows");
+    list.after(details);
+    let data = { agents: [], default: "general" };
+    let opened = null;
+    let latest = 0;
+
+    function create(tag, className, text) {
+      const node = document.createElement(tag);
+      node.className = className;
+      node.textContent = text ?? "";
+      return node;
+    }
+
+    function button(text, className, onClick) {
+      const node = create("button", className, text);
+      node.type = "button";
+      node.addEventListener("click", onClick);
+      return node;
+    }
+
+    const modelOf = (agent) => agentLabel(agent, getModel());
+    const describedModel = (agent) => `${modelOf(agent) ?? "no model"}${agent.settings.model === "chat" ? " (of the chat)" : ""}`;
+    const usable = (agent) => agent.tools.filter(({ reason }) => !reason);
+
+    function problems(agent) {
+      return !getModel() ? ["A chat model is needed before an agent can answer: type /model."] : agent.problems;
+    }
+
+    function close() {
+      opened = null;
+      details.hidden = true;
+      details.replaceChildren();
+      list.hidden = false;
+      file.hidden = false;
+      closeDetail(element);
+    }
+
+    function useButton(agent) {
+      const active = agent.id === getActive();
+      const node = button(active ? "In use" : "Use in this session", active ? "secondary" : "", () => onUse(agent));
+      node.disabled = active;
+      return node;
+    }
+
+    function drawRow(agent, index) {
+      const active = agent.id === getActive();
+      const line = [active ? "In use" : null, data.default === agent.id ? "For new sessions" : null, agent.about].filter(Boolean).join(" · ");
+      const [problem] = problems(agent);
+      const row = listRow({
+        picture: labelPicture(String(index + 1), `model-number${active ? " active" : ""}`),
+        title: agent.title, line: [rowId(agent.id), " · ", line], chips: [useButton(agent)], onOpen: () => open(agent.id),
+        note: problem ? create("p", "form-error", problem) : null, className: `model-row${active ? " active" : ""}`,
+      });
+      row.setAttribute("aria-current", String(active));
+      return row;
+    }
+
+    function open(id, editing = false) {
+      const agent = data.agents.find((each) => each.id === id);
+      if (!agent) {
+        close();
+        return;
+      }
+      opened = id;
+      const back = () => {
+        close();
+        draw();
+        list.querySelector(".document-title")?.focus();
+      };
+      const standard = data.default === id;
+      const bar = detailBar({
+        title: agent.title, origin: agent.about, label: "All agents", back,
+        tools: editing ? [] : [
+          useButton(agent),
+          ...(standard ? [] : [button("Use for new sessions", "secondary", () => change("saveDefaultAgent", id, getModel()))]),
+          button("Edit", "secondary", () => open(id, true)),
+          ...(agent.changed.length ? [button("Reset", "secondary", () => reset(agent))] : []),
+        ],
+      });
+      details.replaceChildren(bar, ...(editing ? [editor(agent)] : drawAgent(agent)));
+      list.hidden = true;
+      file.hidden = true;
+      details.hidden = false;
+      openDetail(element, back);
+    }
+
+    function drawAgent(agent) {
+      const { settings, now } = agent;
+      const withheld = agent.tools.filter(({ reason, withheld: inputs }) => !reason && inputs.length);
+      return [
+        ...problems(agent).map((text) => create("p", "form-error", text)),
+        detailsBox({ open: true, rows: [
+          ["Session", agent.id === getActive() ? "answers in this session" : "not used in this session"],
+          ["New sessions", data.default === agent.id ? "start with this agent" : ""],
+          ["Model", describedModel(agent)],
+          ["Thinking", settings.thinking ?? (now.thinking ? `${now.thinking} (of the model)` : "default of the model")],
+          ["Steps with tools", now.max_steps ? `at most ${now.max_steps}` : settings.max_steps ? `at most ${settings.max_steps}` : ""],
+          ["Your instructions", settings.instructions || "none"],
+          ["Tools", usable(agent).map(({ title }) => title).join(", ") || "none"],
+          ["Without", withheld.map(({ title, withheld: inputs }) => `${title}: ${inputs.join(", ")}`)],
+          ["Not available", agent.tools.filter(({ reason }) => reason).map(({ title, reason }) => `${title}: ${reason}`)],
+          ["Changed", agent.changed.join(", ").replaceAll("_", " ")],
+        ] }),
+      ];
+    }
+
+    function checks(title, name, choices, chosen) {
+      const box = create("fieldset", "agent-checks");
+      box.append(create("legend", "", title), ...choices.map(({ id, title: text }) => {
+        const label = create("label", "checkbox");
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.name = name;
+        input.value = id;
+        input.checked = chosen.includes(id);
+        label.append(input, ` ${text}`);
+        return label;
+      }));
+      return box;
+    }
+
+    function field(text, input, help) {
+      const label = create("label", "", text);
+      label.append(input);
+      if (help) {
+        label.append(create("span", "model-detail", help));
+      }
+      return label;
+    }
+
+    function select(name, options, value) {
+      const node = document.createElement("select");
+      node.name = name;
+      node.append(...options.map(([key, text]) => new Option(text, key)));
+      // A choice from the file that is not there now stays visible.
+      if (![...node.options].some(({ value: key }) => key === value)) {
+        node.append(new Option(`${value} (not available)`, value));
+      }
+      node.value = value;
+      return node;
+    }
+
+    // The form of an agent. A mistake keeps what was typed, and nothing typed here goes to a model before it is saved.
+    function editor(agent) {
+      const { settings } = agent;
+      // Of the file that the user sees now.
+      const { revision } = data;
+      const form = create("form", "server-form agent-form");
+      form.autocomplete = "off";
+      const text = document.createElement("textarea");
+      text.name = "instructions";
+      text.rows = 6;
+      text.maxLength = data.most_instructions;
+      text.value = settings.instructions;
+      const counter = create("span", "model-detail");
+      const count = () => {
+        counter.textContent = `${text.value.length.toLocaleString("en-US")} of ${data.most_instructions.toLocaleString("en-US")} characters. They come after the built-in instructions.`;
+      };
+      text.addEventListener("input", count);
+      count();
+      const instructions = field("Your instructions", text);
+      instructions.append(counter);
+      const steps = document.createElement("input");
+      Object.assign(steps, { name: "max_steps", type: "number", min: 1, max: data.most_steps, step: 1, placeholder: "as in models.yaml", value: settings.max_steps ?? "" });
+      const all = settings.tool_groups.includes("*");
+      const groups = checks("Tools", "tool_groups", data.groups, all ? data.groups.map(({ id }) => id) : settings.tool_groups);
+      const grants = checks("Saving", "grants", data.grants, settings.grants);
+      const operations = checks("Background jobs it may prepare", "operations", data.operations, settings.operations ?? data.operations.map(({ id }) => id));
+      const single = document.createElement("details");
+      single.append(create("summary", "", "Single tools"), create("p", "model-detail", "For each tool: as its groups say, always, or never."),
+        ...agent.tools.map(({ name, title }) => field(title, select(`tool:${name}`, [["", "as its groups"], ["tools", "always"], ["exclude_tools", "never"]],
+          settings.exclude_tools.includes(name) ? "exclude_tools" : settings.tools.includes(name) ? "tools" : ""))));
+      const error = create("p", "form-error");
+      error.setAttribute("role", "alert");
+      const preview = create("p", "model-detail");
+      preview.setAttribute("role", "status");
+      const save = create("button", "", "Save");
+      save.type = "submit";
+      const actions = create("div", "form-actions");
+      actions.append(button("Cancel", "secondary", () => open(agent.id)), button("Check", "secondary", () => send(true)), save);
+      form.append(
+        create("p", "model-detail", `This changes ${agent.title} in all sessions, from the next question. It doesn't change which agent a session uses.`),
+        instructions,
+        field("Model", select("model", [["chat", "the model of the chat"], ...getModels().map((name) => [name, name])], settings.model)),
+        field("Thinking", select("thinking", [["", "as the model is set"], ...data.thinking.map((level) => [level, level])], settings.thinking ?? "")),
+        field("Most steps with tools", steps), groups, grants, operations, single, preview, error, actions,
+      );
+
+      function values() {
+        const chosen = (name) => [...form.querySelectorAll(`input[name="${name}"]:checked`)].map(({ value }) => value);
+        // The same choices in another order are no change.
+        const kept = (now, before) => ([...now].sort().join() === [...before].sort().join() ? before : now);
+        const tools = (kind) => agent.tools.map(({ name }) => name).filter((name) => form.elements[`tool:${name}`].value === kind);
+        const picked = chosen("tool_groups");
+        const jobs = chosen("operations");
+        return {
+          instructions: text.value.trim(), model: form.elements.model.value, thinking: form.elements.thinking.value || null,
+          max_steps: steps.value ? Number(steps.value) : null,
+          // All of them stays "all", also of those that a later version adds.
+          tool_groups: all && picked.length === data.groups.length ? settings.tool_groups : kept(picked, settings.tool_groups),
+          tools: kept(tools("tools"), settings.tools), exclude_tools: kept(tools("exclude_tools"), settings.exclude_tools),
+          grants: kept(chosen("grants"), settings.grants),
+          operations: settings.operations === null && jobs.length === data.operations.length ? null : kept(jobs, settings.operations ?? []),
+        };
+      }
+
+      async function send(check) {
+        error.textContent = "";
+        preview.textContent = "";
+        save.disabled = true;
+        try {
+          const changes = editedSettings(values(), agent);
+          const result = await call("saveAgent", agent.id, changes, revision, getModel(), check);
+          if (check) {
+            preview.textContent = `${agent.title} would have: ${usable(result.agent).map(({ title }) => title).join(", ") || "no tools"}. `
+              + `${result.agent.problems.join(" ")}`;
+          } else {
+            take(result);
+            open(agent.id);
+          }
+        } catch (problem) {
+          error.textContent = problem.message;
+        } finally {
+          save.disabled = false;
+        }
+      }
+
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        send(false);
+      });
+      return form;
+    }
+
+    function reset(agent) {
+      const line = create("p", "model-detail", `Reset ${agent.title} to what is built in? Your instructions and choices for it are lost. `);
+      line.append(button("Reset", "text-button", () => change("saveAgent", agent.id, null, data.revision, getModel(), false)), " · ",
+        button("Keep", "text-button", () => line.remove()));
+      details.querySelector(".detail-bar").after(line);
+    }
+
+    function draw() {
+      list.replaceChildren(...data.agents.map(drawRow));
+      file.textContent = `Changes are saved in ${data.file}`;
+    }
+
+    function take(result) {
+      data = result;
+      latest += 1;
+      draw();
+      onChange(data);
+    }
+
+    async function change(method, ...args) {
+      try {
+        take(await call(method, ...args));
+        message.textContent = "";
+        if (opened) {
+          open(opened);
+        }
+      } catch (error) {
+        message.textContent = error.message;
+      }
+    }
+
+    // Loads the agents, without changing what is open: also for the line below the session, and before a choice.
+    async function refresh() {
+      const current = ++latest;
+      const result = await call("agents", getModel());
+      if (current === latest) {
+        data = result;
+        draw();
+        onChange(data);
+      }
+    }
+
+    return {
+      async load() {
+        close();
+        try {
+          await refresh();
+          message.textContent = "";
+        } catch (error) {
+          message.textContent = error.message;
+        }
+      },
+      refresh,
+      // Another agent or model was chosen: the marks change, and an open form stays as it is.
+      redraw() {
+        draw();
+        if (opened && !details.querySelector("form")) {
+          open(opened);
+        }
+      },
+      agents: () => data.agents,
+      standard: () => data.default,
+      // For the chat: the agent whose page is open by its ID, never what is typed in its form.
+      screen: () => settingsScreen(opened),
+    };
+  }
+
+  return { createAgentPanel, agentLabel, editedSettings, findAgent };
+})();
+
+if (typeof module !== "undefined") {
+  module.exports = { agentLabel, editedSettings, findAgent };
+}

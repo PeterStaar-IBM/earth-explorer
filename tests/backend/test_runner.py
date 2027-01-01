@@ -112,7 +112,7 @@ class RunnerTest(unittest.TestCase):
         activity = self.jobs.activity()
         self.assertEqual((activity["agents"], activity["conversions"]), ({"active": 50, "limit": 50}, 1))
         self.assertEqual(activity["servers"], [{"name": "Gateway", "active": 50, "limit": 50}])
-        until(lambda: any(row == {"job": job_no, "reason": "All 50 agents are busy."} for row in self.jobs.activity()["waiting"]))
+        until(lambda: any(row == {"job": job_no, "reason": "All 50 concurrent model tasks are busy."} for row in self.jobs.activity()["waiting"]))
         # The agents share one thread, and the threads of /settings are free for other work.
         own = [thread.name for thread in threading.enumerate() if thread.name.startswith("job-")]
         self.assertLessEqual(len(own), 4 + 5 + 2 + 2, own)

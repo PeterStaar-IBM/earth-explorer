@@ -21,7 +21,7 @@ except ImportError:
     raise
 
 from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, classify_pictures, classify_types
-from earth_explorer import document_edits, document_metadata, extract_metadata
+from earth_explorer import agents, document_edits, document_metadata, extract_metadata
 from earth_explorer import describe_pictures, describe_tables, extract_rows, gather_metrics, job_names, job_sessions, models, paths, repair_headings, services, speed, summarize, tools
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
@@ -226,15 +226,40 @@ async def save_service(request: Request, payload: dict[str, Any]) -> dict[str, A
     return await list_services(request)
 
 
+@app.get("/api/agents")
+def list_agents(request: Request, model: str | None = None) -> dict[str, Any]:
+    return {"result": models.agents_overview(request.app.state.toolbox, model)}
+
+
+@app.post("/api/agents/save")
+def save_agent(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    model = payload.get("model") if isinstance(payload.get("model"), str) else None
+    check = payload.get("check") is True
+    agent = models.change_agent(request.app.state.toolbox, payload.get("id"), payload.get("settings"), payload.get("revision"), model, not check)
+    return {"result": {"agent": agent}} if check else list_agents(request, model)
+
+
+@app.post("/api/agents/default")
+def save_default_agent(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    agents.set_default(payload.get("id"))
+    return list_agents(request, payload.get("model") if isinstance(payload.get("model"), str) else None)
+
+
 @app.get("/api/tools")
-async def list_tools(request: Request) -> dict[str, Any]:
-    return {"result": request.app.state.toolbox.overview()}
+def list_tools(request: Request, agent: str | None = None, model: str | None = None) -> dict[str, Any]:
+    """The tools, for everybody or as one agent has them now, with the model of the chat."""
+    toolbox = request.app.state.toolbox
+    if agent is None:
+        return {"result": toolbox.overview()}
+    chosen = agents.read().find(agent)
+    return {"result": {**toolbox.overview(chosen.grant, models.can_call_tools(chosen, model)), "agent": {"id": chosen.id, "title": chosen.title}}}
 
 
 @app.post("/api/tools/save")
-async def save_tool(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+def save_tool(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     request.app.state.toolbox.set_enabled(payload.get("name"), payload.get("enabled"))
-    return await list_tools(request)
+    agent, model = payload.get("agent"), payload.get("model")
+    return list_tools(request, agent if isinstance(agent, str) else None, model if isinstance(model, str) else None)
 
 
 def asset_page(request: Request, kind: str, cursor: str | None = None, limit: int | None = None,

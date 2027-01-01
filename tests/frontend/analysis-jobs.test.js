@@ -25,7 +25,7 @@ test("a job in steps shows its bar by steps, and its stage, documents and time i
   });
   assert.equal(jobLine(job()), "#5 · Extract references · Basins · " + progressOf(job()).text);
   assert.match(progressOf(job({ seconds_left: null })).text, /estimating the time$/);
-  assert.match(progressOf(job({ seconds_left: null }, { wait_reason: "All 16 agents are busy." })).text, /2 failed · All 16 agents are busy$/);
+  assert.match(progressOf(job({ seconds_left: null }, { wait_reason: "All 16 concurrent model tasks are busy." })).text, /2 failed · All 16 concurrent model tasks are busy$/);
   assert.match(progressOf(job({ seconds_left: 80 }, { wait_reason: "Gateway asked to wait 20 s.", run_revision: 2 })).text,
     /^Run 2 · .* · about 80 s left · Gateway asked to wait 20 s$/);
   const known = [{ ...job().progress.stages[0], seconds_left: 180 }, job().progress.stages[1]];
