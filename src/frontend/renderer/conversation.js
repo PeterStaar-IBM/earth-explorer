@@ -2,7 +2,7 @@
 // Sessions that aren't on screen keep working, and are up to date when they are shown again.
 function createConversation({
   id, title = null, started = false, call, debug, onChange, onMap, onTable, onDocument, onChart, onCollection,
-  onLibraryChanged, onContinue, onJobCard, onShowJob, home = () => "", screen = () => null, agent = null,
+  onLibraryChanged, onContinue, onJobCard, onShowJob, onNavigate, home = () => "", screen = () => null, agent = null,
 }) {
   const element = document.createElement("section");
   element.className = "chat-log";
@@ -34,7 +34,7 @@ function createConversation({
     agent: agent ?? GENERAL_AGENT,
     // Whether the earlier questions may go to another server, by its destination: true, or false for never.
     forward: new Map(),
-    setAgent, askToForward,
+    setAgent, askToForward, offer,
     // Where each earlier question was answered, or null when that is not known.
     destinations: () => turns.map(({ destination }) => destination ?? null),
     addBubble, addMessage, ask, stop, beginSearch, setStatus, changeMap, record, restore,
@@ -112,6 +112,23 @@ function createConversation({
     }
     element.append(bubble);
     return bubble;
+  }
+
+  // What a tool wanted to open, while the user was elsewhere or editing: a button, which opens it once it is clicked.
+  // One for the same thing that is still there is enough. It is not shown again with a saved session.
+  function offer(text, action) {
+    updateChat(() => {
+      [...element.querySelectorAll(".offer-view")].filter(({ textContent }) => textContent === text).forEach((node) => node.remove());
+      const note = document.createElement("div");
+      note.className = "msg continue-answer offer-view";
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "text-button";
+      button.textContent = text;
+      button.addEventListener("click", () => Promise.resolve(action()).catch((error) => addMessage(error.message)));
+      note.append(button);
+      element.append(note);
+    });
   }
 
   // An answer stopped at the most steps with tools: a button lets it go on, with as many steps again.
@@ -462,14 +479,15 @@ function createConversation({
     setStatus("");
   }
 
-  function changeMap(event) {
+  // asked: for a tool, the moves of the user when the question was asked (navigator.js). Without it, the user did it.
+  function changeMap(event, asked = null) {
     conversation.map = changedMap(conversation.map, event);
     conversation.camera = null;
-    onMap(conversation, event);
+    onMap(conversation, event, asked);
   }
 
   // destination: where the question goes, from the backend, to know whether earlier ones may go along.
-  async function ask(text, model, loading, { agent: by = conversation.agent, destination = null, screen: seen = screen() } = {}) {
+  async function ask(text, model, loading, { agent: by = conversation.agent, destination = null, screen: seen = screen(), moves = 0 } = {}) {
     stop();
     const current = latestAnswer;
     const question = { role: "user", content: text };
@@ -538,10 +556,17 @@ function createConversation({
         onLibraryChanged?.();
       } else if (event.stopped) {
         updateChat(() => addContinue(event.stopped.steps, by, text));
-      } else {
+      } else if (event.navigation) {
+        const { id: request, ...destination } = event.navigation;
+        const isCurrent = () => current === latestAnswer;
+        onNavigate?.(conversation, destination, { asked: moves, isCurrent }).then((result) => {
+          record({ type: "navigation_result", id: request, ...result });
+        });
+      } else if (event.place || event.markers || event.circle || event.clear) {
         // The main process saves this in the session log.
-        changeMap(event);
+        changeMap(event, moves);
       }
+      // Anything else is from a newer backend, and changes nothing.
     }
 
     conversation.answering = true;

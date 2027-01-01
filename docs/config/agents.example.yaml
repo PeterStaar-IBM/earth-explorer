@@ -18,7 +18,7 @@ agents:
     # operations: [summarize, extract_metadata]
   geo:
     # The groups of /tools, or ["*"] for all tools. An empty list takes all tools away.
-    tool_groups: [catalogue, geo.search, geo.calculate, wikidata, tables.read, tables.edit, charts, globe, jobs.read]
+    tool_groups: [catalogue, geo.search, geo.calculate, wikidata, tables.read, tables.edit, charts, globe, jobs.read, navigation]
     # Tools besides those of the groups, and tools that it never gets.
     tools: [search_web]
     exclude_tools: [query_wikidata]

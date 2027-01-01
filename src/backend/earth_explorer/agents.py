@@ -62,11 +62,12 @@ BUILT_IN = {agent.id: agent for agent in (
         "documents", "Documents", "Reads, compares and analyzes your documents, and cites them. It has no web and no maps.",
         "documents.v1", Grant(
             ("catalogue", "documents.read", "documents.edit", "documents.analyze", "collections.read", "collections.edit",
-             "tables.read", "jobs.read", "jobs.manage"), grants=frozenset({EXPORT_TABLES})),
+             "tables.read", "jobs.read", "jobs.manage", "navigation"), grants=frozenset({EXPORT_TABLES})),
     ),
     Agent(
         "geo", "Geo", "Finds places and things on the map, measures, and shows results on the globe.", "geo.v1", Grant(
-            ("catalogue", "geo.search", "geo.calculate", "wikidata", "tables.read", "tables.edit", "charts", "globe", "jobs.read"),
+            ("catalogue", "geo.search", "geo.calculate", "wikidata", "tables.read", "tables.edit", "charts", "globe", "jobs.read",
+             "navigation"),
             grants=frozenset({SAVE_TABLES})),
     ),
 )}

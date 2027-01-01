@@ -45,6 +45,7 @@ Each line is one JSON object with `time` (UTC, ISO 8601) and `type`:
 | `place` | A place shown on the globe, with its coordinates |
 | `asset` | A table or document that was created, updated, reused or shown, with its `id`, `version` and `action` |
 | `circle` | A circle drawn on the globe |
+| `navigation`, `navigation_result` | A view that a tool asked to open, with an `id`, and what became of it: `opened`, `deferred` (you got a button, with the `reason`), `failed` or `superseded`. It is not opened again with the session |
 | `markers` | Results shown on the globe, with their source and number, and the assets they are in |
 | `clear` | The map was cleared |
 | `app` | Other messages from the app |

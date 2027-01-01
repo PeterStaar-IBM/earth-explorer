@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx
 
-from earth_explorer import analysis_operations, document_metadata, pdf_models, services
+from earth_explorer import analysis_operations, document_metadata, navigation, pdf_models, permissions, services
 from earth_explorer.assets import AssetStore, age_of, age_text, reference, search_key
 from earth_explorer.charts import AGGREGATES, make_chart, selected_rows
 from earth_explorer.charts import KINDS as CHART_KINDS
@@ -357,6 +357,8 @@ class Toolbox:
             details = str(values.get("save_as") or values.get("sql") or "")
         elif name == "search_wikidata":
             details = f"{values.get('kind')} in {area}"
+        elif name == "show_view":
+            details = " ".join(str(value) for value in values.values() if isinstance(value, (str, int)))
         elif name == "show_markers":
             details = ", ".join(self.dataset_title(item) for item in requested_datasets(values))
         else:
@@ -2381,6 +2383,15 @@ async def clear_map(_box: Toolbox, _arguments: dict[str, Any], notify: Notify) -
     return {"cleared": True}, "Map cleared"
 
 
+async def show_view(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    """Asks the app to open a view. The app decides: see navigation.py."""
+    where, name = await asyncio.to_thread(navigation.destination, box, arguments, permissions.CURRENT.get())
+    # The ID joins what was asked for and what became of it, in the log.
+    notify({"navigation": {"id": secrets.token_hex(6), **where}})
+    return {"requested": where, "note": "The app was asked to open this. If the user went elsewhere or is editing, the chat gives "
+                                        "them a button for it instead. You don't see what is in it."}, name
+
+
 PLACE_SEARCH = ("nominatim", "open_meteo")
 AREA = {
     "type": "string",
@@ -2819,5 +2830,13 @@ TOOLS = {tool.name: tool for tool in (
         "clear_map", "Clear map", "Removes the markers, circles and the highlighted place.",
         "Remove all markers, circles and the highlighted place from the globe.", {}, (), (), clear_map,
         effect="shows",
+    ),
+    Tool(
+        "show_view", "Open a view", "Opens a list, a document, a table or a job left of the chat.",
+        "Open a view of the app left of the chat, when the user asks to see or open something there, such as 'show my "
+        "running jobs' or 'open this document'. Don't list things first: the view does that. It only opens, and it "
+        "changes nothing.",
+        {}, ("view",), (), show_view,
+        live_properties=navigation.properties, effect="shows", resources=("document", "asset"),
     ),
 )}

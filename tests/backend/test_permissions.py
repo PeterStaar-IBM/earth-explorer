@@ -62,7 +62,7 @@ class PermissionsTest(unittest.TestCase):
         for name, tool in tools.TOOLS.items():
             self.assertIn(tool.effect, permissions.EFFECTS, name)
             self.assertLessEqual(set(tool.grants.values()), set(permissions.GRANTS), name)
-            self.assertLessEqual({*tool.grants, *tool.resources}, set(tool.properties), name)
+            self.assertLessEqual({*tool.grants, *tool.resources}, set(tool.properties_for(self.box, None)), name)
             self.assertLessEqual(set(tool.modes), {CHAT, EXPLORE}, name)
             self.assertTrue(tool.resources or EXPLORE not in tool.modes, f"{name} needs resources to be used in a job")
 

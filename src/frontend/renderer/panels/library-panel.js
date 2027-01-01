@@ -1256,7 +1256,7 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
     // What the chat is told is on screen (screen-context.js): the open document, and a picture or a table of it
     // shown on its own.
     return {
-      load, open, refresh,
+      load, open, openPart, refresh,
       screen: () => libraryScreen({ ...state.now, reading: show, pages: opened?.pages, part: opened ? partState.part : null }),
     };
   }

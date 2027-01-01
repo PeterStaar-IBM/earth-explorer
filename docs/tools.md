@@ -31,6 +31,7 @@ Type `/tools` to see what a model can do. The tools are in groups, such as **Glo
 | `propose_collection_description` | Drafts the description and topics of a collection. Only you can save it |
 | `propose_collection_change` | Proposes documents and tables to add to a collection, or to take out. Only you can apply it |
 | `clear_map` | Removes everything from the map |
+| `show_view` | Opens the collections, jobs, documents, tables or the globe left of the chat, or one of them, such as picture 3 of a document. If you went elsewhere since your question, or are editing, you get a button for it |
 
 Good to know:
 
@@ -49,7 +50,7 @@ Good to know:
 | `query_wikidata` | Wikidata | – |
 | `search_web` | Web search | – |
 | `read_webpage` | Web pages | – |
-| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `edit_document_metadata`, `propose_job_action`, `prepare_analysis_job`, `identify`, `list_collections`, `propose_collection_description`, `propose_collection_change`, `clear_map` | – | – |
+| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `edit_document_metadata`, `propose_job_action`, `prepare_analysis_job`, `identify`, `list_collections`, `propose_collection_description`, `propose_collection_change`, `clear_map`, `show_view` | – | – |
 
 ## Wikidata queries
 

@@ -6,7 +6,7 @@
 
 [Goals](#1-goals-and-examples) · [Baseline](#2-current-behavior-and-review-findings) · [Tools](#3-tool-groups-and-permissions) · [Profiles](#4-agent-profiles-and-session-settings) · [Limits](#5-model-context-and-output-limits) · [Navigation](#6-left-panel-navigation) · [Jobs](#7-background-job-selection-and-approval) · [Implementation](#8-implementation) · [Release checks](#9-release-checks) · [Review decisions](#10-decisions-from-claudes-review) · [Additional findings](#11-additional-findings-and-regression-cases)
 
-**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 3 are done; the other phases are open.
+**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 4 are done; the other phases are open.
 
 ## 1. Goals and examples
 
@@ -471,7 +471,7 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
 ### Phase 4. Open and filter panels
 
-- [ ] **14a. Add a typed navigation route and session events.** Requires 11a, 13.
+- [x] **14a. Add a typed navigation route and session events.** Requires 11a, 13.
 
     1. Define a `navigation` event with request, session and destination information. Add an explicit branch in [conversation.js](../../src/frontend/renderer/conversation.js#L484). Handle map event types explicitly. Unknown events must be harmless.
     2. Build an allowlisted renderer router in [app.js](../../src/frontend/renderer/app.js#L1036) using the same entry points as commands. Pass the original question’s screen snapshot unchanged to other calls in that question.
@@ -479,20 +479,26 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — A synthetic event opens the intended target and records a single outcome. A missing target reports failure. Unknown and replayed events leave the current map and panel intact.
 
-- [ ] **14b. Respect manual navigation and unsaved work.** Requires 14a.
+    **Done, 1 January 2027** — The event `navigation` has an ID and the checked destination. The session log has it, and `navigation_result` with the same ID: opened, deferred, failed or superseded. Opened means that the view itself reports what was asked for. An event that the window does not know changes nothing. Tests: `navigator.test.js`, `conversation-screen.test.js`.
+
+- [x] **14b. Respect manual navigation and unsaved work.** Requires 14a.
 
     1. Capture the active session, question and user navigation counter when asking. Update the counter for intentional changes including object switches within a panel. Check session, supersession, draft state and the counter before applying a result and again after asynchronous loading.
     2. Defer opening when the user has moved or is editing. Offer a validated **Open** or **Show on the globe** action. Apply this rule to [changeMap](../../src/frontend/renderer/app.js#L349) and all four map tools in §6. Isolate inactive-session map state. Leave explicit commands immediate.
 
     **Verify** — Test a draft, moving away and back, a different object in the same panel, switching sessions mid-load, an obsolete request and a deleted destination. Validate that a legitimate map update remains accessible without stealing focus.
 
-- [ ] **15. Expose `show_view` to foreground agents.** Requires 03b, 10a, 14b.
+    **Done, 1 January 2027** — `navigator.js` counts what the user opens: clicks in a view, commands, links in the chat, the way back and another session. Turning the globe does not count. A form with something typed in it, or a table with unsaved cells, holds a view back, also its button. The four map tools follow the same rule: the map changes, and **Show on the globe** brings it forward. The buttons are not shown again with a saved session.
+
+- [x] **15. Expose `show_view` to foreground agents.** Requires 03b, 10a, 14b.
 
     1. Register `show_view` and generate a destination schema from the profile and allowed resource types. Validate fields, exact versions and references on the backend. Reject unknown fields, commands, URLs and actions such as starting a job. Never grant access to content through navigation.
     2. Implement Collections and Jobs first, including filter reset and running jobs. Then cover a collection, job detail, document version, picture, saved table and globe. Emit a request event and describe it accurately. The renderer supplies the actual outcome.
     3. Use [screen-context.js](../../src/frontend/renderer/screen-context.js) and its backend counterpart for the next question. Update the [fixed 25-tool assertion](../../tests/integration/tools.test.js#L419) to check named tools by profile, including navigation and exclusions.
 
     **Verify** — Run every example in §6 in Electron. A display-only request needs no preliminary listing. Opening Jobs during a document question leaves its original subject unchanged. Confirm the next question sees the actual panel and filters. All background modes reject navigation.
+
+    **Done, 1 January 2027** — `show_view` offers only the views that fit the tools of the agent: Documents has no globe, Geo no library and no collections. The note for the next question is the one of the actual screen. The prompt says to use it without listing first. Tests: `test_navigation.py`. In Electron, with a stand-in model server: every example of §6, a job that is not there, a move and a draft during the answer, another session, and a restored session.
 
 ### Phase 5. Apply model limits
 

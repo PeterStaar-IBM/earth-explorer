@@ -34,6 +34,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/models.py` | The chat models, `models.yaml`, the model of each task, and an answer with its tool steps |
 | `src/backend/earth_explorer/screen_context.py` | What is open left of the chat: checks the payload of each view, looks its references up exactly, and writes the note for the model and the `screen` entry of the session log |
 | `src/backend/earth_explorer/services.py` | The online services and `services.yaml` |
+| `src/backend/earth_explorer/navigation.py` | Where `show_view` can go: checks the view and what it names |
 | `src/backend/earth_explorer/permissions.py` | What one question may do: the groups of tools, what some of their arguments need, and advice that is only given to who may use the tools it names |
 | `src/backend/earth_explorer/agents.py` | The agents of the chat: what is built in, and what `agents.yaml` changes of it |
 | `src/backend/earth_explorer/prompts/common.v1.md` | What every agent is told. A line that starts with names of tools in brackets is only for who has them |
@@ -146,6 +147,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/boot.js` | Loads the app, and shows the diagnostics log and errors at start |
 | `src/frontend/renderer/app.js` | The globe, the chat input, the commands and the views |
 | `src/frontend/renderer/commands.js` | The list of commands and the input parser, and how the chat shows a command: one line for a command that only opens a view, short paths, and quotes for a dropped path |
+| `src/frontend/renderer/navigator.js` | Opens a view for a tool, or keeps it for a button when the user went elsewhere or is editing |
 | `src/frontend/renderer/layout.js` | The views, which one is shown, and the chat divider |
 | `src/frontend/renderer/screen-context.js` | What is open left of the chat, for each question: one provider for each view, which reports from its panel |
 | `src/frontend/renderer/conversation.js` | One session: its chat, answers and memory |

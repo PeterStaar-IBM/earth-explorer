@@ -170,3 +170,34 @@ test("another agent is saved at once and answers the next question; the answer t
   assert.equal(restoreAgent([{ type: "user", text: "old" }]), "general");
   delete globalThis.document;
 });
+
+test("only map events change the map, show_view asks the window, and an unknown event changes nothing", async () => {
+  const { createConversation } = setup();
+  const maps = [];
+  const asked = [];
+  const saved = [];
+  const events = [{ novelty: 1 }, { navigation: { id: "n1", view: "jobs", state: "running" } }, { clear: true }];
+  const call = async (method, ...args) => {
+    if (method === "chat") {
+      events.forEach(args[4]);
+      return { messages: [] };
+    }
+    if (method === "holdEntry") {
+      saved.push(args[1]);
+    }
+    return {};
+  };
+  const conversation = createConversation({
+    ...options("n", call, () => null), onMap: (_session, event, moves) => maps.push([event, moves]),
+    onNavigate: async (_session, destination, { asked: moves, isCurrent }) => {
+      asked.push([destination, moves, isCurrent()]);
+      return { outcome: "deferred", reason: "moved" };
+    },
+  });
+  await conversation.ask("show the running jobs", "Test", false, { moves: 4 });
+  await tick();
+  assert.deepEqual(maps, [[{ clear: true }, 4]]);
+  assert.deepEqual(asked, [[{ view: "jobs", state: "running" }, 4, true]]);
+  assert.deepEqual(saved, [{ type: "navigation_result", id: "n1", outcome: "deferred", reason: "moved" }]);
+  delete globalThis.document;
+});

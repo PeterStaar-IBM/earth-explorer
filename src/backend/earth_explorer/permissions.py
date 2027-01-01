@@ -54,6 +54,7 @@ GROUPS = {
     "globe": Group("Globe", ("show_place", "show_markers", "draw_circle", "clear_map")),
     "jobs.read": Group("Read jobs", ("list_jobs",)),
     "jobs.manage": Group("Manage jobs", ("propose_job_action",)),
+    "navigation": Group("Open views", ("show_view",)),
 }
 
 

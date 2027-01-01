@@ -347,11 +347,17 @@ async function boot() {
   }
 
   // Does what a tool asks for on the globe. Other sessions show their map when they are opened.
-  function changeMap(session, event) {
+  // asked: for a tool, the moves of the user when the question was asked. Who went elsewhere since, or is editing,
+  // stays there, and the globe is ready behind it.
+  function changeMap(session, event, asked = null) {
+    if (asked !== null && layout.activeView !== "globe" && leftView.held({ session, asked, view: "globe" })) {
+      session.offer("Show on the globe", () => openDestination({ view: "globe" }, true));
+    } else if (session === active) {
+      layout.showView("globe");
+    }
     if (session !== active) {
       return;
     }
-    layout.showView("globe");
     const view = stopFlight();
     flyingUntil = performance.now() + 3000;
     const { circles } = session.map;
@@ -403,7 +409,7 @@ async function boot() {
   function addSession(options) {
     const session = createConversation({
       ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
-      onCollection: (wanted) => openCollection(wanted), onLibraryChanged: () => refreshLibrary(),
+      onCollection: (wanted) => openCollection(wanted), onNavigate: navigate, onLibraryChanged: () => refreshLibrary(),
       // An answer that stopped at the most steps with tools goes on with its own agent, as if the user had asked it
       // to. The next question is for the chosen agent again.
       onContinue: ({ agent, text }) => {
@@ -449,6 +455,7 @@ async function boot() {
   setInterval(drawActivity, 1000);
 
   function showSession(session) {
+    leftView.moved();
     latestOpening += 1;
     layout.showView("globe");
     if (session === active) {
@@ -698,14 +705,84 @@ async function boot() {
     isOpen: (id) => open.get(id) === active ? "current" : open.has(id) ? "open" : null,
     onOpen: (session) => openSession(session).catch(showError),
   });
+  // What a tool asks for with show_view, checked by the backend. The views are those of the commands.
+  async function openDestination(destination, byUser = false) {
+    if (byUser) {
+      const { outcome, reason } = await leftView.choose(destination);
+      if (outcome === "failed" || outcome === "deferred") {
+        addMessage(outcome === "deferred" ? "Save or cancel what you are editing first." : `Could not open ${destinationName(destination)}.${reason ? ` ${reason}` : ""}`);
+      }
+      return;
+    }
+    const { view } = destination;
+    const typing = document.activeElement === chatInput;
+    layout.showView(view);
+    const keepTyping = () => typing && chatInput.focus({ preventScroll: true });
+    if (view === "collections") {
+      await (destination.collection_id ? collectionPanel.open(destination.collection_id) : collectionPanel.load(null));
+    } else if (view === "jobs") {
+      await (destination.job ? jobPanel.open(destination.job) : jobPanel.load("", destination.state ?? ""));
+    } else if (view === "library") {
+      await (destination.document ? libraryPanel.open(destination.document, true) : libraryPanel.load());
+      const kind = destination.picture ? "picture" : destination.table ? "table" : null;
+      // Only if the document is there: the user can have opened another one while it loaded.
+      if (kind && libraryPanel.screen()?.document === destination.document) {
+        const opening = libraryPanel.openPart(kind, destination[kind]);
+        keepTyping();
+        await opening;
+      }
+    } else if (view === "assets") {
+      await (destination.asset ? assetPanel.open(destination.asset) : assetPanel.load());
+    }
+    keepTyping();
+  }
+
+  // Forms with something typed in them that is not saved.
+  const typedIn = new WeakSet();
+  const isShown = (form) => form.isConnected && !form.closest("[hidden]");
+  document.querySelector(".view-panel").addEventListener("input", ({ target }) => target.form && typedIn.add(target.form));
+  for (const ended of ["reset", "submit"]) {
+    // The settings stay on screen after they are saved. Other forms close, and one that could not be saved stays as it is.
+    document.addEventListener(ended, ({ target }) => (ended === "reset" || settingsView.contains(target)) && typedIn.delete(target));
+  }
+
+  function isEditing(view) {
+    return [layout.activeView, view].some((name) => {
+      const element = document.getElementById(`${name}-view`);
+      return (name === "assets" && assetPanel.unsaved)
+        || [...element.querySelectorAll("form")].some((form) => isShown(form) && (typedIn.has(form)
+          || (form.contains(document.activeElement) && document.activeElement.matches("input, textarea, select"))));
+    });
+  }
+
+  const leftView = createNavigator({ active: () => active, isEditing, open: openDestination, screen: whatIsOnScreen });
+  // A click in a view opens, closes or changes something there. Turning the globe does not.
+  document.querySelector(".view-panel").addEventListener("click", ({ target }) => {
+    if (!target.closest("#globe-view")) {
+      leftView.moved();
+    }
+  }, true);
+
+  async function navigate(session, destination, question) {
+    const result = await leftView.go({ session, destination, ...question });
+    if (result.outcome === "deferred") {
+      session.offer(`Open ${destinationName(destination)}`, () => openDestination(destination, true));
+    } else if (result.outcome === "failed") {
+      session.addMessage(`Could not open ${destinationName(destination)}.${result.reason ? ` ${result.reason}` : ""}`);
+    }
+    return result;
+  }
+
   // In its newest version, whichever the reference names; with exact, in that one.
   function openDocument(reference, { exact = false } = {}) {
+    leftView.moved();
     layout.showView("library");
     libraryPanel.open(reference, exact).catch(showError);
   }
 
   // Opens a table, with a chart of it above, if there is one.
   function openTable(reference, chart = null) {
+    leftView.moved();
     layout.showView("assets");
     assetPanel.open(reference, chart).catch(showError);
   }
@@ -725,6 +802,7 @@ async function boot() {
 
   // A bar of a chart in the chat was clicked: the globe shows its rows, or all rows again.
   function showChartRows(session, chart, selection, view) {
+    leftView.moved();
     layout.showView("globe");
     showRows(session, chart.asset, selection).catch((error) => {
       view.clearSelection();
@@ -770,6 +848,7 @@ async function boot() {
   }
 
   function showLibrary() {
+    leftView.moved();
     layout.showView("library");
     libraryPanel.load().catch(showError);
   }
@@ -782,6 +861,7 @@ async function boot() {
   }
 
   function showJob(number) {
+    leftView.moved();
     layout.showView("jobs");
     jobPanel.open(number).catch(showError);
   }
@@ -924,6 +1004,7 @@ async function boot() {
   });
 
   function openCollection(wanted) {
+    leftView.moved();
     layout.showView("collections");
     return collectionPanel.open(wanted).catch(showError);
   }
@@ -1080,13 +1161,14 @@ async function boot() {
     clearTimeout(prepareTimer);
     const session = active;
     const screen = whatIsOnScreen();
+    const { moves } = leftView;
     session.stop();
     const isWanted = session.beginSearch();
     const to = await call("chatDestination", agent, activeModel, session.destinations());
     if (!isWanted()) {
       return;
     }
-    const send = () => session.ask(text, to.model, preparing === to.model, { agent, destination: to.destination, screen });
+    const send = () => session.ask(text, to.model, preparing === to.model, { agent, destination: to.destination, screen, moves });
     if (to.elsewhere && !session.forward.has(to.destination)) {
       session.askToForward(to, send);
       return;
@@ -1363,6 +1445,9 @@ async function boot() {
     if (command.plain && activeModel) {
       await ask(command.plain);
     } else {
+      if (!["clear", "help"].includes(command.name)) {
+        leftView.moved();
+      }
       const action = command.subcommand ? actions[command.name][command.subcommand] : actions[command.name];
       await Promise.resolve(action(command.argument)).catch(showError);
     }
@@ -1393,11 +1478,13 @@ async function boot() {
     const backKey = ((event.metaKey || event.ctrlKey) && event.key === "[") || (event.altKey && event.key === "ArrowLeft")
       || (event.key === "Escape" && !inField && !document.querySelector(":popover-open"));
     if (backKey && !event.defaultPrevented && goBack(shownView())) {
+      leftView.moved();
       event.preventDefault();
     }
   });
   document.addEventListener("mouseup", (event) => {
     if (event.button === 3 && goBack(shownView())) {
+      leftView.moved();
       event.preventDefault();
     }
   });
