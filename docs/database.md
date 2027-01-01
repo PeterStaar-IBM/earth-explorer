@@ -384,9 +384,10 @@ What a job that asks a model about documents was asked for, one row for each job
 | `call_id` | The tool call that asked, or empty |
 | `operation`, `operation_revision` | What it does (`analysis_operations.py`), and the revision that the overview was made with |
 | `index_revision` | How the places in documents were counted (`REVISION` in `document_index.py`) |
-| `request` | JSON: scope, options, parts, models and `dry_run` |
+| `request` | JSON: scope, options, parts, models and `dry_run`; also which agent asked (`requester`), which is no part of `intent` |
 | `routes` | JSON: for each part of the operation its model, why it is that one, where it runs, and a digest of its address. Never a key |
 | `basis` | SHA-256 of the operation and its models. Index `analysis_requests_by_basis` finds earlier jobs whose times can be compared |
+| `plan` | JSON with the `version` of its form (`analysis_plan.py`): the limits of each model when the overview was made, and for each kind of step how many there are and how long the longest request is. Empty for jobs from before (migration 27) |
 
 ### `analysis_sources`
 

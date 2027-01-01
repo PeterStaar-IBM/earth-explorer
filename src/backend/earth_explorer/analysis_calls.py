@@ -300,6 +300,9 @@ class Caller:
         limits, size = self.routes.limits(server, model, step.route.name), size_of(messages)
         # A repair has the last answer too, so it can be too long where the first request was not.
         plan = budget(limits, size, meter.correction((server, model)), needed=step.stage.output_tokens)
+        if plan.state == "no_output":
+            # No step of this kind can run, so the other documents would fail too.
+            raise Halt(f"{plan.problem(f'“{step.stage.title}”', step.route.name)} Nothing more was sent. Resume goes on after that.")
         if not plan.possible:
             raise StepFailed(plan.problem(f"“{step.stage.title}”" + (" with a correction" if repair else ""), step.route.name), "too_large")
         body: dict[str, Any] = {"model": model, "messages": messages, "stream": False, limits.field: plan.output}

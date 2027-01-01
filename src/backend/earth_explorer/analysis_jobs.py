@@ -9,6 +9,7 @@ Each step keeps its answer, so Stop, a restart and Resume go on with what is lef
 approved. Retry asks again for what failed: it is a new run, with its own number of requests, which its button names.
 """
 
+import asyncio
 import json
 import re
 import sqlite3
@@ -18,7 +19,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from earth_explorer import analysis_outputs, analysis_progress, analysis_results, analysis_steps, document_index, models
+from earth_explorer import agents, analysis_outputs, analysis_plan, analysis_progress, analysis_results, analysis_steps, document_index, models
 from earth_explorer import analysis_operations as operations
 from earth_explorer.analysis_calls import Caller, Halt, Route, Routes, Step, StepFailed, route_of
 from earth_explorer.analysis_operations import FINISH, FULL_ID, RESULTS, Operation, Skip, Unit, digest
@@ -26,6 +27,7 @@ from earth_explorer.analysis_progress import Piece
 from earth_explorer.document_index import DocumentIndex, Unreadable
 from earth_explorer.job_sessions import JobSession, file_of
 from earth_explorer.jobs import OPEN_ITEMS, Item, ItemFailed, Jobs, Kind, add_item, change_job
+from earth_explorer.model_limits import Limits
 from earth_explorer.permissions import When, told
 from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
@@ -37,6 +39,8 @@ REFERENCE = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 SHOWN_NOW = 3
 # And how many of the steps of each.
 STEPS_NOW = 2
+# How long a server on this computer gets to say how a model is loaded.
+LOADED_SECONDS = 10.0
 # How many steps the time of a step is taken from, and from how many earlier jobs.
 SAMPLES = 30
 EARLIER_JOBS = 5
@@ -190,10 +194,11 @@ class AnalysisJobs:
         return routes
 
     def prepare(self, jobs: Jobs, request: Any, origin: str, request_id: Any, session: str | None = None,
-                call_id: str | None = None, chat: str | None = None, on_screen: Mapping[str, Any] | None = None) -> int:
+                call_id: str | None = None, chat: str | None = None, on_screen: Mapping[str, Any] | None = None,
+                requester: Mapping[str, str] | None = None) -> int:
         """A job that scans and then waits for Start, or the one that this request made before. request_id comes from
         the app, never from a model: the question in the chat, or one use of the form. on_screen: what the user had open
-        then; when the job is for something else, its overview says so."""
+        then; when the job is for something else, its overview says so. requester: the agent that asked, which is only told."""
         if not isinstance(request_id, str) or not FULL_ID.fullmatch(request_id):
             raise AppError("This request has no ID from the app.")
         clean = operations.checked(request)
@@ -204,7 +209,7 @@ class AnalysisJobs:
             if found := self.made_before(db, origin, request_id, intent):
                 return found
         operation = operations.OPERATIONS[clean["operation"]]
-        clean |= {"chat": chat, "repeated": repeated}
+        clean |= {"chat": chat, "repeated": repeated, "requester": dict(requester) if requester else None}
         routes = self.choose_routes(operation, clean)
         with self.catalogue.reading() as db:
             title = f"{operation.title} · {self.scope_name(db, clean['scope'])}"
@@ -212,7 +217,8 @@ class AnalysisJobs:
 
         def setup(db: sqlite3.Connection, job_no: int) -> None:
             db.execute(
-                "INSERT INTO analysis_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO analysis_requests (job_no, origin, request_id, intent, call_id, operation, operation_revision, index_revision, "
+                "request, routes, basis) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (job_no, origin, request_id, intent, call_id, operation.name, operation.revision, document_index.REVISION,
                  json.dumps(clean, ensure_ascii=False), *self.saved_routes(operation, routes)))
             self.freeze(db, job_no, operation, clean)
@@ -261,6 +267,13 @@ class AnalysisJobs:
         """The line of its overview that says so."""
         with self.catalogue.reading() as db:
             return json.loads(self.row(db, job_no)["request"]).get("elsewhere")
+
+    @staticmethod
+    def asked_by(request: dict[str, Any], operation: Operation) -> dict[str, str]:
+        """Who asked and whose kind of work it is, for people. Nothing else follows from it."""
+        by = request.get("requester")
+        return {"requester": by["title"] if by else "the chat" if request.get("chat") else "you, in Jobs",
+                "specialization": agents.BUILT_IN[operation.specialization].title}
 
     @staticmethod
     def made_before(db: sqlite3.Connection, origin: str, request_id: str, intent: str) -> int | None:
@@ -410,7 +423,7 @@ class AnalysisJobs:
         if not operation:
             raise AppError("This version of Earth Explorer doesn't have this analysis.")
         routes = self.saved_routes(operation, self.choose_routes(operation, request))
-        db.execute("UPDATE analysis_requests SET operation_revision = ?, index_revision = ?, routes = ?, basis = ? WHERE job_no = ?",
+        db.execute("UPDATE analysis_requests SET operation_revision = ?, index_revision = ?, routes = ?, basis = ?, plan = NULL WHERE job_no = ?",
                    (operation.revision, document_index.REVISION, *routes, job_no))
         db.execute("DELETE FROM analysis_sources WHERE job_no = ?", (job_no,))
         self.freeze(db, job_no, operation, request)
@@ -448,6 +461,7 @@ class AnalysisJobs:
                 source["texts"] = [text for _, text, _, _ in analysis_results.result_texts(db, request["scope"][RESULTS]["job"], source["asset_id"])]
         seeing = [self.routes.find(route) for role, route in self.routes_in(row).items() if role in operation.seeing_roles]
         request["sees_images"] = all(models.sees_images(*found) for found in seeing)
+        sizes = analysis_plan.Sizes(operation, self.limits_now(self.routes_in(row), loaded=True))
         readers: list[tuple[int, list[Unit]]] = []
         for ordinal, source in enumerate(found, 1):
             units, reason, code, coverage = [], source["excluded"], "excluded", None
@@ -460,6 +474,8 @@ class AnalysisJobs:
                     if not units:
                         raise Skip("There is nothing in it to read.")
                     coverage = document_index.coverage(index, source["conversion"])
+                    self.measure(sizes, units, index=index, request=request, path=path, complete=coverage["complete"],
+                                 source={**source, "baseline": json.loads(source["baseline"])})
                 except Skip as skip:
                     reason, code = skip.reason, skip.code
                 except Unreadable as error:
@@ -486,6 +502,36 @@ class AnalysisJobs:
         if operation.steps and readers:
             steps = operation.steps(readers, len(found) + 1, request)
             self.catalogue.write(lambda db: self.add_steps(db, jobs, job_no, len(found) + 1, steps))
+            for step in steps:
+                for unit in step.units:
+                    sizes.add(unit, None, later=True)
+        self.catalogue.write(lambda db: db.execute("UPDATE analysis_requests SET plan = ? WHERE job_no = ?",
+                                                   (json.dumps(sizes.saved(), ensure_ascii=False), job_no)))
+
+    @staticmethod
+    def measure(sizes: analysis_plan.Sizes, units: list[Unit], **about: Any) -> None:
+        """How long the requests of a document are. Nothing is sent."""
+        operation = sizes.operation
+        for number, group in enumerate(operation.groups([unit.stage for unit in units])):
+            for unit in (units[place] for place in group):
+                if operation.stage(unit.stage).role:
+                    size, looks_back = analysis_plan.request_size(operation, unit, **about)
+                    sizes.add(unit, size, later=looks_back and number > 0)
+
+    def limits_now(self, routes: dict[str, Route], loaded: bool = False) -> dict[str, Limits]:
+        """What fits in the model of each part. loaded: asks a server on this computer how it has the model in memory, which
+        loads nothing. Not on the loop of the jobs."""
+        found = {}
+        for role, route in routes.items():
+            server, model = self.routes.find(route)
+            if loaded and self.jobs and self.jobs.client and self.jobs.loop.is_running():
+                asked = asyncio.run_coroutine_threadsafe(models.read_loaded(self.jobs.client, server, model), self.jobs.loop)
+                try:
+                    asked.result(LOADED_SECONDS)
+                except TimeoutError:
+                    asked.cancel()
+            found[role] = self.routes.limits(server, model, route.name)
+        return found
 
     @staticmethod
     def add_units(db: sqlite3.Connection, job_no: int, ordinal: int, units: Any) -> None:
@@ -527,6 +573,28 @@ class AnalysisJobs:
             self.routes.find(route)
         return row, operation
 
+    def check_models(self, row: sqlite3.Row, operation: Operation, loaded: bool = False) -> None:
+        """Before Start: the models that would be used now, and what fits in them, are the ones of the overview."""
+        routes = self.routes_in(row)
+        chosen = self.choose_routes(operation, json.loads(row["request"]))
+        if {role: (route.name, route.fingerprint, route.level) for role, route in chosen.items()} != \
+                {role: (route.name, route.fingerprint, route.level) for role, route in routes.items()}:
+            raise AppError("Another model was chosen since the overview was made.")
+        limits, names = self.limits_now(routes, loaded), {role: route.name for role, route in routes.items()}
+        plan = self.plan_in(row)
+        if changed := analysis_plan.what_changed(operation, plan, limits, names):
+            raise AppError(changed)
+
+    @staticmethod
+    def plan_in(row: sqlite3.Row) -> dict[str, Any] | None:
+        return json.loads(row["plan"]) if row["plan"] else None
+
+    def blocked(self, row: sqlite3.Row, operation: Operation, limits: Mapping[str, Limits] | None = None) -> str | None:
+        """Why this job can't do its work with its models as they are now, or None."""
+        routes = self.routes_in(row)
+        return analysis_plan.what_blocks(operation, self.plan_in(row), limits or self.limits_now(routes),
+                                         {role: route.name for role, route in routes.items()})
+
     @staticmethod
     def most_calls(db: sqlite3.Connection, operation: Operation, job_no: int, where: str = "1") -> int:
         """The most requests for the steps that are not settled, one run."""
@@ -539,12 +607,13 @@ class AnalysisJobs:
             row, operation = self.still_there(job_no)
         except AppError as error:
             raise AppError(f"{error} Look at the overview again before Start.") from error
-        routes = self.routes_in(row)
         request = json.loads(row["request"])
-        chosen = self.choose_routes(operation, request)
-        if {role: (route.name, route.fingerprint, route.level) for role, route in chosen.items()} != \
-                {role: (route.name, route.fingerprint, route.level) for role, route in routes.items()}:
-            raise AppError("Another model was chosen since the overview was made. Look at it again before Start.")
+        try:
+            self.check_models(row, operation, loaded=True)
+        except AppError as error:
+            raise AppError(f"{error} Look at it again before Start.") from error
+        if reason := self.blocked(row, operation):
+            raise AppError(reason)
 
         def check(db: sqlite3.Connection) -> None:
             def compared(source: Any) -> tuple[Any, ...]:
@@ -621,7 +690,9 @@ class AnalysisJobs:
         return self.jobs.resume(job_no, ("needs_review",), approval)
 
     def resuming(self, job_no: int, states: tuple[str, ...], approval: Any) -> Any:
-        self.still_there(job_no)
+        row, operation = self.still_there(job_no)
+        if reason := self.blocked(row, operation, self.limits_now(self.routes_in(row), loaded=True)):
+            raise AppError(reason)
 
         def check(db: sqlite3.Connection) -> None:
             self.caller.forget(job_no)
@@ -687,7 +758,8 @@ class AnalysisJobs:
         source = work.source
         session = JobSession(work.job_id, item.operation_id, {
             "number": item.job_no, "ordinal": item.ordinal, **({"document": f"{source['asset_id']}_v{source['number']}"} if work.path else {}), "title": source["title"],
-            "operation": work.operation.name, "operation_revision": work.operation.revision, "options": work.request["options"]})
+            "operation": work.operation.name, "operation_revision": work.operation.revision, "options": work.request["options"],
+            **AnalysisJobs.asked_by(work.request, work.operation), "models": {role: route.name for role, route in work.routes.items()}})
         session.write("attempt", attempt=item.generation, run=work.run_revision)
         return session
 
@@ -1019,7 +1091,18 @@ class AnalysisJobs:
         scope = request["scope"]
         where = "of the whole library" if "library" in scope else "that you named" if "documents" in scope else \
             f"with results in job #{scope[RESULTS]['job']}" if RESULTS in scope else "of the collection"
-        lines = [*filter(None, [request.get("elsewhere")]), f"{plural(planned, 'document')} {where}, as {'it is' if planned == 1 else 'they are'} now. "
+        about, plan = self.asked_by(request, operation), self.plan_in(row)
+        names = {role: route.name for role, route in routes.items()}
+        # Only while it waits: whether Start would still take it, as far as this is known without asking a server.
+        stale = blocked = None
+        if self.jobs and self.jobs.job_row(db, job_no)["state"] == "waiting_for_start":
+            try:
+                self.operation_of(row)
+                self.check_models(row, operation)
+                blocked = self.blocked(row, operation)
+            except AppError as error:
+                stale = f"{error} Look again for a new overview."
+        lines = [*filter(None, [request.get("elsewhere")]), f"Asked for by {about['requester']}. Specialization: {about['specialization']}.", f"{plural(planned, 'document')} {where}, as {'it is' if planned == 1 else 'they are'} now. "
                  "What is added later is not read."]
         if operation.steps and planned:
             lines[-1] += f" {plural(combining, 'step')} to combine what they say, and then one to write." if combining else ""
@@ -1042,6 +1125,7 @@ class AnalysisJobs:
             lines.append(f"{plural(least, 'request')} when all goes well, and at most {most:,}. Each sends at most "
                          f"{max(stage.input_characters for stage in asking):,} characters{' and an image' if any(stage.images for stage in asking) else ''}, and gets at most "
                          f"{max(stage.output_tokens for stage in asking):,} tokens.")
+        lines += analysis_plan.lines(operation, plan, names)
         if planned:
             baselines = []
             for asset_id, text in db.execute(
@@ -1076,9 +1160,10 @@ class AnalysisJobs:
             seconds = analysis_progress.seconds_left(self.pieces(db, job_no, times, 0.0), {"documents": self.at_once(job_no, routes)[0]})
             lines.append(f"About {duration(seconds)}, as earlier jobs like it." if seconds else "How long it takes shows once it runs.")
         return {
-            "lines": lines, "operation": operation.name, "scope": scope, "options": request["options"], "parts": request["parts"],
+            "lines": lines, **about, "stale": stale, "blocked": blocked, "operation": operation.name, "title": operation.title, "scope": scope, "options": request["options"], "parts": request["parts"],
             "models": [{"role": role, "name": route.name, "reason": route.reason, "here": route.here, "host": route.host}
                        for role, route in routes.items()],
+            "limits": plan["limits"] if analysis_plan.usable(plan) else None,
             "calls": {"least": least, "most": most}, "skipped": skipped, "seconds": round(seconds) if seconds else None,
         }
 

@@ -246,6 +246,8 @@ class Operation:
     skips: dict[str, str] = field(default_factory=dict)
     # The kind of element that parts can choose, such as picture.
     parts: str | None = None
+    # The agent (agents.py) whose kind of work it is, for people. It adds no request, and the prompt of that agent is not used.
+    specialization: str = "documents"
     # The metadata that it may change: a change of one of them before Start asks for another look.
     fields: tuple[str, ...] = ()
 
@@ -291,7 +293,7 @@ def install(operation: Operation) -> None:
 def described() -> list[dict[str, Any]]:
     """The operations for the form in Jobs."""
     return [{
-        "name": each.name, "title": each.title, "about": each.about, "writes": each.writes, "makes": each.steps is not None, "scopes": list(each.scopes),
+        "name": each.name, "title": each.title, "about": each.about, "specialization": each.specialization, "writes": each.writes, "makes": each.steps is not None, "scopes": list(each.scopes),
         "parts": each.parts,
         "options": [{"name": name, "kind": option.kind, "title": option.title, "default": option.default,
                      "choices": list(option.choices), "labels": list(option.labels)} for name, option in each.options.items()],

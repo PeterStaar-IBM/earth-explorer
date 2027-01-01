@@ -1000,7 +1000,7 @@ class ChatTest(AnalysisTest):
             self.jobs.wait(number)
             with self.catalogue.reading() as db:
                 asked = json.loads(db.execute("SELECT request FROM analysis_requests WHERE job_no = ?", (number,)).fetchone()[0])
-            return asked["scope"], self.jobs.read(number)["overview"]["lines"][0], content.get("not_on_screen")
+            return asked["scope"], self.jobs.read(number)["overview"]["lines"], content.get("not_on_screen")
 
         other = self.add("B", "two")
         [here, there] = [self.collections.create(name)["id"] for name in ("Here", "There")]
@@ -1010,7 +1010,7 @@ class ChatTest(AnalysisTest):
         document = screen(view="library", mode="document", document=f"{self.document[:8]}_v1")
         scope, line, said = prepare({"on_screen": True}, reading)
         self.assertEqual((scope, said), ({"collection_id": here}, None))
-        self.assertTrue(line.startswith("1 document of the collection"))
+        self.assertTrue(line[1].startswith("1 document of the collection"))
         self.assertEqual(prepare({"on_screen": True}, document)[0], {"documents": [f"{self.document}_v1"]})
         # Another one than on screen: the overview begins with it, and the model reads it too.
         for wanted, on, words in (
@@ -1024,7 +1024,7 @@ class ChatTest(AnalysisTest):
                 ({"documents": [self.document, other]}, document, "this job is for 2 documents, and you had the document “A” open.")):
             with self.subTest(wanted=wanted):
                 _, line, said = prepare(wanted, on)
-                self.assertEqual((line, said), (f"Not what is on screen: {words}",) * 2)
+                self.assertEqual((line[0], said), (f"Not what is on screen: {words}",) * 2)
         for wanted, on in (({"documents": [self.document]}, reading), ({"documents": [self.document]}, document), ({"library": True}, None)):
             with self.subTest(wanted=wanted):
                 self.assertIsNone(prepare(wanted, on)[2])

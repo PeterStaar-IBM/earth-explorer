@@ -79,6 +79,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/analysis_tables.py` | The rows of the table that a job makes, and the click that makes it for a job that made none |
 | `src/backend/earth_explorer/analysis_jobs.py` | The jobs that ask a model about documents: the request and the versions that it means, the scan, the overview, the checks at Start, Resume and Retry, the steps of a document, and the progress |
 | `src/backend/earth_explorer/analysis_calls.py` | Their requests to a model: within what was approved, written down before they are sent, asked again when that helps, and the reasons to stop a job |
+| `src/backend/earth_explorer/analysis_plan.py` | Whether their requests fit in their models: measured in the scan without sending them, and compared again before Start, Resume and Retry |
 | `src/backend/earth_explorer/analysis_progress.py` | How long the rest of such a job takes, from the times of its steps and how many run at once |
 | `src/backend/earth_explorer/document_metadata.py` | The title and metadata of documents (authors, year, countries, basins…) that a model or the user gives, never their content, with every change kept |
 | `src/backend/earth_explorer/job_names.py` | A name for people for a job: the chat model in use proposes it from the given folder's name and the file names when it runs on this computer (not one of Ollama's cloud models) and the job is not a dry run, or the app says "8 PDFs from update111" |

@@ -299,10 +299,15 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
         parts.push(...(job.overview?.lines ?? []).map((line) => create("p", "", line)));
       }
       if (job.state === "waiting_for_start") {
+        // Start would be refused: the overview no longer holds, or the work can't fit in the model.
+        const problem = job.overview?.stale ?? job.overview?.blocked;
+        if (problem) {
+          parts.push(create("p", "form-error", problem));
+        }
         parts.push(create("div", "form-actions",
           button(job.look_first ? "Show the documents" : "Show the files", "secondary", () => onShow(number)),
           button("Cancel", "secondary", () => act("cancel", job)),
-          button("Start", "", () => act("start", job))));
+          problem ? button("Look again", "", () => act("look_again", job)) : button("Start", "", () => act("start", job))));
         noteOverview(job);
       } else if (job.state === "running") {
         // The bar and its line, as in the Jobs view; the title above already names the folder.

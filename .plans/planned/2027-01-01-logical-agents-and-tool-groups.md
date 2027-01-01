@@ -6,7 +6,7 @@
 
 [Goals](#1-goals-and-examples) · [Baseline](#2-current-behavior-and-review-findings) · [Tools](#3-tool-groups-and-permissions) · [Profiles](#4-agent-profiles-and-session-settings) · [Limits](#5-model-context-and-output-limits) · [Navigation](#6-left-panel-navigation) · [Jobs](#7-background-job-selection-and-approval) · [Implementation](#8-implementation) · [Release checks](#9-release-checks) · [Review decisions](#10-decisions-from-claudes-review) · [Additional findings](#11-additional-findings-and-regression-cases)
 
-**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 5 are done; the other phases are open.
+**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 6 are done; the other phases are open.
 
 ## 1. Goals and examples
 
@@ -550,14 +550,16 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
 ### Phase 6. Prepare and approve structured jobs
 
-- [ ] **16. Record operation specialization and the actual requester.** Requires 03b, 10a.
+- [x] **16. Record operation specialization and the actual requester.** Requires 03b, 10a.
 
     1. Add the single Documents specialization to the ten [registered operations](../../src/backend/earth_explorer/main.py#L86). Keep `prepare_analysis_job` and the Jobs form free of a redundant specialist choice. Show which operation the caller may prepare.
     2. Pass the effective originating chat model and requesting profile from trusted question state into [analysis_jobs.py](../../src/backend/earth_explorer/analysis_jobs.py#L170). Preserve the existing role resolution order and thinking behavior in §7. Keep descriptive labels outside normalized intent.
 
     **Verify** — Test all operations, a Jobs form submission, role-specific reader and writer models, explicit `chat`, `tasks.default`, a profile-pinned chat model, an unavailable override and vision checks. Forged agent and route fields must fail before job creation.
 
-- [ ] **08a. Check the scheduled work against each model before Start.** Requires 06a, 16.
+    **Done, 1 January 2027** — `Operation.specialization`, and `requester` beside the request, outside `intent`. Tests: `test_analysis_plan.py` (`RequesterTest`: forged fields make no job; `SynthesisPlanTest`: reader and writer) and the older tests of roles, defaults and vision.
+
+- [x] **08a. Check the scheduled work against each model before Start.** Requires 06a, 16.
 
     1. Build local estimates during the scan from the actual planned units, stage inputs and resolved role models. Skip local-only and unscheduled stages. Reuse the operation’s prompt assembly where possible. Record the largest relevant request per stage and identify values known only during execution.
     2. Include required output, image costs, estimation margin and potential repair input. Preserve existing windows. Show the operation, stage, model, expected size, applicable limit, estimate quality and recovery action when the plan does not fit.
@@ -565,7 +567,9 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — Use the 80/81-heading boundary in §11, a large outline, an image stage, separate read/write limits, a repair crossing the limit and a stage with unknown downstream input. Confirm scans make no analysis requests and planned counts remain unchanged. Release together with 17.
 
-- [ ] **17. Persist and enforce the approved execution settings.** Requires 08a, 16.
+    **Done, 1 January 2027** — `analysis_plan.py`. Each planned step makes its real request during the scan, and the app only measures it, so the prompts are not written twice. Images are not read for it: each counts for the same. What needs earlier results is said to be at least that long, or not known. Some steps that can not fit are said in the overview and fail without a request; when no step of a stage can fit, or the model may not write enough, the job does not start. 80 and 81 headings, images, separate writers and a repair that gets too long are in `test_analysis_plan.py`.
+
+- [x] **17. Persist and enforce the approved execution settings.** Requires 08a, 16.
 
     1. Extend the saved request and route data described in [0019_analysis_jobs.sql](../../src/backend/earth_explorer/store/migrations/0019_analysis_jobs.sql) with a versioned representation of effective limits and approval-relevant values. Supply a compatible reader for earlier rows. If new columns are needed, add the next migration and leave released migrations intact.
     2. Keep duplicate detection based on original request identity and normalized user intent. Separate the approval comparison from descriptive metadata. Include changes that materially affect work in timing comparisons. Preserve original routes when an existing request is resubmitted.
@@ -573,12 +577,16 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — Round-trip old and new jobs through restart, duplicate submission, Stop, Resume and Retry. Test stale Start revisions, a smaller loaded limit, a relaxed configuration, changed credentials without logging them, a revoked service, unused instructions and a changed effective route.
 
-- [ ] **18. Show the same approved work on every job surface.** Requires 17.
+    **Done, 1 January 2027** — Migration 27 adds `analysis_requests.plan`, empty for older jobs, which go on as before. Any change of a limit that somebody set asks for another look. How a server has a model loaded changes by itself, so that only counts when a request may not fit before or after. Limits are not in `basis`, as they change no request. A limit that gets too small while a job runs stops it, and Resume checks it again. Nothing of the approved work gets larger with a larger limit.
+
+- [x] **18. Show the same approved work on every job surface.** Requires 17.
 
     1. Extend the [chat job card](../../src/frontend/renderer/job-card.js), [Jobs panel](../../src/frontend/renderer/panels/job-panel.js), analysis form and [job session](../../src/backend/earth_explorer/analysis_jobs.py#L684). Reuse a common overview of requester, specialization, operation, scope, source versions, model roles, destinations, limits, expected writes and maximum calls.
     2. Label estimates, unknown capabilities and stale approval clearly. Provide an action to refresh the overview. Preserve explicit Start and distinguish a dry run, a proposal and a running job. Keep secrets out of diagnostics and the overview.
 
     **Verify** — Compare all surfaces with captured request bodies and stored routes. Preparing, opening or refreshing a card never starts analysis. A changed effective limit prompts review. Editing a chat-only instruction leaves the pending job available to Start.
+
+    **Done, 1 January 2027** — The card, Jobs and the session of a document use the same overview. When Start would be refused, both show why, with **Look again** in the place of **Start**. Checked in Electron with a stand-in model: no request before Start, and a smaller context made the job stale, and then blocked.
 
 ### Phase 7. Verify the first release
 

@@ -102,6 +102,8 @@ class Question:
     refused: int = 0
     # What this answer may do: the tools that the model was offered, and with which arguments. None only outside the chat.
     permissions: Permissions | None = None
+    # The agent that answers, by its id and title.
+    agent: Mapping[str, str] | None = None
 
     def may_call(self, name: str) -> bool:
         return self.permissions is None or self.permissions.allows(name)
@@ -2241,7 +2243,7 @@ async def prepare_analysis_job(box: Toolbox, arguments: dict[str, Any], _notify:
         arguments = {**arguments, "scope": scope}
     number = await asyncio.to_thread(partial(
         box.analysis.prepare, box.jobs, arguments, "chat", question.request_id, question.session, call_id, question.model,
-        on_screen=question.subject))
+        on_screen=question.subject, requester=question.agent))
     job = await asyncio.to_thread(box.jobs.read, number)
     return {
         "prepared_job": {"job": number, "job_id": job["id"]}, "operation": arguments.get("operation"),

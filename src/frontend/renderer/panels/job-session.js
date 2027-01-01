@@ -16,6 +16,11 @@ const { createJobSession, createSessionList, sessionLine } = (() => {
   // An entry as one line, with the texts that are folded under it: [name, text].
   function sessionLine(entry) {
     switch (entry.type) {
+      case "session":
+        // Sessions from before have no requester.
+        return entry.requester ? {
+          title: `Asked for by ${entry.requester}. Specialization: ${entry.specialization}. ${
+            Object.entries(entry.models ?? {}).map(([role, name]) => `Model to ${role}: ${name}`).join(", ")}`, texts: [] } : null;
       case "attempt":
         return { title: `Attempt ${entry.attempt}`, heading: true, texts: [] };
       case "step":

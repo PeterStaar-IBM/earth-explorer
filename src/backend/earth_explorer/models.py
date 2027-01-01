@@ -1378,7 +1378,8 @@ async def chat(
     allowed, minutes, most_steps = answerer.allowed, answerer.minutes, answerer.steps
     tools = toolbox.definitions(allowed)
     questions_asked += 1
-    question = Question(name, session, request_id or str(uuid4()), permissions=allowed)
+    question = Question(name, session, request_id or str(uuid4()), permissions=allowed,
+                        agent={"id": answerer.agent.id, "title": answerer.agent.title})
     if not tools:
         # The session may have used tools before, with another model.
         conversation = [

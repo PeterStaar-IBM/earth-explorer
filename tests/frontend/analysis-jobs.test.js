@@ -161,6 +161,19 @@ test("the overview in the chat is what Start sends, and a poll that fails is not
   await tick();
   assert.deepEqual(sent, [["start", 5, 3]]);
   card.stop();
+  // Start would be refused: the card says why, and offers a new overview in its place.
+  const late = fakeNode();
+  const second = createJobCard({ bubble: late, number: 5, onShow() {}, record() {}, call: async (method, ...args) => {
+    sent.push(...(method === "changeJob" ? [args] : []));
+    return job({ state: "waiting_for_start", revision: 4, overview: { lines: [], stale: "The limits of Gateway changed." } });
+  } });
+  await tick();
+  assert.match(words(late), /The limits of Gateway changed/);
+  assert.ok(!buttons(late).some((each) => words(each).trim() === "Start"));
+  buttons(late).find((each) => words(each).trim() === "Look again").onclick();
+  await tick();
+  assert.deepEqual(sent.at(-1), ["look_again", 5, 4]);
+  second.stop();
   delete globalThis.document;
   delete globalThis.progressBlock;
 });

@@ -232,7 +232,10 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
         if (job.look_first) {
           act("look_again", "Look again");
         }
-        act("start", "Start", true);
+        // Start would be refused (stale: the overview no longer holds; blocked: the work can't fit in the model).
+        if (!job.overview?.stale && !job.overview?.blocked) {
+          act("start", "Start", true);
+        }
       } else if (job.state === "running") {
         act("stop", "Stop");
       }
@@ -564,6 +567,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           bar,
           ...(job.started ? [progressBlock(job)] : []),
           ...(job.message ? [create("p", "model-detail", job.message)] : []),
+          ...(job.overview?.stale ?? job.overview?.blocked ? [create("p", "form-error", job.overview.stale ?? job.overview.blocked)] : []),
           overviewBox,
           ...(job.state === "waiting_for_start" && overview.formats?.length ? [formatChoices(job)] : []),
           ...(job.state === "waiting_for_start" && job.kind === "library_add" ? [collectionChoice(job)] : []),
