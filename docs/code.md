@@ -44,6 +44,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/formats.py` | The formats of documents that the library reads, and how the format of a file is found |
 | `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
 | `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, the event loop of the items that ask a model, Stop and the lock around each step that changes the library, and what a restart does |
+| `src/backend/earth_explorer/doclang_io.py` | Opens DocLang archives with DocLang's native engine, with the limits and the errors of the app |
 | `src/backend/earth_explorer/document_index.py` | The exact places in a document: each heading, text, list item, table cell and picture with its path in the markup, the search for a quote, and what could not be read |
 | `src/backend/earth_explorer/evidence.py` | Evidence: places in versions of documents that were checked against the file, kept once each, and opened again only from the same file |
 | `src/backend/earth_explorer/analysis_operations.py` | What an analysis can do: each operation with its stages, limits and options, and the check of a request for one |
@@ -177,6 +178,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/scripts/check-headings.py` | By hand: the headings of two made-up documents ordered by a model server of yours, compared with their right levels |
 | `src/scripts/check-descriptions.py` | By hand: the pictures and tables of a made-up report described by a model server of yours, compared with what they show |
 | `src/scripts/check-classes.py` | By hand: the classes of made-up pictures and the types of made-up documents by a model server of yours, compared with what they are, and one document with one agent and with eight |
+| `src/scripts/check-doclang.py` | By hand: compares how two versions of the app or of its packages read every document of a library |
 | `src/scripts/check-agents.py` | By hand: 50 agents on 4 threads with a model server of yours and made-up questions, fewer agents while they run, Stop and Resume |
 | `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |
 | `src/scripts/move-legacy-data.sh` | Moves data from before 25 December 2026 aside (see [data.md](data.md)) |

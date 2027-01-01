@@ -17,7 +17,6 @@ import re
 import zipfile
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from importlib.metadata import PackageNotFoundError, version
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -29,8 +28,9 @@ REVISION = 1
 MARKUP = "document.xml"
 MAX_MARKUP_BYTES = 128 * 1024 ** 2
 MAX_IMAGE_BYTES = 100_000_000
-# The whitespace rules that the texts follow are those of DocLang 0.9 and later.
-OLDEST_DOCLANG = (0, 9)
+# The versions of DocLang that were tested with the index, the conversion and the viewer. The whitespace rules that the
+# texts follow are those of 0.9 and later, and a newer version can have elements that this code doesn't know.
+DOCLANG_VERSIONS = ("0.9", "0.10", "0.11", "0.12")
 
 TEXT_TAGS = {
     "text": "text", "heading": "heading", "field_heading": "heading", "caption": "caption", "footnote": "footnote",
@@ -251,16 +251,6 @@ def quote_pattern(quote: Any) -> re.Pattern[str]:
     return re.compile("".join(parts))
 
 
-def supported(doclang: str) -> bool:
-    """From 0.9 to the version that the app writes: a newer one can have elements that this code doesn't know."""
-    found = re.fullmatch(r"(\d+)\.(\d+)(?:\.\d+)?", doclang)
-    try:
-        newest = tuple(int(part) for part in version("doclang").split(".")[:2])
-    except (PackageNotFoundError, ValueError):
-        return False
-    return bool(found) and OLDEST_DOCLANG <= (int(found[1]), int(found[2])) <= newest
-
-
 def file_digest(path: Path) -> str:
     try:
         with path.open("rb") as file:
@@ -301,8 +291,9 @@ def build(path: Path) -> DocumentIndex:
     root = tree.documentElement
     if tree.doctype is not None:
         raise Unreadable("The markup of this document defines its own entities, which is not allowed.")
-    if root.tagName != "doclang" or not supported(root.getAttribute("version")):
-        raise Unreadable(f"This version of DocLang ({root.getAttribute('version')[:20] or 'unknown'}) can't be read.")
+    if root.tagName != "doclang" or root.getAttribute("version") not in DOCLANG_VERSIONS:
+        raise Unreadable(f"This version of DocLang ({root.getAttribute('version')[:20] or 'unknown'}) can't be read. "
+                         f"Earth Explorer reads {DOCLANG_VERSIONS[0]} to {DOCLANG_VERSIONS[-1]}.")
     sources = DocLangSourceMap()
     try:
         # Limits the depth and the number of elements too. No file is opened: a picture is only its name here.

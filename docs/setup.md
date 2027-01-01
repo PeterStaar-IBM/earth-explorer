@@ -4,6 +4,7 @@
 
 - [Node.js](https://nodejs.org/) 26.14 or a later 26.x release
 - [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.13 or later. uv installs the right Python for you
+- A C++ compiler: `npm run setup` compiles DocLang's engine, as there is no release of it yet. On a Mac, run `xcode-select --install` once. On Linux, install `build-essential` and `libxml2-dev` or what your system calls them. Only macOS with Apple Silicon was tested
 - An internet connection for the map and the searches
 
 ## Install and start
@@ -18,10 +19,10 @@ npm start
 `npm run setup` (`src/scripts/setup.sh`) installs everything from the lockfiles:
 
 1. the npm packages (`npm ci`), and checks Electron and Cesium;
-2. the Python backend (`uv sync --project src/backend --locked`);
+2. the Python backend (`uv sync --project src/backend --locked`). The first time, this compiles DocLang, in about half a minute;
 3. the DocLang viewer, at a fixed commit, into `vendor/doclang-viewer/`.
 
-Run it again after a `git pull` that changed `package-lock.json`, `src/backend/uv.lock` or the viewer commit.
+Run it again after a `git pull` that changed `package-lock.json`, `src/backend/uv.lock` or the viewer commit. Close the app first. When the backend doesn't start because DocLang's native engine is missing, setup was not run after an update.
 
 **`launch.sh`** starts the app like `npm start`, but first uses the Node.js and uv in `.tools/` if they are there. Use it if the Node.js or uv of your system is too old.
 

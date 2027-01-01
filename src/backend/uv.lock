@@ -377,15 +377,10 @@ wheels = [
 
 [[package]]
 name = "doclang"
-version = "0.11.0"
-source = { registry = "https://pypi.org/simple" }
+version = "0.12.1.dev1"
+source = { git = "https://github.com/doclang-project/doclang?rev=3867ba6851dd7751b086fa33b11666fe9ee8345b#3867ba6851dd7751b086fa33b11666fe9ee8345b" }
 dependencies = [
     { name = "lxml" },
-    { name = "typer" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/d5/01/ee2a284f60468dcf988c114fbf8dfcce0e3de4461f91fd139a9c8214409c/doclang-0.11.0.tar.gz", hash = "sha256:f360ef8433e789d393d0bcdd731c9bef0c74a80518cb6321aaf7bb7142a727a4", size = 116612, upload-time = "2026-12-04T15:21:44.958Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/5b/24/3aa477b6eb4061dd6c94e13eec0dd219b41e12d20830fed7c3a51bade90a/doclang-0.11.0-py3-none-any.whl", hash = "sha256:5ed135da821d9a238debd564135995f357c4f7be767dc0b71f36329ba272c5d5", size = 127742, upload-time = "2026-12-04T15:21:43.478Z" },
 ]
 
 [[package]]
@@ -399,7 +394,7 @@ dependencies = [
 [[package]]
 name = "docling-core"
 version = "2.110.0"
-source = { git = "https://github.com/docling-project/docling-core?branch=fix%2Fflatten-keep-heading-notes#95d1f094d769d2e4aa70d78d30650355a6575a3b" }
+source = { git = "https://github.com/docling-project/docling-core?branch=fix%2Fflatten-keep-heading-notes#56ed7b785473649d3a4e666c48eb27a49224445c" }
 dependencies = [
     { name = "defusedxml" },
     { name = "doclang" },
@@ -642,6 +637,7 @@ name = "earth-explorer-backend"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "doclang" },
     { name = "docling-slim", extra = ["convert-core", "format-email", "format-html", "format-iwork", "format-latex", "format-markdown", "format-office", "format-opendocument", "format-xml-jats", "format-xml-uspto", "service-client"] },
     { name = "duckdb" },
     { name = "fastapi" },
@@ -668,6 +664,7 @@ vlm = [
 
 [package.metadata]
 requires-dist = [
+    { name = "doclang", git = "https://github.com/doclang-project/doclang?rev=3867ba6851dd7751b086fa33b11666fe9ee8345b" },
     { name = "docling-slim", extras = ["convert-core", "format-html", "format-office", "format-opendocument", "format-markdown", "format-latex", "format-email", "format-iwork", "format-xml-jats", "format-xml-uspto", "service-client"], git = "https://github.com/docling-project/docling?branch=fix%2Fflat-document-structure" },
     { name = "duckdb", specifier = "==2.0.1" },
     { name = "fastapi", specifier = "==0.165.2" },
