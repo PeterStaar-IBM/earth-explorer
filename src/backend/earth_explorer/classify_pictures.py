@@ -6,17 +6,17 @@ A picture that has a class keeps it, and is not looked at, unless the user asks 
 such as a logo on every page, is asked about once for each document.
 """
 
-from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
-from earth_explorer import document_index, evidence, extract_metadata
+from earth_explorer import evidence, extract_metadata
 from earth_explorer.analysis_calls import StepFailed, Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.analysis_results import Found
 from earth_explorer.archive_editor import CLASS
 from earth_explorer.describe_pictures import CHECK, ONLY_THIS, SMALLEST, around, check_eyes, load, wanted
 from earth_explorer.document_edits import Proposed, save
-from earth_explorer.document_index import DocumentIndex, Element, Unreadable
+from earth_explorer.document_index import DocumentIndex, Element, Image, Unreadable, read_images
 
 NAME = "classify_pictures"
 # The classes of Docling's picture classifiers (PictureClassificationLabel), and two that its converters also write, each
@@ -54,8 +54,9 @@ WRITE = Option("choice", "Save", "save", ("save", "review"), ("each class", "onl
                hint="review only when the user asks to check the results before they are saved")
 
 
-def choose(index: DocumentIndex, path: Path, request: dict[str, Any]) -> tuple[dict[str, list[Element]], dict[str, Any]]:
-    """The pictures to classify by the digest of their image, and the numbers of the others with why."""
+def choose(index: DocumentIndex, images: Mapping[str, Image | None], request: dict[str, Any]) -> tuple[dict[str, list[Element]], dict[str, Any]]:
+    """The pictures to classify by the digest of their image, and the numbers of the others with why.
+    images: document_index.read_images."""
     elements, there = wanted("picture", request, index.elements, lambda element: element.label and not request["options"]["again"])
     chosen: dict[str, list[Element]] = {}
     notes: dict[str, list[int]] = {"missing_images": [], "unreadable_images": [], "small_images": [], "classified_before": there}
@@ -63,20 +64,18 @@ def choose(index: DocumentIndex, path: Path, request: dict[str, Any]) -> tuple[d
         if not element.image:
             notes["missing_images"].append(element.number)
             continue
-        try:
-            digest, width, height = document_index.read_image(path, element)
-        except Unreadable:
+        if not (image := images[element.image]):
             notes["unreadable_images"].append(element.number)
             continue
-        if min(width, height) < SMALLEST and "numbers" not in (request.get("parts") or {}):
+        if min(image.width, image.height) < SMALLEST and "numbers" not in (request.get("parts") or {}):
             notes["small_images"].append(element.number)
             continue
-        chosen.setdefault(digest, []).append(element)
+        chosen.setdefault(image.sha256, []).append(element)
     return chosen, {name: numbers for name, numbers in notes.items() if numbers}
 
 
 def units(index: DocumentIndex, request: dict[str, Any], source: dict[str, Any]) -> list[Unit]:
-    chosen, notes = choose(index, source["path"], request)
+    chosen, notes = choose(index, read_images(source["path"], index.elements), request)
     if not chosen:
         if notes.get("classified_before") and len(notes) == 1:
             raise Skip("Its pictures have a class already.", "classified")
@@ -128,17 +127,17 @@ async def run(context: Any, unit: Unit) -> dict[str, Any]:
 
 def finish(context: Any, results: list[dict[str, Any]]) -> None:
     pictures = {element.number: element for element in context.index.elements if element.kind == "picture"}
-    proposed, unreadable = [], []
+    proposed, unreadable, images = [], [], read_images(context.path, context.index.elements)
     for position, result in enumerate(results, 1):
         if result["stage"] == CHECK:
             continue
         if result.get("unreadable"):
             unreadable += result["numbers"]
         for number in result["numbers"]:
-            found = Found(result["class"], [evidence.picture_evidence(context.index, context.path, pictures[number].handle)], position, "inferred") \
+            found = Found(result["class"], [evidence.picture_evidence(context.index, context.path, pictures[number].handle, images=images)], position, "inferred") \
                 if result["class"] else None
             proposed.append(Proposed(CLASS, number, result["class"], found, result.get("reason")))
-    notes = choose(context.index, context.path, context.request)[1]
+    notes = choose(context.index, images, context.request)[1]
     if unreadable:
         notes["unreadable_images"] = sorted({*notes.get("unreadable_images", []), *unreadable})
     save(context, sorted(proposed, key=lambda each: each.number), notes, mode="review" if context.request["options"]["write"] == "review" else "overwrite")

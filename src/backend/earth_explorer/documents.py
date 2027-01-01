@@ -25,10 +25,13 @@ import httpx
 
 from earth_explorer import document_index
 from earth_explorer.contents import contents
-from earth_explorer.document_index import DocumentIndex, Element, Unreadable
+from earth_explorer.doclang_io import MARKUP, MAX_MARKUP_BYTES, Archive, Unreadable
+from earth_explorer.document_index import DocumentIndex, Element
 from earth_explorer.settings import AppError
 
 MAX_PAGE_BYTES = 15_000_000
+# The original page of a document, which can be a file of the user's and not from the web.
+MAX_SOURCE_PAGE_BYTES = 100_000_000
 MAX_REDIRECTS = 5
 FETCH_TIMEOUT_SECONDS = 30.0
 # A generic name, so that sites can tell what reads them, without saying who.
@@ -370,21 +373,19 @@ class Library:
     def descriptions(self, path: Path) -> dict[tuple[str, int], str]:
         """What the file says about its pictures and tables, by kind and number, such as ("table", 2). From the markup, as
         Docling leaves out those of tables. Most files have none, and are not indexed for it."""
-        import zipfile
-
         try:
             with self.lock:
                 known = path in self.indexes
             if not known:
-                with zipfile.ZipFile(path) as archive:
-                    if b"<description" not in document_index.read_member(archive, document_index.MARKUP, document_index.MAX_MARKUP_BYTES):
+                with Archive(path) as archive:
+                    if b"<description" not in archive.read(MARKUP, MAX_MARKUP_BYTES):
                         return {}
             found: dict[tuple[str, int], str] = {}
             for element in self.index(path).elements:
                 if element.description and element.number:
                     found.setdefault((element.kind, element.number), " ".join(element.description.split()))
             return found
-        except (Unreadable, OSError, zipfile.BadZipFile):
+        except Unreadable:
             return {}
 
     def picture(self, path: Path, number: int) -> dict[str, Any]:
@@ -494,15 +495,13 @@ def heading_words(document: Any, item: Any, known: list[str]) -> tuple[str, str,
 
 def source_headings(path: Path) -> list[str]:
     """The headings of the original page in a DCLX file, longest first."""
-    import zipfile
-
     from bs4 import BeautifulSoup
 
     try:
-        with zipfile.ZipFile(path) as archive:
-            name = next((name for name in archive.namelist() if name.startswith("source.") and name.endswith((".html", ".htm"))), None)
-            page = archive.read(name) if name else b""
-    except (OSError, zipfile.BadZipFile, KeyError):
+        with Archive(path) as archive:
+            original = archive.original()
+            page = archive.read(original["part_path"], MAX_SOURCE_PAGE_BYTES) if original and original["mimetype"] in PAGE_TYPES else b""
+    except Unreadable:
         return []
     if not page:
         return []
@@ -695,7 +694,6 @@ def passages(text: str, wanted: str, size: int = 700) -> list[tuple[str, int, in
     return [(("…" if start else "") + text[start:end] + ("…" if end < len(text) else ""), start, end) for start, end in found]
 
 
-PAGE_IMAGE = re.compile(r"^pages/(\d+)\.(?:png|jpe?g|webp)$", re.IGNORECASE)
 MAX_VIEW_BYTES = 200_000_000
 # A thumbnail fits in this box (twice the size that the Library shows, for sharp screens), from a page image of at
 # most this many bytes.
@@ -705,34 +703,31 @@ MAX_PAGE_IMAGE_BYTES = 50_000_000
 
 def page_thumbnail(path: Path) -> bytes | None:
     """A small WebP picture of the first page image in a DCLX file, or None if it has no page images."""
-    import zipfile
-
     from PIL import Image
 
     try:
-        with zipfile.ZipFile(path) as archive:
-            pages = sorted((int(match[1]), name) for name in archive.namelist() if (match := PAGE_IMAGE.match(name)))
-            if not pages or archive.getinfo(pages[0][1]).file_size > MAX_PAGE_IMAGE_BYTES:
+        with Archive(path) as archive:
+            # By their numbers: page 2 comes before page 10.
+            pages = archive.document.page_images()
+            if not pages or archive.zip.getinfo(pages[0]).file_size > MAX_PAGE_IMAGE_BYTES:
                 return None
-            data = archive.read(pages[0][1])
+            data = archive.read(pages[0], MAX_PAGE_IMAGE_BYTES)
         with Image.open(BytesIO(data)) as image:
             image.thumbnail(THUMBNAIL_BOX)
             output = BytesIO()
             image.convert("RGB").save(output, "WEBP", quality=80)
         return output.getvalue()
-    except (OSError, zipfile.BadZipFile, ValueError, Image.DecompressionBombError) as error:
+    except (Unreadable, OSError, ValueError, Image.DecompressionBombError) as error:
         raise DocumentError("The first page of this document could not be read.") from error
 
 
 def archive_for_viewer(path: Path) -> tuple[bytes, int]:
     """A DCLX file for the DocLang viewer, and how many page images it has, which decides how it is shown."""
-    import zipfile
-
     if path.stat().st_size > MAX_VIEW_BYTES:
         raise DocumentError(f"This document is larger than {MAX_VIEW_BYTES // 1_000_000} MB, too large to show.")
     try:
-        with zipfile.ZipFile(path) as archive:
-            pages = sum(bool(PAGE_IMAGE.match(name)) for name in archive.namelist())
-    except (OSError, zipfile.BadZipFile) as error:
+        with Archive(path) as archive:
+            pages = len(archive.document.page_images())
+    except Unreadable as error:
         raise DocumentError("This document could not be read.") from error
     return path.read_bytes(), pages

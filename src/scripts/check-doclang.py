@@ -29,6 +29,11 @@ def short(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, default=str).encode()).hexdigest()[:12]
 
 
+def image_of(image: Any) -> list[Any]:
+    """Also as the app gave it before 2027: the digest, the width and the height."""
+    return list(image) if isinstance(image, tuple) else [image.sha256, image.width, image.height]
+
+
 def read(path: Path) -> dict[str, Any]:
     """What the app reads of one file. An error is a result too: it must stay the same one."""
     from earth_explorer import converter, document_index
@@ -52,7 +57,7 @@ def read(path: Path) -> dict[str, Any]:
         "elements": {part: [short(row[part]) for row in rows] for part in PARTS}, "digests": short([element.digest for element in index.elements]),
         "original": tried(lambda: list(converter.original_in(path))), "pages": tried(lambda: archive_for_viewer(path)[1]),
         "thumbnail": tried(lambda: short(hashlib.sha256(page_thumbnail(path) or b"").hexdigest())),
-        "images": short([tried(lambda: list(document_index.read_image(path, element))) for element in index.elements if element.kind == "picture"]),
+        "images": short([tried(lambda: image_of(document_index.read_image(path, element))) for element in index.elements if element.kind == "picture"]),
         "text": tried(lambda: short(library.text(path))),
         "said": tried(lambda: short(sorted((str(key), value) for key, value in library.descriptions(path).items()))),
     }

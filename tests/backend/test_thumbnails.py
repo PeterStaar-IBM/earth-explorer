@@ -26,7 +26,7 @@ def picture(size, colour):
 
 def dclx(path, pages):
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("document.xml", "<doc/>")
+        archive.writestr("document.xml", '<doclang version="0.11"/>')
         for name, data in pages.items():
             archive.writestr(name, data)
 

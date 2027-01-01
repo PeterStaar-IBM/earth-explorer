@@ -12,13 +12,13 @@ the file is not the one that was read.
 import hashlib
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from earth_explorer import document_index
-from earth_explorer.document_index import DocumentIndex, PlaceNotFound, Span, Unreadable
+from earth_explorer.document_index import DocumentIndex, Image, PlaceNotFound, Span, Unreadable
 from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
 
@@ -58,16 +58,19 @@ def cell_evidence(index: DocumentIndex, handle: str) -> dict[str, Any]:
     }
 
 
-def picture_evidence(index: DocumentIndex, path: Path, handle: str, box: Sequence[int] | None = None) -> dict[str, Any]:
-    """A picture, or a part of it: left, top, right and bottom in the pixels of the image in the file."""
+def picture_evidence(index: DocumentIndex, path: Path, handle: str, box: Sequence[int] | None = None,
+                     images: Mapping[str, Image | None] | None = None) -> dict[str, Any]:
+    """A picture, or a part of it: left, top, right and bottom in the pixels of the image in the file. images: what
+    document_index.read_images found in this file just before, so that many pictures don't open it again and again."""
     element, _ = index.at(handle)
-    sha256, width, height = document_index.read_image(path, element)
+    image = (images or {}).get(element.image or "") or document_index.read_image(path, element)
+    width, height = image.width, image.height
     if box is not None:
         if len(box) != 4 or any(type(side) is not int for side in box) or \
                 not (0 <= box[0] < box[2] <= width and 0 <= box[1] < box[3] <= height):
             raise PlaceNotFound(f"A part of this picture is left, top, right, bottom within {width} x {height} pixels.")
     return {
-        "kind": "picture", "excerpt": None, "content_sha256": sha256, "page": element.page,
+        "kind": "picture", "excerpt": None, "content_sha256": image.sha256, "page": element.page,
         "selector": {"picture": element.path, "width": width, "height": height, **({"box": list(box)} if box is not None else {})},
     }
 
@@ -140,7 +143,7 @@ def open_evidence(box: Any, evidence_id: str) -> dict[str, Any]:
                       "section": index.section_of(table)}
         else:
             picture = index.by_path[selector["picture"]]
-            same = document_index.read_image(path, picture)[0] == row["content_sha256"]
+            same = document_index.read_image(path, picture).sha256 == row["content_sha256"]
             shown |= {"places": [picture.handle], "picture": picture.number, "box": selector.get("box"),
                       "width": selector["width"], "height": selector["height"], "section": index.section_of(picture)}
     except (KeyError, StopIteration, Unreadable):

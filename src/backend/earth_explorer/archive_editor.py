@@ -17,7 +17,8 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 
 from earth_explorer import document_index
-from earth_explorer.document_index import MARKUP, MAX_MARKUP_BYTES, DocumentIndex, Element
+from earth_explorer.doclang_io import MARKUP
+from earth_explorer.document_index import DocumentIndex, Element
 from earth_explorer.settings import AppError
 
 DESCRIBED = ("picture", "table")
@@ -197,7 +198,7 @@ def edit(source: Path, target: Path, index: DocumentIndex, edits: Sequence[Edit]
             names = [member.filename for member in old.infolist()]
             if len(set(names)) != len(names):
                 raise NotEdited("This document has two files with the same name.")
-            markup = changed_markup(document_index.read_member(old, MARKUP, MAX_MARKUP_BYTES), wanted)
+            markup = changed_markup(old.read(MARKUP), wanted)
             new.comment = old.comment
             for member in old.infolist():
                 info = zipfile.ZipInfo(member.filename, member.date_time)
@@ -242,7 +243,7 @@ def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, Ed
             damaged = new.testzip()
             members = [[(member.filename, member.CRC, member.file_size) for member in archive.infolist() if member.filename != MARKUP]
                        for archive in (old, new)]
-            texts = [document_index.read_member(archive, MARKUP, MAX_MARKUP_BYTES).decode() for archive in (old, new)]
+            texts = [archive.read(MARKUP).decode() for archive in (old, new)]
     except (OSError, zipfile.BadZipFile, UnicodeDecodeError) as error:
         raise NotEdited("The new file of this document could not be read again.") from error
     if damaged or members[0] != members[1]:

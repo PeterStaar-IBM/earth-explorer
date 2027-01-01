@@ -14,20 +14,16 @@ A quote that is found shows that the words are there, not that they mean what so
 import hashlib
 import json
 import re
-import zipfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from earth_explorer.settings import AppError
+from earth_explorer.doclang_io import MARKUP, MAX_IMAGE_BYTES, MAX_MARKUP_BYTES, Archive, Unreadable
 
 # Raised when the same file would give other elements, texts or numbers.
 REVISION = 1
-MARKUP = "document.xml"
-MAX_MARKUP_BYTES = 128 * 1024 ** 2
-MAX_IMAGE_BYTES = 100_000_000
 # The versions of DocLang that were tested with the index, the conversion and the viewer. The whitespace rules that the
 # texts follow are those of 0.9 and later, and a newer version can have elements that this code doesn't know.
 DOCLANG_VERSIONS = ("0.9", "0.10", "0.11", "0.12")
@@ -46,10 +42,6 @@ OWN_TAGS = ("picture", "list", "caption", *TABLE_TAGS)
 # Not part of the running text of the document.
 OUTSIDE = ("caption", "page_header", "page_footer")
 HANDLE = re.compile(r"e([1-9]\d{0,6})(?::r([1-9]\d{0,5})c([1-9]\d{0,3}))?")
-
-
-class Unreadable(AppError):
-    """A document whose elements can't be read, or a place that is not in it."""
 
 
 class PlaceNotFound(Unreadable):
@@ -259,17 +251,6 @@ def file_digest(path: Path) -> str:
         raise Unreadable("This document could not be read.") from error
 
 
-def read_member(archive: zipfile.ZipFile, name: str, limit: int) -> bytes:
-    """One file of the archive, by its exact name. Its size is counted while it is read, not taken from the zip."""
-    if sum(member.filename == name for member in archive.infolist()) != 1:
-        raise Unreadable(f"This document has no single {name}.")
-    with archive.open(name) as file:
-        content = file.read(limit + 1)
-    if len(content) > limit:
-        raise Unreadable(f"{name} in this document is too large.")
-    return content
-
-
 def build(path: Path) -> DocumentIndex:
     """Reads the markup of a DCLX file. Raises Unreadable with a reason for people."""
     from docling_core.transforms.deserializer.doclang import DocLangDocDeserializer
@@ -279,10 +260,10 @@ def build(path: Path) -> DocumentIndex:
 
     sha256 = file_digest(path)
     try:
-        with zipfile.ZipFile(path) as archive:
-            markup = read_member(archive, MARKUP, MAX_MARKUP_BYTES).decode("utf-8")
-            files = set(archive.namelist())
-    except (OSError, zipfile.BadZipFile, UnicodeDecodeError, RuntimeError, NotImplementedError) as error:
+        with Archive(path) as archive:
+            markup = archive.read(MARKUP, MAX_MARKUP_BYTES).decode("utf-8")
+            files = set(archive.zip.namelist())
+    except UnicodeDecodeError as error:
         raise Unreadable("This document could not be read.") from error
     try:
         tree = parseString(markup)
@@ -531,20 +512,40 @@ class Walk:
                     element.number = None
 
 
-def read_image(path: Path, element: Element) -> tuple[str, int, int]:
-    """The digest and the size in pixels of the image of a picture, as it is in the file."""
-    from PIL import Image
+@dataclass(frozen=True)
+class Image:
+    """The image of a picture as it is in the file, with its size in pixels."""
+    sha256: str
+    width: int
+    height: int
 
+
+def read_images(path: Path, elements: Iterable[Element]) -> dict[str, Image | None]:
+    """The images of these pictures by their name in the file, each read once. None: it can't be read."""
+    from PIL import Image as Picture
+
+    found: dict[str, Image | None] = {}
+    names = {element.image: None for element in elements if element.kind == "picture" and element.image}
+    if not names:
+        return found
+    with Archive(path) as archive:
+        for name in names:
+            try:
+                content = archive.read(name, MAX_IMAGE_BYTES)
+                with Picture.open(BytesIO(content)) as picture:
+                    found[name] = Image(hashlib.sha256(content).hexdigest(), *picture.size)
+            except (Unreadable, OSError, ValueError, Picture.DecompressionBombError):
+                found[name] = None
+    return found
+
+
+def read_image(path: Path, element: Element) -> Image:
     if element.kind != "picture" or not element.image:
         raise PlaceNotFound("This picture has no image in the document.")
-    try:
-        with zipfile.ZipFile(path) as archive:
-            content = read_member(archive, element.image, MAX_IMAGE_BYTES)
-        with Image.open(BytesIO(content)) as image:
-            width, height = image.size
-    except (OSError, zipfile.BadZipFile, ValueError, Image.DecompressionBombError) as error:
-        raise Unreadable("The image of this picture could not be read.") from error
-    return hashlib.sha256(content).hexdigest(), width, height
+    found = read_images(path, [element])[element.image]
+    if not found:
+        raise Unreadable("The image of this picture could not be read.")
+    return found
 
 
 def coverage(index: DocumentIndex, conversion: str | None = None) -> dict[str, Any]:
