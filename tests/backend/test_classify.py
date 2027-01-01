@@ -2,6 +2,7 @@
 again, Undo, and the list of types (classify_pictures.py, classify_types.py, document_types.py). The model is made up."""
 
 import re
+import threading
 from unittest import mock
 from uuid import uuid4
 
@@ -130,9 +131,17 @@ class ClassTest(test_descriptions.DescriptionTest):
         self.assertIn("It is black.", changes["class:2"]["reason"])
 
     def test_classes_and_descriptions_at_the_same_time(self):
-        self.answer = lambda messages: {"description": "It is described well enough.", "class": "logo"}
+        # No answer before all have started: a job that is done by then changes the document, and the next one can't start.
+        started = threading.Event()
+
+        def answer(messages):
+            started.wait(30)
+            return {"description": "It is described well enough.", "class": "logo"}
+
+        self.answer = answer
         paper = self.paper(pictures=6, tables=2)
         numbers = [self.begin({"documents": [paper]}, operation=name, options={}) for name in ("describe_pictures", "classify_pictures", "describe_tables")]
+        started.set()
         self.assertEqual([self.jobs.wait(number, seconds=60) for number in numbers], ["done"] * 3)
         self.assertEqual((len(self.said(paper)), self.classes(paper), self.numbers(paper)), (8, ["logo"] * 6, [1, 2, 3, 4]))
         self.assertLessEqual(self.server.most, self.speed.agents)
