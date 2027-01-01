@@ -20,7 +20,11 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from earth_explorer.doclang_io import MARKUP, MAX_IMAGE_BYTES, MAX_MARKUP_BYTES, Archive, Unreadable
+from doclang import DoclangXDocument
+from doclang import DocumentIndex as NativeIndex
+from doclang import Element as NativeElement
+
+from earth_explorer.doclang_io import MAX_IMAGE_BYTES, Unreadable, part_bytes, read_dclx
 
 # Raised when the same file would give other elements, texts or numbers.
 REVISION = 1
@@ -275,32 +279,30 @@ def build(path: Path) -> DocumentIndex:
     from docling_core.transforms.deserializer.doclang_source_mapping import DocLangSourceMap
 
     sha256 = file_digest(path)
-    with Archive(path) as archive:
-        raw = archive.read(MARKUP, MAX_MARKUP_BYTES)
-        try:
-            markup = raw.decode("utf-8")
-        except UnicodeDecodeError as error:
-            raise Unreadable("This document could not be read.") from error
-        version = version_of(markup)
-        sources = DocLangSourceMap()
-        # Before Docling, as it says what is wrong in the markup.
-        document = archive.document
-        try:
-            # Limits the depth and the number of elements too. No file is opened: a picture is only its name here.
-            DocLangDocDeserializer().deserialize_str(markup, source_map=sources)
-            # Raises an error above its limits. What it says about a wrong <location> doesn't matter here.
-            native = document.document_index()
-            walk = Walk(sources.targets_by_xpath, set(archive.zip.namelist()), native, raw)
-            walk.children(tree_of(native), None)
-        except Exception as error:  # Docling has many errors of its own.
-            raise Unreadable("The markup of this document could not be understood.") from error
+    dclx = read_dclx(path)
+    raw = dclx.xml_bytes()
+    try:
+        markup = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise Unreadable("This document could not be read.") from error
+    version = version_of(markup)
+    sources = DocLangSourceMap()
+    try:
+        # Limits the depth and the number of elements too. No file is opened: a picture is only its name here.
+        DocLangDocDeserializer().deserialize_str(markup, source_map=sources)
+        # Raises an error above its limits. What it says about a wrong <location> doesn't matter here.
+        native = dclx.document_index()
+        walk = Walk(sources.targets_by_xpath, dclx, native, raw)
+        walk.children(tree_of(native), None)
+    except Exception as error:  # Docling has many errors of its own.
+        raise Unreadable("The markup of this document could not be understood.") from error
     walk.number_the_rest()
     return DocumentIndex(sha256, version, walk.page, walk.elements, walk.unread)
 
 
 def version_of(markup: str) -> str:
-    """The version of DocLang that the markup names, before anything reads it. Raises Unreadable for one that the app
-    doesn't know, and for markup with entities of its own, which DocLang would read."""
+    """The version of DocLang that the markup names, as it is written there. Raises Unreadable for one that the app doesn't
+    know, and for markup with entities of its own, which DocLang reads."""
     start = PROLOGUE.match(markup).end()
     if markup.startswith("<!DOCTYPE", start):
         raise Unreadable("The markup of this document defines its own entities, which is not allowed.")
@@ -319,7 +321,7 @@ class Node:
     tag: str
     # As evidence has it: /d:doclang/d:text[3]. DocLang writes /doclang[1]/text[3].
     path: str
-    source: Any
+    source: NativeElement
     children: list["Node"] = field(default_factory=list)
 
     @property
@@ -338,7 +340,7 @@ class Node:
         return label if label != "undefined" and label else None
 
 
-def tree_of(native: Any) -> Node:
+def tree_of(native: NativeIndex) -> Node:
     """The elements that are in the markup. DocLang has others too, for the text of a list item or a cell."""
     nodes: dict[str, Node] = {}
     root = None
@@ -357,8 +359,8 @@ def tree_of(native: Any) -> Node:
 class Walk:
     """Goes through the markup once, in its order, and makes the elements."""
 
-    def __init__(self, targets: dict[str, Any], files: set[str], native: Any, markup: bytes) -> None:
-        self.targets, self.files, self.native, self.markup = targets, files, native, markup
+    def __init__(self, targets: dict[str, Any], dclx: DoclangXDocument, native: NativeIndex, markup: bytes) -> None:
+        self.targets, self.dclx, self.native, self.markup = targets, dclx, native, markup
         self.elements: list[Element] = []
         self.unread: dict[str, int] = {}
         self.page = 1
@@ -504,12 +506,17 @@ class Walk:
     def picture(self, node: Node, inside: Element | None) -> None:
         element = self.add("picture", node.path, inside, node.furniture)
         element.description, element.label = node.description, node.label
-        # Only a file of the archive, by its exact name: an address is never fetched.
-        name = node.source.head["source_uri"]
-        element.image = name if name in self.files else None
+        element.image = self.image(node.source.head["source_uri"])
         for child in node.children:
             self.one(child, element)
         element.last_page = self.page
+
+    def image(self, address: str | None) -> str | None:
+        """The part of the archive that an address names, if it is there: DocLang fetches nothing."""
+        try:
+            return self.dclx.resolve_src(address) if address else None
+        except ValueError:  # One outside the archive.
+            return None
 
     def number_the_rest(self) -> None:
         """A table or a picture in a cell has a number in the reader too, but Docling doesn't say which. Its numbers
@@ -545,14 +552,14 @@ def read_images(path: Path, elements: Iterable[Element]) -> dict[str, Image | No
     names = {element.image: None for element in elements if element.kind == "picture" and element.image}
     if not names:
         return found
-    with Archive(path) as archive:
-        for name in names:
-            try:
-                content = archive.read(name, MAX_IMAGE_BYTES)
-                with Picture.open(BytesIO(content)) as picture:
-                    found[name] = Image(hashlib.sha256(content).hexdigest(), *picture.size)
-            except (Unreadable, OSError, ValueError, Picture.DecompressionBombError):
-                found[name] = None
+    dclx = read_dclx(path)
+    for name in names:
+        try:
+            content = part_bytes(dclx, name, MAX_IMAGE_BYTES)
+            with Picture.open(BytesIO(content)) as picture:
+                found[name] = Image(hashlib.sha256(content).hexdigest(), *picture.size)
+        except (Unreadable, OSError, ValueError, Picture.DecompressionBombError):
+            found[name] = None
     return found
 
 

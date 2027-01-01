@@ -16,7 +16,7 @@ from earth_explorer import evidence, extract_metadata
 from earth_explorer.analysis_calls import Halt, StepFailed, Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.analysis_results import Found
-from earth_explorer.doclang_io import MAX_IMAGE_BYTES, Archive
+from earth_explorer.doclang_io import MAX_IMAGE_BYTES, part_bytes, read_dclx
 from earth_explorer.document_edits import Proposed, save
 from earth_explorer.document_index import DocumentIndex, Element, Image, Unreadable, read_images
 from earth_explorer.documents import DocumentError, picture_data
@@ -188,8 +188,7 @@ def load(path: Path, element: Element) -> dict[str, Any]:
     from PIL import Image
 
     try:
-        with Archive(path) as archive:
-            content = archive.read(element.image, MAX_IMAGE_BYTES)
+        content = part_bytes(read_dclx(path), element.image, MAX_IMAGE_BYTES)
         with Image.open(BytesIO(content)) as image:
             image.load()
             if image.mode not in ("RGB", "L"):  # On white: the lines of many diagrams are on nothing.

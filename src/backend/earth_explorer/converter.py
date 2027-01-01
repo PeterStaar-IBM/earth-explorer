@@ -25,7 +25,10 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from earth_explorer.doclang_io import DAMAGED, Archive, Unreadable
+from doclang import DoclangXDocument
+from doclang.types import PartInfo
+
+from earth_explorer.doclang_io import Unreadable, read_dclx
 from earth_explorer.formats import GROUP_OF, PAGES, TEXT
 
 MAX_WARNINGS = 20
@@ -76,21 +79,30 @@ def converter_for(name: str) -> Any:
     return DocumentConverter(allowed_formats=[InputFormat(name)], format_options={InputFormat(name): option(pipeline_options=options)})
 
 
+def original_of(path: Path, missing: str) -> tuple[DoclangXDocument, PartInfo]:
+    """The archive, and its original: the part that its source relationship names."""
+    try:
+        dclx = read_dclx(path)
+        original = dclx.source_info()
+    except Unreadable as error:
+        raise ConversionError(str(error)) from error
+    except (ValueError, RuntimeError) as error:
+        raise ConversionError("This document names an original that is not in it.") from error
+    if not original:
+        raise ConversionError(missing)
+    return dclx, original
+
+
 def original_in(path: Path) -> tuple[str, int]:
     """The SHA-256 and size of the original document inside a DCLX."""
+    dclx, original = original_of(path, "The converted document has no original inside.")
     try:
-        with Archive(path) as archive:
-            original = archive.original()
-            if not original:
-                raise ConversionError("The converted document has no original inside.")
-            with archive.open(original["part_path"]) as part:
-                digest = hashlib.file_digest(part, "sha256")
-            return digest.hexdigest(), original["size"]
-    except (Unreadable, *DAMAGED) as error:
-        raise ConversionError(str(error) if isinstance(error, Unreadable) else "The original in this document is damaged.") from error
+        return hashlib.sha256(dclx.get_part_bytes(original["part_path"])).hexdigest(), original["size"]
+    except RuntimeError as error:
+        raise ConversionError("The original in this document is damaged.") from error
 
 
-def file_name_of(original: dict[str, Any]) -> str:
+def file_name_of(original: PartInfo) -> str:
     """A name for the original on this computer: the one that it had, without its folders and without what a file name can't
     have, and with the ending of its part, by which its format is found."""
     part = Path(original["part_path"])
@@ -104,17 +116,14 @@ def file_name_of(original: dict[str, Any]) -> str:
 
 def extract_original(path: Path, folder: Path) -> Path:
     """Copies the original document out of a DCLX into folder, with its own file name. For /library reconvert."""
+    dclx, original = original_of(path, "This document has no original inside, so it can't be converted again.")
+    target = folder / file_name_of(original)
     try:
-        with Archive(path) as archive:
-            original = archive.original()
-            if not original:
-                raise ConversionError("This document has no original inside, so it can't be converted again.")
-            target = folder / file_name_of(original)
-            with archive.open(original["part_path"]) as part, target.open("wb") as file:
-                shutil.copyfileobj(part, file, 1 << 20)
-            return target
-    except (Unreadable, *DAMAGED) as error:
-        raise ConversionError(str(error) if isinstance(error, Unreadable) else "The original in this document is damaged.") from error
+        # DocLang's extract_source makes a hard link, which some disks don't have, such as exFAT.
+        target.write_bytes(dclx.get_part_bytes(original["part_path"]))
+    except RuntimeError as error:
+        raise ConversionError("The original in this document is damaged.") from error
+    return target
 
 
 def file_digest(path: Path) -> tuple[str, int]:
@@ -206,8 +215,7 @@ def convert_file(source: Path, name: str, target: Path, web_page: bool = False,
     if name == "dclx":
         # Already DocLang: kept as it is, after a check that it opens.
         try:
-            with Archive(source) as archive:
-                archive.document  # Read, and so checked.
+            read_dclx(source)
         except Unreadable as error:
             raise ConversionError(str(error)) from error
         document = load(source, name)

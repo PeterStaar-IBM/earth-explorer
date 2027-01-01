@@ -377,8 +377,8 @@ wheels = [
 
 [[package]]
 name = "doclang"
-version = "0.12.1.dev1"
-source = { git = "https://github.com/doclang-project/doclang?rev=3867ba6851dd7751b086fa33b11666fe9ee8345b#3867ba6851dd7751b086fa33b11666fe9ee8345b" }
+version = "0.12.1.dev2"
+source = { git = "https://github.com/doclang-project/doclang?rev=refs%2Fpull%2F189%2Fhead#5c3b247f2a127e8cb65c5e421ac0534a87d6041e" }
 dependencies = [
     { name = "lxml" },
 ]
@@ -664,7 +664,7 @@ vlm = [
 
 [package.metadata]
 requires-dist = [
-    { name = "doclang", git = "https://github.com/doclang-project/doclang?rev=3867ba6851dd7751b086fa33b11666fe9ee8345b" },
+    { name = "doclang", git = "https://github.com/doclang-project/doclang?rev=refs%2Fpull%2F189%2Fhead" },
     { name = "docling-slim", extras = ["convert-core", "format-html", "format-office", "format-opendocument", "format-markdown", "format-latex", "format-email", "format-iwork", "format-xml-jats", "format-xml-uspto", "service-client"], git = "https://github.com/docling-project/docling?branch=fix%2Fflat-document-structure" },
     { name = "duckdb", specifier = "==2.0.1" },
     { name = "fastapi", specifier = "==0.165.2" },

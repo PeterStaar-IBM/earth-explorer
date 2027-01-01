@@ -125,11 +125,11 @@ class ConvertTest(Folder):
 
     def test_damaged_files(self):
         (self.folder / "broken.dclx").write_bytes(b"not a zip")
-        with self.assertRaisesRegex(ConversionError, "not a valid zip"):
+        with self.assertRaisesRegex(ConversionError, "could not be read: .*zip"):
             convert_file(self.folder / "broken.dclx", "dclx", self.folder / "x.dclx")
         with zipfile.ZipFile(self.folder / "empty.dclx", "w") as archive:
             archive.writestr("other.txt", "x")
-        with self.assertRaisesRegex(ConversionError, "no document.xml"):
+        with self.assertRaisesRegex(ConversionError, "not contain document.xml"):
             convert_file(self.folder / "empty.dclx", "dclx", self.folder / "y.dclx")
         (self.folder / "broken.docx").write_bytes(b"PK\x03\x04 not really")
         with self.assertRaisesRegex(ConversionError, "Docling could not read this file"):

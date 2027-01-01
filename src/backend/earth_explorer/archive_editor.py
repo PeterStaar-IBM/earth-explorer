@@ -7,7 +7,6 @@ DocLang says that it did: apart from these, it must say the same as before, and 
 """
 
 import re
-import zipfile
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -15,8 +14,10 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 
+from doclang import Description, DoclangXDocument, DocLangXDocumentRole, HeadingLevel, Label, canonical_path
+
 from earth_explorer import document_index
-from earth_explorer.doclang_io import DAMAGED, MARKUP, MAX_MARKUP_BYTES, Archive, Unreadable, native_path
+from earth_explorer.doclang_io import MARKUP, Unreadable, read_dclx
 from earth_explorer.document_index import DocumentIndex, Element
 from earth_explorer.settings import AppError
 
@@ -106,57 +107,55 @@ def edit(source: Path, target: Path, index: DocumentIndex, edits: Sequence[Edit]
     check(source, target, index, wanted, renewed)
 
 
+# How DocLang is told of an edit of each kind.
+CHANGES = {"picture": Description, "table": Description, HEADING: HeadingLevel, CLASS: Label}
+
+
 def write(source: Path, target: Path, wanted: dict[str, Edit]) -> tuple[str, ...]:
     """Has DocLang write the new file. Returns the files of the archive that changed."""
-    from doclang import Description, HeadingLevel, Label
-
-    change = {HEADING: HeadingLevel, CLASS: Label}
     try:
-        with Archive(source) as archive:
-            document = archive.document
-            generated = contents_options(source, document) if HEADING in {each.kind for each in wanted.values()} else None
-            document.apply_edits([change.get(each.kind, Description)(native_path(path), each.after) for path, each in wanted.items()])
-            if generated is not None:
-                document.create_toc(**generated, force=True)
-            annotated(document, wanted)
-            # DocLang can't tell what an edit means for these: no text and no path changes, as check() proves, and the
-            # contents were made again.
-            reviewed = {"allow_stale_annotations": True, "allow_stale_sidecars": True}
-            try:
-                document.write_updated(str(target), **reviewed)
-            except ValueError as error:
-                # It moves the file in with a hard link, which some disks don't have, such as exFAT.
-                if "hard_link" not in str(error):
-                    raise
-                with target.open("xb") as file:
-                    file.write(document.write_updated_bytes(**reviewed))
-    except (Unreadable, IndexError, *DAMAGED) as error:
+        dclx = read_dclx(source)
+        generated = contents_options(source, dclx) if HEADING in {each.kind for each in wanted.values()} else None
+        dclx.apply_edits([CHANGES[each.kind](canonical_path(path), each.after) for path, each in wanted.items()], expected_revision=dclx.revision())
+        if generated is not None:
+            dclx.create_toc(**generated, force=True)
+        annotated(dclx, wanted)
+        # DocLang can't tell what an edit means for these: no text and no path changes, as check() proves, and the
+        # contents were made again.
+        reviewed = {"allow_stale_annotations": True, "allow_stale_sidecars": True}
+        try:
+            dclx.write_updated(str(target), **reviewed)
+        except ValueError as error:
+            # It moves the file in with a hard link, which some disks don't have, such as exFAT.
+            if "hard_link" not in str(error):
+                raise
+            with target.open("xb") as file:
+                file.write(dclx.write_updated_bytes(**reviewed))
+    except (Unreadable, IndexError, OSError, ValueError, RuntimeError) as error:
         raise NotEdited("The new file of this document could not be written.") from error
     return (MARKUP,) if generated is None else (MARKUP, CONTENTS)
 
 
-def contents_options(source: Path, document: Any) -> dict[str, bool] | None:
+def contents_options(source: Path, dclx: DoclangXDocument) -> dict[str, bool] | None:
     """How DocLang made the table of contents that is in the archive, so that it can make it again with other levels. None:
     there is none. Raises NotEdited for one that somebody wrote or changed: it would no longer be right, and it is not ours
     to replace."""
-    from doclang import DocLangXDocumentRole
-
     role = DocLangXDocumentRole.TABLE_OF_CONTENTS
-    if not (there := document.get(role)):
+    if not (there := dclx.get(role)):
         return None
-    with Archive(source) as archive:
-        for values in product((False, True), repeat=3):
-            options = dict(zip(("with_tables", "with_pictures", "with_nested"), values))
-            archive.document.create_toc(**options, force=True)
-            if archive.document.get(role).xml() == there.xml():
-                return options
+    again = read_dclx(source)
+    for values in product((False, True), repeat=3):
+        options = dict(zip(("with_tables", "with_pictures", "with_nested"), values))
+        again.create_toc(**options, force=True)
+        if again.get(role).xml() == there.xml():
+            return options
     raise NotEdited("This document has a table of contents of its own beside its text, which other levels would make wrong.")
 
 
-def annotated(document: Any, wanted: dict[str, Edit]) -> None:
+def annotated(dclx: DoclangXDocument, wanted: dict[str, Edit]) -> None:
     """Raises NotEdited when a note in the archive is about the words of a description that changes."""
-    changed = tuple(f"{native_path(path)}/description[" for path, each in wanted.items() if each.kind in DESCRIBED)
-    if changed and any(row["xpath"].startswith(changed) for row in [*document.properties(), *document.instances()]):
+    changed = tuple(f"{canonical_path(path)}/description[" for path, each in wanted.items() if each.kind in DESCRIBED)
+    if changed and any(row["xpath"].startswith(changed) for row in [*dclx.properties(), *dclx.instances()]):
         raise NotEdited("This document has annotations about the words of this description.")
 
 
@@ -184,17 +183,15 @@ def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, Ed
     from docling_core.types.doc.document import DoclingDocument
 
     try:
-        with Archive(source) as old, Archive(target) as new:
-            damaged = new.zip.testzip()
-            parts = [[(part.filename, part.compress_type, part.date_time, part.comment,
-                       None if part.filename in renewed else (part.CRC, part.file_size)) for part in archive.zip.infolist()]
-                     for archive in (old, new)]
-            originals = [archive.original() for archive in (old, new)]
-            texts = [archive.read(MARKUP, MAX_MARKUP_BYTES).decode() for archive in (old, new)]
-            same_comment = old.zip.comment == new.zip.comment
-    except (Unreadable, UnicodeDecodeError, *DAMAGED) as error:
+        old, new = read_dclx(source), read_dclx(target)
+        names = old.archive_paths()
+        # The checksums are those of before, and DocLang checks them when it reads a part: a damaged one raises an error.
+        lost = names != new.archive_paths() or old.source_info() != new.source_info() or any(
+            old.part_info(name) != new.part_info(name) or new.get_part_bytes(name) is None for name in names if name not in renewed)
+        texts = [old.xml(), new.xml()]
+    except (Unreadable, ValueError, RuntimeError) as error:
         raise NotEdited("The new file of this document could not be read again.") from error
-    if damaged or parts[0] != parts[1] or originals[0] != originals[1] or not same_comment:
+    if lost:
         raise NotEdited("The new file of this document lost something.")
     after = document_index.build(target)
     expected = expected_elements(index, wanted)
@@ -251,8 +248,7 @@ def problems(path: Path) -> Counter[tuple[str, ...]]:
     """What the schema and the rules of DocLang say against a file, and how often: the part, the place, the rule and the
     words. A check that could not be done is a problem too."""
     try:
-        with Archive(path) as archive:
-            report = archive.document.validate_archive()
+        report = read_dclx(path).validate_archive()
     except Unreadable as error:
         return Counter([(MARKUP, "", "unreadable", str(error))])
     found = Counter((each["part"], each["xpath"], each["code"], each["message"]) for each in report.issues if each["severity"] == "error")

@@ -25,7 +25,7 @@ import httpx
 
 from earth_explorer import document_index
 from earth_explorer.contents import contents
-from earth_explorer.doclang_io import MARKUP, MAX_MARKUP_BYTES, Archive, Unreadable
+from earth_explorer.doclang_io import Unreadable, part_bytes, read_dclx
 from earth_explorer.document_index import DocumentIndex, Element
 from earth_explorer.settings import AppError
 
@@ -376,10 +376,8 @@ class Library:
         try:
             with self.lock:
                 known = path in self.indexes
-            if not known:
-                with Archive(path) as archive:
-                    if b"<description" not in archive.read(MARKUP, MAX_MARKUP_BYTES):
-                        return {}
+            if not known and b"<description" not in read_dclx(path).xml_bytes():
+                return {}
             found: dict[tuple[str, int], str] = {}
             for element in self.index(path).elements:
                 if element.description and element.number:
@@ -498,10 +496,10 @@ def source_headings(path: Path) -> list[str]:
     from bs4 import BeautifulSoup
 
     try:
-        with Archive(path) as archive:
-            original = archive.original()
-            page = archive.read(original["part_path"], MAX_SOURCE_PAGE_BYTES) if original and original["mimetype"] in PAGE_TYPES else b""
-    except Unreadable:
+        dclx = read_dclx(path)
+        original = dclx.source_info()
+        page = part_bytes(dclx, original["part_path"], MAX_SOURCE_PAGE_BYTES) if original and original["mimetype"] in PAGE_TYPES else b""
+    except (Unreadable, ValueError, RuntimeError):
         return []
     if not page:
         return []
@@ -706,12 +704,12 @@ def page_thumbnail(path: Path) -> bytes | None:
     from PIL import Image
 
     try:
-        with Archive(path) as archive:
-            # By their numbers: page 2 comes before page 10.
-            pages = archive.document.page_images()
-            if not pages or archive.zip.getinfo(pages[0]).file_size > MAX_PAGE_IMAGE_BYTES:
-                return None
-            data = archive.read(pages[0], MAX_PAGE_IMAGE_BYTES)
+        dclx = read_dclx(path)
+        # By their numbers: page 2 comes before page 10.
+        pages = dclx.page_images()
+        if not pages or dclx.part_info(pages[0])["size"] > MAX_PAGE_IMAGE_BYTES:
+            return None
+        data = part_bytes(dclx, pages[0], MAX_PAGE_IMAGE_BYTES)
         with Image.open(BytesIO(data)) as image:
             image.thumbnail(THUMBNAIL_BOX)
             output = BytesIO()
@@ -726,8 +724,7 @@ def archive_for_viewer(path: Path) -> tuple[bytes, int]:
     if path.stat().st_size > MAX_VIEW_BYTES:
         raise DocumentError(f"This document is larger than {MAX_VIEW_BYTES // 1_000_000} MB, too large to show.")
     try:
-        with Archive(path) as archive:
-            pages = len(archive.document.page_images())
+        pages = len(read_dclx(path).page_images())
     except Unreadable as error:
         raise DocumentError("This document could not be read.") from error
     return path.read_bytes(), pages

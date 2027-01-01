@@ -49,8 +49,8 @@ docling-slim = { git = "https://github.com/docling-project/docling", branch = "f
 docling = { git = "https://github.com/docling-project/docling", branch = "fix/flat-document-structure", subdirectory = "packages/docling" }
 docling-core = { git = "https://github.com/docling-project/docling-core", branch = "fix/flatten-keep-heading-notes" }
 # Temporary: the native engine of doclang-project/doclang#189, which setup compiles: PyPI has a doclang 0.12.0
-# without it. The branch earth-explorer/pin-1 of DocLang keeps the commit. Use a release as soon as one has wheels.
-doclang = { git = "https://github.com/doclang-project/doclang", rev = "3867ba6851dd7751b086fa33b11666fe9ee8345b" }
+# without it. uv.lock has the commit. Use a release as soon as one has wheels.
+doclang = { git = "https://github.com/doclang-project/doclang", rev = "refs/pull/189/head" }
 
 [tool.uv]
 # mlx-vlm asks for opencv-python, and the groups pdf and vlm have opencv-python-headless. Both install the module cv2,

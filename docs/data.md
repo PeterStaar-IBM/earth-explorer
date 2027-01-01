@@ -58,14 +58,14 @@ A move to or from the trash is a storage operation too: one rename, and one tran
 
 A new description, class or level of a heading makes a new version of the document. DocLang writes its file (`archive_editor.py`): only the bytes of the edit change in the markup, and the images and the original are copied as they are. Before the version is saved, the new file is read again and compared with the old one:
 
-- every file of the archive is there, in the same order, and apart from the markup with the same content;
+- every file of the archive is there, and apart from the markup with the same content;
 - every element says the same, has the same path and is on the same page, apart from the edit;
 - Docling reads the same document, apart from the edit, and can open the file with its images;
 - DocLang finds no problem in it that the old file didn't have.
 
 If one of these fails, no version is saved, and the edit is refused with the reason. An archive can have a table of contents beside its markup. When DocLang made it, it is made again with the new levels. When somebody wrote it, the levels can't be changed.
 
-Nearly all the time goes into these checks: 1 second for a document of 17 MB, and 17 seconds for the largest that was tried (255 MB, with 892 pictures). The write takes less than half a second of that.
+Nearly all the time goes into these checks: 1 second for a document of 17 MB, and 18 seconds for the largest that was tried (255 MB, with 892 pictures). The write takes less than half a second of that.
 
 ### Recovery at start
 

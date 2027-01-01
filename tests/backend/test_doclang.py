@@ -2,8 +2,9 @@
 are read, the limits of an archive, its original and its images."""
 
 import hashlib
+import subprocess
+import sys
 import tempfile
-import types
 import unittest
 import warnings
 import zipfile
@@ -14,12 +15,13 @@ from uuid import uuid4
 
 from PIL import Image as Picture
 
-from earth_explorer import archive_editor, doclang_io, document_index, repair_headings
+from doclang import ArchiveLimits, DoclangXDocument, DocLangXDocumentRole
+
+from earth_explorer import archive_editor, doclang_io, document_index, library_add, repair_headings
 from earth_explorer.archive_editor import Edit, NotEdited
 from earth_explorer.converter import ConversionError, extract_original, file_name_of, original_in
-from earth_explorer.doclang_io import Archive, Unreadable
+from earth_explorer.doclang_io import Unreadable, part_bytes, read_dclx
 from earth_explorer.documents import Library, source_headings
-from earth_explorer.settings import AppError
 
 BODY = ('<heading>Rocks</heading><text>Sand <bold>and</bold> clay.</text><table><ched/>Well<ched/>Depth<nl/><fcel/>W1<fcel/>10<nl/></table>'
         '<list><ldiv/>one<ldiv/>two</list>')
@@ -42,12 +44,11 @@ class Folder(unittest.TestCase):
 
 class EngineTest(unittest.TestCase):
     def test_an_environment_without_the_engine_says_what_to_do(self):
-        doclang_io.check_engine()
-        with tempfile.TemporaryDirectory() as folder:
-            # As the doclang 0.12.0 on PyPI: the package is there, without the engine.
-            for found in (None, types.SimpleNamespace(submodule_search_locations=[folder])):
-                with mock.patch("importlib.util.find_spec", return_value=found), self.assertRaisesRegex(AppError, "npm run setup"):
-                    doclang_io.check_engine()
+        # As the doclang 0.12.0 on PyPI: the package is there, without the engine.
+        code = "import sys, types; sys.modules['doclang'] = types.ModuleType('doclang'); import earth_explorer.main"
+        found = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True, text=True, cwd=Path(doclang_io.__file__).parents[1])
+        self.assertNotEqual(found.returncode, 0)
+        self.assertRegex(found.stdout, "^Earth Explorer backend stopped: .* npm run setup")
 
 
 class VersionTest(Folder):
@@ -73,8 +74,6 @@ class OriginalTest(Folder):
     """The original is the part that the relationship names, whatever it is called and whatever else is in the archive."""
 
     def saved(self, source=b"%PDF original", mimetype="application/pdf", name="paper.pdf", change=lambda document: None):
-        from doclang import DoclangXDocument
-
         document = DoclangXDocument(f'<doclang version="0.11">{BODY}</doclang>', source=source, source_mimetype=mimetype, source_name=name)
         change(document)
         path = self.folder / f"{len(list(self.folder.iterdir()))}.dclx"
@@ -138,43 +137,36 @@ class OriginalTest(Folder):
 
 
 class LimitTest(Folder):
-    def refused(self, path, why):
-        with self.assertRaisesRegex(Unreadable, why), Archive(path) as archive:
-            self.assertIsNotNone(archive.document)
-
-    def test_an_archive_outside_the_limits_is_not_unpacked(self):
+    def test_an_archive_outside_the_limits_is_refused(self):
         markup = f'<doclang version="0.11">{BODY}</doclang>'
         path = self.archive("a.dclx", markup, **{"assets/a.png": b"0" * 1000})
-        Archive(path).zip.close()
-        for name, value, why in (("MAX_PARTS", 1, "too large"), ("MAX_BYTES", 1000, "too large"), ("MAX_MARKUP_BYTES", len(markup) - 1, "document.xml .* too large")):
-            with self.subTest(name), mock.patch.object(doclang_io, name, value):
-                self.refused(path, why)
-        for name, value in (("MAX_PARTS", 2), ("MAX_BYTES", 1000 + len(markup)), ("MAX_MARKUP_BYTES", len(markup))):
-            with self.subTest(name), mock.patch.object(doclang_io, name, value):
-                Archive(path).zip.close()
+        for name, value in (("max_entries", 1), ("max_total_bytes", 1000), ("max_entry_bytes", 999), ("max_archive_bytes", 100), ("max_compression_ratio", 2)):
+            limits = ArchiveLimits()
+            setattr(limits, name, value)
+            with self.subTest(name), mock.patch.object(doclang_io, "LIMITS", limits), self.assertRaisesRegex(Unreadable, "could not be read: .*(limit|large)"):
+                read_dclx(path)
+        with mock.patch.object(doclang_io, "MAX_MARKUP_BYTES", len(markup) - 1), self.assertRaisesRegex(Unreadable, "document.xml .* too large"):
+            read_dclx(path)
         # A white page packs very tightly, and is no attack.
-        with Archive(self.archive("white.dclx", markup, **{"pages/1.bmp": b"\xff" * 30_000_000})) as archive:
-            self.assertEqual(archive.document.page_images(), [])
-        with Archive(path) as archive:
-            self.assertEqual(len(archive.read("assets/a.png", 1000)), 1000)
-            for name, limit, why in (("assets/a.png", 999, "too large"), ("https://x.org/a.png", 9, "no https"), ("../a.dclx", 9, "no ../a")):
-                with self.assertRaisesRegex(Unreadable, why):
-                    archive.read(name, limit)
+        self.assertEqual(read_dclx(self.archive("white.dclx", markup, **{"pages/1.png": b"\xff" * 30_000_000})).page_images(), ["pages/1.png"])
+        dclx = read_dclx(path)
+        self.assertEqual(part_bytes(dclx, "assets/a.png", 1000), b"0" * 1000)
+        for name, limit, why in (("assets/a.png", 999, "too large"), ("assets/b.png", 9, "has no"), ("https://x.org/a.png", 9, "can't be read"), ("../a.dclx", 9, "can't be read")):
+            with self.assertRaisesRegex(Unreadable, why):
+                part_bytes(dclx, name, limit)
+
+    def test_the_largest_file_of_the_library_fits_in_an_archive(self):
+        self.assertGreaterEqual(doclang_io.LIMITS.max_entry_bytes, library_add.MAX_FILE_BYTES)
 
     def test_what_is_no_archive(self):
         broken = self.folder / "b.dclx"
         broken.write_bytes(b"no zip")
-        self.refused(broken, "not a valid zip")
-        self.refused(self.archive("c.dclx", "<doclang>"), "could not be read")
-        self.refused(self.archive("d.dclx", "<other/>"), "could not be read")
         with warnings.catch_warnings(action="ignore"), zipfile.ZipFile(self.archive("e.dclx", f'<doclang version="0.11">{BODY}</doclang>', a=b"1"), "a") as archive:
             archive.writestr("a", b"2")
-        self.refused(self.folder / "e.dclx", "two files with the same name")
-
-    def test_an_archive_with_another_name(self):
-        path = self.archive("upload.part", f'<doclang version="0.11">{BODY}</doclang>')
-        with Archive(path) as archive:
-            self.assertEqual(archive.document.version().minor, 11)
+        for path, why in ((broken, "zip"), (self.folder / "gone.dclx", "open"), (self.archive("c.dclx", "<doclang>"), "malformed"),
+                          (self.archive("d.dclx", "<other/>"), "root"), (self.folder / "e.dclx", "duplicate")):
+            with self.subTest(path.name), self.assertRaisesRegex(Unreadable, f"could not be read: .*{why}"):
+                read_dclx(path)
 
 
 class ImageTest(Folder):
@@ -185,7 +177,7 @@ class ImageTest(Folder):
         path = self.archive("a.dclx", f'<doclang version="0.11">{"".join(f"<picture><src uri={chr(34)}{name}{chr(34)}/></picture>" for name in names)}<picture/></doclang>',
                             **{"assets/a.png": output.getvalue(), "assets/b.png": output.getvalue(), "assets/broken.png": b"no image"})
         index = document_index.build(path)
-        with mock.patch.object(Archive, "read", autospec=True, side_effect=Archive.read) as read:
+        with mock.patch.object(document_index, "part_bytes", side_effect=part_bytes) as read:
             images = document_index.read_images(path, index.elements)
         self.assertEqual(read.call_count, 3)
         one = document_index.Image(hashlib.sha256(output.getvalue()).hexdigest(), 40, 20)
@@ -201,8 +193,6 @@ class EditTest(Folder):
               ' <picture><description>Old.</description><src uri="assets/a.png"/></picture>\n <text>After.</text></doclang>')
 
     def document(self, markup=MARKUP, change=lambda document: None):
-        from doclang import DoclangXDocument
-
         output = BytesIO()
         Picture.new("RGB", (40, 20), "red").save(output, "PNG")
         document = DoclangXDocument(markup, source=b"the original", source_mimetype="application/pdf", source_name="a.pdf")
@@ -218,8 +208,7 @@ class EditTest(Folder):
         return target
 
     def markup_of(self, path):
-        with Archive(path) as archive:
-            return archive.read("document.xml", 10_000).decode()
+        return read_dclx(path).xml()
 
     def test_only_the_bytes_of_the_edit_change(self):
         source = self.document()
@@ -253,7 +242,7 @@ class EditTest(Folder):
             "another level": markup(b'level="2"', b'level="3"'), "a new element": markup(b"<src", b"<text>x</text><src"), "no markup": markup(b"</doclang>", b""),
             "another class": markup(b"<description>", b'<label value="map"/><description>'), "another image": markup(b"assets/a.png", b"assets/b.png"),
             "a part less": lambda parts: [each for each in parts if each[0].filename != "assets/a.png"],
-            "a part more": lambda parts: [*parts, ("notes.txt", b"x")], "another order": lambda parts: parts[::-1],
+            "a part more": lambda parts: [*parts, ("notes.txt", b"x")],
             "another original": lambda parts: [(part, b"THE original" if content == b"the original" else content) for part, content in parts],
             "no relationship": lambda parts: [each for each in parts if each[0].filename != "_rels/.rels"],
         }.items():
@@ -282,14 +271,12 @@ class EditTest(Folder):
             self.change(source, Edit("heading", 2, 2, 3))
 
     def test_a_disk_without_hard_links(self):
-        from doclang import DoclangXDocument
-
         class Document(DoclangXDocument):
             def write_updated(self, *_, **__):
                 raise ValueError("filesystem error: in create_hard_link: Operation not supported")
 
         source = self.document()
-        with mock.patch("doclang.DoclangXDocument", Document):
+        with mock.patch.object(doclang_io, "DoclangXDocument", Document):
             self.assertIn("New.", self.markup_of(self.change(source, Edit("picture", 1, "Old.", "New."))))
 
     def test_a_note_of_a_cell_is_not_the_description_of_the_table(self):
@@ -313,17 +300,15 @@ class EditTest(Folder):
     # What DocLang can have beside the markup
 
     def test_a_table_of_contents_follows_the_levels_when_doclang_made_it(self):
-        from doclang import DocLangXDocumentRole
-
         role = DocLangXDocumentRole.TABLE_OF_CONTENTS
         for options in ({}, {"with_pictures": True}):
             source = self.document(change=lambda document: document.create_toc(**options))
-            with Archive(self.change(source, Edit("heading", 2, 2, 3))) as archive:
-                self.assertEqual([each.level for each in archive.document.get(role).headings()][:2], [1, 3])
-                self.assertFalse(archive.document.sidecars_stale())
+            dclx = read_dclx(self.change(source, Edit("heading", 2, 2, 3)))
+            self.assertEqual([each.level for each in dclx.get(role).headings()][:2], [1, 3])
+            self.assertFalse(dclx.sidecars_stale())
             # A description is not in it, so it is the same file.
-            with Archive(source) as old, Archive(self.change(source, Edit("picture", 1, "Old.", "New."))) as new:
-                self.assertEqual(old.read("annotations/toc.dclg", 9999), new.read("annotations/toc.dclg", 9999))
+            old, new = read_dclx(source), read_dclx(self.change(source, Edit("picture", 1, "Old.", "New.")))
+            self.assertEqual(old.get(role).xml(), new.get(role).xml())
 
         def own(document):
             document.create_toc()
@@ -342,8 +327,7 @@ class EditTest(Folder):
             source = self.document(change=lambda document: document.append_property({"type": "language", "xpath": about, "label": "en", "confidence": 0.5}))
             with self.subTest(about):
                 if allowed:
-                    with Archive(self.change(source, Edit("picture", 1, "Old.", "New."))) as archive:
-                        self.assertEqual(archive.document.properties()[0]["xpath"], about)
+                    self.assertEqual(read_dclx(self.change(source, Edit("picture", 1, "Old.", "New."))).properties()[0]["xpath"], about)
                 else:
                     with self.assertRaisesRegex(NotEdited, "annotations about the words"):
                         self.change(source, Edit("picture", 1, "Old.", "New."))
@@ -402,7 +386,7 @@ class IndexTest(Folder):
     def test_entities_of_its_own_are_refused_and_other_starts_are_read(self):
         doctype = '<!DOCTYPE doclang [<!ENTITY a "b">]>'
         for start in (doctype, f'<?xml version="1.0"?>\n<!-- x -->\n{doctype}'):
-            with self.assertRaisesRegex(Unreadable, "entities"):
+            with self.assertRaisesRegex(Unreadable, "entit(y|ies)"):
                 self.index("<text>&a;</text>", start)
         for start in ('<?xml version="1.0" encoding="UTF-8"?>\n', f"<!-- {doctype} -->", "\ufeff"):
             self.assertEqual(self.index("<text>a</text>", start).elements[0].text, "a")

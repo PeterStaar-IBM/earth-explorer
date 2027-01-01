@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from earth_explorer import document_index, evidence, paths, tools
+from earth_explorer import doclang_io, document_index, evidence, paths, tools
 from earth_explorer.assets import AssetStore, reference
 from earth_explorer.document_index import PlaceNotFound, PlaceUnclear, Span, Unreadable, build, coverage
 from earth_explorer.documents import DocumentError, Library, clean
@@ -212,7 +212,7 @@ class IndexTest(Folder):
                 path.write_bytes(b"not a zip")
             with self.assertRaises(Unreadable, msg=name):
                 build(path)
-        with mock.patch.object(document_index, "MAX_MARKUP_BYTES", 50), self.assertRaisesRegex(Unreadable, "too large"):
+        with mock.patch.object(doclang_io, "MAX_MARKUP_BYTES", 50), self.assertRaisesRegex(Unreadable, "too large"):
             build(archive(self.root / "7.dclx", "<text>long enough</text>"))
         # Words about XML are only words.
         index = build(archive(self.root / "8.dclx", "<code><![CDATA[<!DOCTYPE html>]]></code>"))

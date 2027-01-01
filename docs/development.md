@@ -48,7 +48,13 @@ uv run --project src/backend --no-sync python src/scripts/check-doclang.py --com
 
 It only reads the library. With 123 documents it takes about a minute. When something differs that is no mistake, raise `REVISION` in `document_index.py`; evidence of before is then shown as one to check again.
 
-DocLang is pinned to a commit in `src/backend/pyproject.toml`, and compiled by `npm run setup`. All that the app asks of an archive goes through `doclang_io.py`, with the limits for its size and number of files.
+DocLang comes from its pull request [#189](https://github.com/doclang-project/doclang/pull/189), at the commit in `uv.lock`, and `npm run setup` compiles it. To take a newer commit of the pull request:
+
+```bash
+uv lock --project src/backend --upgrade-package doclang
+```
+
+The code calls DocLang's native API directly, as its [guide for Python](https://github.com/doclang-project/doclang/blob/5c3b247f2a127e8cb65c5e421ac0534a87d6041e/docs/api/native-py-api.md) shows. Open an archive with `read_dclx` of `doclang_io.py`, which has the limits of the app.
 
 ## The documentation site
 

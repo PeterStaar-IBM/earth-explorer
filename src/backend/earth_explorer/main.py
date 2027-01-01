@@ -13,8 +13,15 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
+try:
+    from doclang import DoclangXDocument  # noqa: F401 - Before the modules that need it, to say what is wrong.
+except ImportError:
+    # The doclang 0.12.0 on PyPI has no native engine, and neither has an environment from before.
+    print("Earth Explorer backend stopped: DocLang's native engine is not installed. Close Earth Explorer and run npm run setup.", flush=True)
+    raise
+
 from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, classify_pictures, classify_types
-from earth_explorer import doclang_io, document_edits, document_metadata, extract_metadata
+from earth_explorer import document_edits, document_metadata, extract_metadata
 from earth_explorer import describe_pictures, describe_tables, extract_rows, gather_metrics, job_names, job_sessions, models, paths, repair_headings, services, speed, summarize, tools
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
@@ -62,7 +69,6 @@ async def lifespan(app: FastAPI):
     async with httpx.AsyncClient(headers=headers, timeout=8.0, follow_redirects=True) as client:
         app.state.client = client
         try:
-            doclang_io.check_engine()
             catalogue = Catalogue(paths.catalogue_file())
         except AppError as error:
             print(f"Earth Explorer backend stopped: {error}", flush=True)

@@ -20,7 +20,7 @@
 > | --- | --- | --- |
 > | [docling-project/docling#6042](https://github.com/docling-project/docling/pull/6042) | Flat documents, with the same inline content and section levels in all backends | `src/backend/pyproject.toml` (`docling`, `docling-slim`: branch `fix/flat-document-structure`) |
 > | [docling-project/docling-core#1184](https://github.com/docling-project/docling-core/pull/1184) | Notes and paragraphs kept in place when a document is flattened, and the descriptions of tables read from DocLang | `src/backend/pyproject.toml` (`docling-core`: branch `fix/flatten-keep-heading-notes`) |
-> | [doclang-project/doclang#189](https://github.com/doclang-project/doclang/pull/189) | The native engine that reads, edits and checks DocLang archives. There are no wheels yet, so setup compiles it | `src/backend/pyproject.toml` (`doclang`: a commit that the branch `earth-explorer/pin-1` keeps) |
+> | [doclang-project/doclang#189](https://github.com/doclang-project/doclang/pull/189) | The native engine that reads, edits and checks DocLang archives. There are no wheels yet, so setup compiles it | `src/backend/pyproject.toml` (`doclang`: `refs/pull/189/head`, at the commit in `uv.lock`) |
 > | [doclang-project/viewer#62](https://github.com/doclang-project/viewer/pull/62) | The `reveal` message, to show a table or picture of a document, and answers to a host on a `file://` page | `src/scripts/fetch-doclang-viewer.sh` (`COMMIT`, branch `host-reveal`) |
 
 ## Quick start
