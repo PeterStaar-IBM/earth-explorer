@@ -52,6 +52,18 @@ if ! command -v uv >/dev/null 2>&1; then
   exit 1
 fi
 
+# The backend compiles DocLang's engine (src/backend/pyproject.toml): C++20 and LibXml2. On a Mac, c++ is always there, but
+# it only works with the command line tools.
+if [[ "$(uname -s)" == Darwin ]]; then
+  if ! xcode-select -p >/dev/null 2>&1; then
+    printf 'A C++ compiler is needed. Run xcode-select --install, and run setup again.\n' >&2
+    exit 1
+  fi
+elif ! command -v c++ >/dev/null 2>&1; then
+  printf 'A C++ compiler and LibXml2 are needed, such as the packages build-essential and libxml2-dev. Install them, and run setup again.\n' >&2
+  exit 1
+fi
+
 printf '\n[1/%s] Installing npm dependencies from the lockfile...\n' "$steps"
 npm ci
 

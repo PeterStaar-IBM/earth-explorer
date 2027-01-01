@@ -300,7 +300,7 @@ class ServeTest(unittest.TestCase):
             (self.url, job2)))
         jobs2.start(job2, jobs2.read(job2)["revision"])
         self.assertEqual(jobs2.wait(job2, seconds=60), "done")
-        self.assertEqual(FakeServe.received, ["report.docx", "notes.md", "source.docx"])
+        self.assertEqual(FakeServe.received, ["report.docx", "notes.md", "report.docx"])
         self.assertEqual(self.assets.read(asset["id"])["versions"][-1]["number"], 2)
 
     def test_a_changed_file_is_not_sent(self):

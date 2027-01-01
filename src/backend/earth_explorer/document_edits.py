@@ -131,6 +131,8 @@ def publish(assets: Any, library: Any, asset_id: str, base: int, edits: list[Edi
                 result.refused.append((each, f"The document has no {OF.get(each.kind, each.kind)} {each.number}.", None))
             elif same(there := said(element, each.kind), each.after):
                 result.unchanged.append(each)
+            elif why := archive_editor.fixed(element, each.kind):
+                result.refused.append((each, why, there))
             elif not same(there, each.before) or (each.kind, each.number) in others:
                 what = CALLED.get(each.kind, "description")
                 result.refused.append((each, f"Somebody else changed this {what} meanwhile. It stays as it is.", there))

@@ -15,23 +15,22 @@ Only answers go to stdout; anything else written there goes to stderr, the worke
 
 import hashlib
 import json
+import mimetypes
 import os
+import re
 import shutil
 import sys
-import zipfile
 from functools import cache
 from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+from doclang import DoclangXDocument
+from doclang.types import PartInfo
+
+from earth_explorer.doclang_io import Unreadable, read_dclx
 from earth_explorer.formats import GROUP_OF, PAGES, TEXT
 
-# The parts of a DCLX that are not the original document.
-ARCHIVE_PARTS = ("[Content_Types].xml", "document.xml", "source-metadata.xml")
-ARCHIVE_FOLDERS = ("_rels/", "pages/", "assets/", "audio/", "video/")
-# Limits of a DCLX that is read: its number of parts and their unpacked size.
-MAX_ARCHIVE_PARTS = 20_000
-MAX_ARCHIVE_BYTES = 2_000_000_000
 MAX_WARNINGS = 20
 
 
@@ -80,52 +79,51 @@ def converter_for(name: str) -> Any:
     return DocumentConverter(allowed_formats=[InputFormat(name)], format_options={InputFormat(name): option(pipeline_options=options)})
 
 
-def check_archive(path: Path) -> zipfile.ZipFile:
-    """Opens a DCLX, and checks that it has a document and stays inside the limits."""
+def original_of(path: Path, missing: str) -> tuple[DoclangXDocument, PartInfo]:
+    """The archive, and its original: the part that its source relationship names."""
     try:
-        archive = zipfile.ZipFile(path)
-    except (zipfile.BadZipFile, OSError) as error:
-        raise ConversionError("This is not a DocLang archive (DCLX): it is not a valid zip file.") from error
-    entries = archive.infolist()
-    if len(entries) > MAX_ARCHIVE_PARTS or sum(entry.file_size for entry in entries) > MAX_ARCHIVE_BYTES:
-        archive.close()
-        raise ConversionError("This DocLang archive is too large to read.")
-    if "document.xml" not in archive.namelist():
-        archive.close()
-        raise ConversionError("This DocLang archive has no document.xml.")
-    return archive
+        dclx = read_dclx(path)
+        original = dclx.source_info()
+    except Unreadable as error:
+        raise ConversionError(str(error)) from error
+    except (ValueError, RuntimeError) as error:
+        raise ConversionError("This document names an original that is not in it.") from error
+    if not original:
+        raise ConversionError(missing)
+    return dclx, original
 
 
 def original_in(path: Path) -> tuple[str, int]:
     """The SHA-256 and size of the original document inside a DCLX."""
-    with check_archive(path) as archive:
-        originals = [
-            entry for entry in archive.infolist()
-            if entry.filename not in ARCHIVE_PARTS and not entry.filename.startswith(ARCHIVE_FOLDERS) and not entry.is_dir()
-        ]
-        if len(originals) != 1:
-            raise ConversionError("The converted document has no original inside.")
-        digest = hashlib.sha256()
-        with archive.open(originals[0]) as part:
-            for block in iter(lambda: part.read(1 << 20), b""):
-                digest.update(block)
-        return digest.hexdigest(), originals[0].file_size
+    dclx, original = original_of(path, "The converted document has no original inside.")
+    try:
+        return hashlib.sha256(dclx.get_part_bytes(original["part_path"])).hexdigest(), original["size"]
+    except RuntimeError as error:
+        raise ConversionError("The original in this document is damaged.") from error
+
+
+def file_name_of(original: PartInfo) -> str:
+    """A name for the original on this computer: the one that it had, without its folders and without what a file name can't
+    have, and with the ending of its part, by which its format is found."""
+    part = Path(original["part_path"])
+    name = re.sub(r'[\x00-\x1f<>:"|?*]', "_", (original["name"] or "").replace("\\", "/").rpartition("/")[2]).strip(" .")
+    name = name or part.name
+    ending = part.suffix or mimetypes.guess_extension(original["mimetype"]) or ""
+    # Not by any dot: a paper can be called 2401.01234.
+    stem = name[:-len(ending)] if ending and name.lower().endswith(ending.lower()) else name
+    return f"{stem[:150]}{ending}"
 
 
 def extract_original(path: Path, folder: Path) -> Path:
     """Copies the original document out of a DCLX into folder, with its own file name. For /library reconvert."""
-    with check_archive(path) as archive:
-        originals = [
-            entry for entry in archive.infolist()
-            if entry.filename not in ARCHIVE_PARTS and not entry.filename.startswith(ARCHIVE_FOLDERS) and not entry.is_dir()
-        ]
-        if len(originals) != 1:
-            raise ConversionError("This document has no original inside, so it can't be converted again.")
-        # Only the name: a name in the archive can't write outside the folder.
-        target = folder / (Path(originals[0].filename).name or "original")
-        with archive.open(originals[0]) as part, target.open("wb") as file:
-            shutil.copyfileobj(part, file, 1 << 20)
-        return target
+    dclx, original = original_of(path, "This document has no original inside, so it can't be converted again.")
+    target = folder / file_name_of(original)
+    try:
+        # DocLang's extract_source makes a hard link, which some disks don't have, such as exFAT.
+        target.write_bytes(dclx.get_part_bytes(original["part_path"]))
+    except RuntimeError as error:
+        raise ConversionError("The original in this document is damaged.") from error
+    return target
 
 
 def file_digest(path: Path) -> tuple[str, int]:
@@ -216,7 +214,10 @@ def convert_file(source: Path, name: str, target: Path, web_page: bool = False,
     """
     if name == "dclx":
         # Already DocLang: kept as it is, after a check that it opens.
-        check_archive(source).close()
+        try:
+            read_dclx(source)
+        except Unreadable as error:
+            raise ConversionError(str(error)) from error
         document = load(source, name)
         shutil.copyfile(source, target)
         sha256, size = file_digest(source)

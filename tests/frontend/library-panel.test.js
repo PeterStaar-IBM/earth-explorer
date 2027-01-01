@@ -3,7 +3,7 @@ const { test } = require("node:test");
 
 // The size of a file comes from another script of the page.
 globalThis.formatSize = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-const { documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, bibtex, authorName, affiliationsOf } = require("../../src/frontend/renderer/panels/library-panel.js");
+const { documentLine, formatLabel, madeWith, editedLine, versionToOpen, versionLabel, madeLine, metadataChanges, bibtex, authorName, affiliationsOf } = require("../../src/frontend/renderer/panels/library-panel.js");
 
 test("a document without page images shows its format instead", () => {
   assert.equal(formatLabel({ versions: [{ format: "pdf" }, { format: "html" }] }), "HTML");
@@ -102,6 +102,15 @@ test("a version that was made from another says what is new in it", () => {
   assert.equal(editedLine({ edited: { from_version: 1, by: "describe_pictures", job: 12 } }), "Version 1 with descriptions of pictures, job #12");
   assert.equal(editedLine({ edited: { from_version: 2, by: "repair_headings", job: 13 } }), "Version 2 with other levels of headings, job #13");
   assert.equal(editedLine({ edited: { from_version: 3, by: "undo", job: 13 } }), "Version 3 with changes undone, job #13");
+});
+
+test("a link to a document opens its newest version, and a version chosen by its number that one", () => {
+  const versions = [{ number: 1 }, { number: 2, edited: { from_version: 1, by: "describe_pictures", job: 16 } }, { number: 4 }];
+  const asset = { versions };
+  assert.equal(versionToOpen({ asset, version: versions[0] }, false).number, 4);
+  assert.equal(versionToOpen({ asset, version: versions[1] }, true).number, 2);
+  assert.deepEqual(versions.map((version) => versionLabel(asset, version)),
+    ["version 1", "version 2 · descriptions of pictures, job #16", "version 4 (latest)"]);
 });
 
 test("the contents are nested lists, also when levels are left out", () => {

@@ -1,5 +1,5 @@
 // The Library view: documents, such as web pages that were read and converted with Docling.
-const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
+const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, versionToOpen, versionLabel, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf } = (() => {
   function create(tag, className, ...content) {
     const node = document.createElement(tag);
     node.className = className;
@@ -105,6 +105,17 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
     undo: "changes undone", accept: "accepted changes" };
   function editedLine({ edited }) {
     return edited ? `Version ${edited.from_version} with ${EDITS[edited.by] ?? "changes"}${edited.job ? `, job #${edited.job}` : ""}` : null;
+  }
+
+  // A link to a document opens its newest version: a job names the one that it read, and may have saved a newer one
+  // since. exact: the version was chosen by its number.
+  const versionToOpen = ({ asset, version }, exact) => (exact ? version : asset.versions.at(-1));
+
+  // A version in the menu of the open document: "version 2 (latest) · descriptions of pictures, job #16".
+  function versionLabel(asset, version) {
+    const { edited } = version;
+    const latest = version.number === asset.versions.at(-1).number ? " (latest)" : "";
+    return `version ${version.number}${latest}${edited ? ` · ${EDITS[edited.by] ?? "changes"}${edited.job ? `, job #${edited.job}` : ""}` : ""}`;
   }
 
   function madeWith(conversion) {
@@ -744,15 +755,52 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
       ];
     }
 
+    // The version of the open document: a menu of all of them, the newest first, when there is more than one.
+    function versionChoice(asset, version) {
+      if (asset.versions.length < 2) {
+        return `version ${version.number}`;
+      }
+      const choice = create("select", "version-choice", ...[...asset.versions].reverse().map((each) =>
+        Object.assign(create("option", "", versionLabel(asset, each)), { value: String(each.number) })));
+      choice.value = String(version.number);
+      choice.setAttribute("aria-label", "Version of the document");
+      choice.addEventListener("change", () => switchVersion(asset.versions.find((each) => String(each.number) === choice.value)));
+      return choice;
+    }
+
+    // Another version in place of the open one, with the same fold open and the same panes. When it can't be read, the
+    // open one stays.
+    async function switchVersion(version) {
+      const before = { reference: opened.reference, show, open: folds.find((each) => each.getAttribute("aria-expanded") === "true")?.dataset.fold };
+      const form = panel("metadata").querySelector(".metadata-form");
+      await openDocument(openAsset, version);
+      if (opened?.reference === version.reference) {
+        if (form) {
+          // The metadata is that of all versions: what was typed stays.
+          panel("metadata").replaceChildren(form);
+        }
+        if (opened.pages && show !== before.show) {
+          show = before.show;
+          startViewer();
+        }
+        if (before.open && !folds.find((each) => each.dataset.fold === before.open).hidden) {
+          fold(before.open, true);
+        }
+        details.querySelector(".version-choice")?.focus();
+      } else if (opened?.reference === before.reference && openVersion) {
+        drawAbout(openAsset, openVersion, facts);
+        state.show({ mode: "document", document: before.reference });
+      }
+    }
+
     // The bar, the metadata and Details of the open document. The name of its file is in Details.
     function drawAbout(asset, version, facts) {
       const title = titleOf(asset, version);
       const heading = details.querySelector("h3");
       heading.textContent = title;
       heading.title = title;
-      details.querySelector(".detail-origin").textContent = [`read ${dateTime(version.created)}`,
-        `version ${version.number}`, formatSize(version.bytes), facts.pages ? count(facts.pages, "page") : null,
-      ].filter(Boolean).join(" · ");
+      details.querySelector(".detail-origin").replaceChildren(versionChoice(asset, version), ` · ${[`read ${dateTime(version.created)}`,
+        formatSize(version.bytes), facts.pages ? count(facts.pages, "page") : null].filter(Boolean).join(" · ")}`);
       if (!panel("metadata").querySelector(".metadata-form")) {
         drawReference(asset);
       }
@@ -924,7 +972,7 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
           const changed = await call("editMetadata", asset.id, set, remove);
           stale = true;
           form.remove();
-          const shown = changed.asset.versions.find((each) => each.number === version.number) ?? changed.version;
+          const shown = changed.asset.versions.find((each) => each.number === openVersion.number) ?? changed.version;
           drawAbout(changed.asset, shown, facts);
           message.textContent = "Saved.";
         } catch (error) {
@@ -1108,16 +1156,16 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
       rowMenu.open(anchor, items);
     }
 
-    // Opens the document that a reference such as 3f0c1a2b_v1 means.
-    // Opens the document that a reference means. It doesn't need the list.
-    async function open(reference) {
+    // Opens the document that a reference such as 3f0c1a2b_v1 means, in its newest version, or with exact in that one.
+    // It doesn't need the list.
+    async function open(reference, exact = false) {
       const current = state.begin({ mode: "document" });
       message.textContent = "Opening the document…";
       try {
-        const { asset, version } = await call("documentByReference", reference);
+        const found = await call("documentByReference", reference);
         if (state.isLatest(current)) {
           stale = true;
-          await openDocument(asset, version);
+          await openDocument(found.asset, versionToOpen(found, exact));
         }
       } catch (error) {
         if (state.isLatest(current)) {
@@ -1289,9 +1337,9 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
     return parts.length ? `Only the documents whose current version was made with ${parts.join(" and ")}` : "";
   }
 
-  return { createLibraryPanel, libraryScreen, createPartState, contentsList, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
+  return { createLibraryPanel, libraryScreen, createPartState, contentsList, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, versionToOpen, versionLabel, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { libraryScreen, createPartState, contentsList, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
+  module.exports = { libraryScreen, createPartState, contentsList, tableName, viewerAddress, documentLine, formatLabel, madeWith, editedLine, versionToOpen, versionLabel, madeLine, metadataChanges, METADATA_FIELDS, bibtex, authorName, affiliationsOf };
 }

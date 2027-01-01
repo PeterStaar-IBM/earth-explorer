@@ -7,17 +7,18 @@ Else it could describe a picture that it never saw, from the caption alone.
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from earth_explorer import document_index, evidence, extract_metadata
+from earth_explorer import evidence, extract_metadata
 from earth_explorer.analysis_calls import Halt, StepFailed, Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.analysis_results import Found
+from earth_explorer.doclang_io import MAX_IMAGE_BYTES, part_bytes, read_dclx
 from earth_explorer.document_edits import Proposed, save
-from earth_explorer.document_index import DocumentIndex, Element, Unreadable
+from earth_explorer.document_index import DocumentIndex, Element, Image, Unreadable, read_images
 from earth_explorer.documents import DocumentError, picture_data
 
 NAME = "describe_pictures"
@@ -113,20 +114,18 @@ def writes(what: str) -> Any:
 
 # The steps
 
-def choose(index: DocumentIndex, path: Path, request: dict[str, Any]) -> tuple[list[Element], dict[str, Any]]:
-    """The pictures to describe, and the numbers of the others with why."""
+def choose(index: DocumentIndex, images: Mapping[str, Image | None], request: dict[str, Any]) -> tuple[list[Element], dict[str, Any]]:
+    """The pictures to describe, and the numbers of the others with why. images: document_index.read_images."""
     elements, there = wanted("picture", request, index.elements)
     chosen, notes = [], {"missing_images": [], "unreadable_images": [], "small_images": [], "described_before": there}
     for element in elements:
         if not element.image:
             notes["missing_images"].append(element.number)
             continue
-        try:
-            _, width, height = document_index.read_image(path, element)
-        except Unreadable:
+        if not (image := images[element.image]):
             notes["unreadable_images"].append(element.number)
             continue
-        if min(width, height) < SMALLEST and "numbers" not in (request.get("parts") or {}):
+        if min(image.width, image.height) < SMALLEST and "numbers" not in (request.get("parts") or {}):
             notes["small_images"].append(element.number)
             continue
         chosen.append(element)
@@ -134,7 +133,7 @@ def choose(index: DocumentIndex, path: Path, request: dict[str, Any]) -> tuple[l
 
 
 def units(index: DocumentIndex, request: dict[str, Any], source: dict[str, Any]) -> list[Unit]:
-    chosen, notes = choose(index, source["path"], request)
+    chosen, notes = choose(index, read_images(source["path"], index.elements), request)
     if not chosen:
         if notes.get("described_before") and len(notes) == 1:
             raise Skip("Its pictures have descriptions already.", "described")
@@ -186,13 +185,10 @@ async def check_eyes(context: Any) -> dict[str, Any]:
 
 def load(path: Path, element: Element) -> dict[str, Any]:
     """The image as it is in the file, for a model: at most 1,600 pixels wide and high."""
-    import zipfile
-
     from PIL import Image
 
     try:
-        with zipfile.ZipFile(path) as archive:
-            content = document_index.read_member(archive, element.image, document_index.MAX_IMAGE_BYTES)
+        content = part_bytes(read_dclx(path), element.image, MAX_IMAGE_BYTES)
         with Image.open(BytesIO(content)) as image:
             image.load()
             if image.mode not in ("RGB", "L"):  # On white: the lines of many diagrams are on nothing.
@@ -201,7 +197,7 @@ def load(path: Path, element: Element) -> dict[str, Any]:
                 paper.alpha_composite(image)
                 image = paper.convert("RGB")
             return picture_data(image)
-    except (OSError, zipfile.BadZipFile, ValueError, Image.DecompressionBombError, SyntaxError, DocumentError) as error:
+    except (Unreadable, OSError, ValueError, Image.DecompressionBombError, SyntaxError, DocumentError) as error:
         raise Unreadable("Its image can't be read.") from error
 
 
@@ -232,16 +228,16 @@ async def run(context: Any, unit: Unit) -> dict[str, Any]:
 
 
 def finish(context: Any, results: list[dict[str, Any]]) -> None:
-    described, unreadable = [], []
+    described, unreadable, images = [], [], read_images(context.path, context.index.elements)
     for position, result in enumerate(results, 1):
         if result["stage"] == CHECK:
             continue
         if result.get("unreadable"):
             unreadable.append(result["number"])
-        element = next(each for each in context.index.elements if each.kind == "picture" and each.number == result["number"])
-        found = Found(result["text"], [evidence.picture_evidence(context.index, context.path, element.handle)], position, "inferred") if result["text"] else None
+        element = context.index.numbered("picture", result["number"])
+        found = Found(result["text"], [evidence.picture_evidence(context.index, context.path, element.handle, images=images)], position, "inferred") if result["text"] else None
         described.append(Proposed("picture", result["number"], result["text"], found, result.get("reason")))
-    notes = choose(context.index, context.path, context.request)[1]
+    notes = choose(context.index, images, context.request)[1]
     if unreadable:
         notes["unreadable_images"] = sorted([*notes.get("unreadable_images", []), *unreadable])
     save(context, described, notes)

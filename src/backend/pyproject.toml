@@ -11,6 +11,8 @@ dependencies = [
   "duckdb==2.0.1",
   # The text formats that Docling reads without PyTorch (docs/tools.md), and the client of Docling Serve.
   "docling-slim[convert-core,format-html,format-office,format-opendocument,format-markdown,format-latex,format-email,format-iwork,format-xml-jats,format-xml-uspto,service-client]==2.159.2",
+  # Reads, edits and checks DocLang archives (doclang_io.py), with its native engine.
+  "doclang>=0.12,<0.13",
 ]
 
 [dependency-groups]
@@ -46,6 +48,9 @@ documents = [
 docling-slim = { git = "https://github.com/docling-project/docling", branch = "fix/flat-document-structure" }
 docling = { git = "https://github.com/docling-project/docling", branch = "fix/flat-document-structure", subdirectory = "packages/docling" }
 docling-core = { git = "https://github.com/docling-project/docling-core", branch = "fix/flatten-keep-heading-notes" }
+# Temporary: the native engine of doclang-project/doclang#189, which setup compiles: PyPI has a doclang 0.12.0
+# without it. uv.lock has the commit. Use a release as soon as one has wheels.
+doclang = { git = "https://github.com/doclang-project/doclang", rev = "refs/pull/189/head" }
 
 [tool.uv]
 # mlx-vlm asks for opencv-python, and the groups pdf and vlm have opencv-python-headless. Both install the module cv2,

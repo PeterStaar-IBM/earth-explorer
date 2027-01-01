@@ -44,6 +44,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/formats.py` | The formats of documents that the library reads, and how the format of a file is found |
 | `src/backend/earth_explorer/converter.py` | The worker process that converts one document at a time with Docling, to DCLX with its original inside |
 | `src/backend/earth_explorer/jobs.py` | Background jobs of any kind: the scan and the overview that waits for Start, the runner with its lanes, the event loop of the items that ask a model, Stop and the lock around each step that changes the library, and what a restart does |
+| `src/backend/earth_explorer/doclang_io.py` | Opens DocLang archives with DocLang's native engine, with the limits and the errors of the app |
 | `src/backend/earth_explorer/document_index.py` | The exact places in a document: each heading, text, list item, table cell and picture with its path in the markup, the search for a quote, and what could not be read |
 | `src/backend/earth_explorer/evidence.py` | Evidence: places in versions of documents that were checked against the file, kept once each, and opened again only from the same file |
 | `src/backend/earth_explorer/analysis_operations.py` | What an analysis can do: each operation with its stages, limits and options, and the check of a request for one |
@@ -58,7 +59,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/describe_tables.py` | The analysis that describes tables, long ones in parts, and leaves out numbers that the table doesn't print |
 | `src/backend/earth_explorer/repair_headings.py` | The analysis that gives headings the level that they have in the contents, with the rules that a tree must follow |
 | `src/backend/earth_explorer/contents.py` | The contents of a document, made from its headings each time |
-| `src/backend/earth_explorer/archive_editor.py` | Writes descriptions, classes of pictures and levels of headings into a copy of a DCLX file, changes nothing else in it, and checks the result |
+| `src/backend/earth_explorer/archive_editor.py` | Has DocLang write descriptions, classes of pictures and levels of headings into a copy of a DCLX file, and checks that nothing else in it changed |
 | `src/backend/earth_explorer/document_edits.py` | Saves them as one new version of the document, never over the work of another, and Accept and Undo of them |
 | `src/backend/earth_explorer/analysis_steps.py` | Steps of a job that need the results of others: when they can run, documents that failed or may not be used any more, and writing without them |
 | `src/backend/earth_explorer/analysis_outputs.py` | Saves the one table or document that a job makes, once, with its sources and its sentences |
@@ -177,6 +178,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/scripts/check-headings.py` | By hand: the headings of two made-up documents ordered by a model server of yours, compared with their right levels |
 | `src/scripts/check-descriptions.py` | By hand: the pictures and tables of a made-up report described by a model server of yours, compared with what they show |
 | `src/scripts/check-classes.py` | By hand: the classes of made-up pictures and the types of made-up documents by a model server of yours, compared with what they are, and one document with one agent and with eight |
+| `src/scripts/check-doclang.py` | By hand: compares how two versions of the app or of its packages read every document of a library |
 | `src/scripts/check-agents.py` | By hand: 50 agents on 4 threads with a model server of yours and made-up questions, fewer agents while they run, Stop and Resume |
 | `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |
 | `src/scripts/move-legacy-data.sh` | Moves data from before 25 December 2026 aside (see [data.md](data.md)) |

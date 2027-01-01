@@ -200,7 +200,7 @@ def main() -> int:
                         print(f"    picture {number} ({kind}) is called {label}")
                 count = sum(label in right for (_, right), label in zip(PICTURES, labels))
                 check(f"{count} of {len(PICTURES)} pictures have the right class", count == len(PICTURES))
-                check("in one new version, as valid as the first", len(assets.read(report)["versions"]) == 2 and archive_editor.problem(newest(report)) is None)
+                check("in one new version, as valid as the first", len(assets.read(report)["versions"]) == 2 and not archive_editor.problems(newest(report)))
             do("classify_types", list(others.values()))
             with catalogue.reading() as db:
                 found = {asset_id: each.get("document_type") for asset_id, each in document_metadata.read(db, list(others.values())).items()}

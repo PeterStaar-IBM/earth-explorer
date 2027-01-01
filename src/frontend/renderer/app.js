@@ -605,9 +605,10 @@ async function boot() {
     isOpen: (id) => open.get(id) === active ? "current" : open.has(id) ? "open" : null,
     onOpen: (session) => openSession(session).catch(showError),
   });
-  function openDocument(reference) {
+  // In its newest version, whichever the reference names; with exact, in that one.
+  function openDocument(reference, { exact = false } = {}) {
     layout.showView("library");
-    libraryPanel.open(reference).catch(showError);
+    libraryPanel.open(reference, exact).catch(showError);
   }
 
   // Opens a table, with a chart of it above, if there is one.

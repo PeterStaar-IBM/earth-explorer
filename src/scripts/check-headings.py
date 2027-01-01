@@ -124,7 +124,7 @@ def main() -> int:
                 check(f"{name}: {len(headings) - len(wrong)} of {len(headings)} headings have the right level", not wrong)
                 texts = [[(each.kind, each.text) for each in library.index(file_of(name, version)).elements] for version in (1, None)]
                 check(f"{name}: the words and their order are the same", texts[0] == texts[1])
-                check(f"{name}: the new file is as valid as the first", archive_editor.problem(file_of(name)) is None)
+                check(f"{name}: the new file is as valid as the first", not archive_editor.problems(file_of(name)))
             for document in page["documents"]:
                 reasons = [change["reason"] for change in document["changes"] if change["reason"]]
                 print(f"    {len(document['changes'])} changes, {len(reasons)} with a remark: {reasons[:3]}")
