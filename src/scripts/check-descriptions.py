@@ -173,7 +173,7 @@ def main() -> int:
             check("the descriptions are in English", all(set(each.casefold().split()) & {"the", "a", "and"} for each in said.values()))
             check("table 2, which was read in parts, has the highest wind", "48.6" in said.get(("table", 2), "") and "ST-999" in said.get(("table", 2), ""))
             check("the two jobs made one version each", len(assets.read(paper)["versions"]) == 3)
-            check("the new file is as valid as the first", archive_editor.problem(newest()) is None)
+            check("the new file is as valid as the first", not archive_editor.problems(newest()))
             done = page(numbers[0])
             review = {"action_id": str(uuid4()), "revision": done["revision"], "changes": [
                 each["id"] for each in done["documents"][0]["changes"] if each["state"] == "saved"]}

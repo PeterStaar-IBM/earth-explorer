@@ -43,6 +43,13 @@ def check_engine() -> None:
         raise AppError(MISSING)
 
 
+def native_path(path: str) -> str:
+    """A path of document_index.py, such as /d:doclang/d:picture[3], as DocLang writes it: /doclang[1]/picture[3]."""
+    from doclang import canonical_path
+
+    return canonical_path(path)
+
+
 def limits() -> Any:
     from doclang import ArchiveLimits
 

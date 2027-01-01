@@ -380,14 +380,24 @@ class Walk:
         layers = [child.getAttribute("value") for child in node.childNodes if is_element(child) and child.tagName == "layer"]
         return any(layer not in ("", "body") for layer in layers)
 
+    def about(self, node: Any, name: str) -> Any | None:
+        """<description> or <label> in the head of an element: what comes after its first cell or text is about that."""
+        for child in node.childNodes:
+            if is_element(child):
+                if child.tagName == name:
+                    return child
+                if child.tagName not in (*ABOUT_TAGS, "caption"):
+                    return None
+        return None
+
     def description(self, node: Any) -> str | None:
-        """What <description> in the head of an element says."""
-        about = next((child for child in node.childNodes if is_element(child) and child.tagName == "description"), None)
+        about = self.about(node, "description")
         return self.said(about).strip() or None if about else None
 
     def label(self, node: Any) -> str | None:
-        """What <label> in the head of an element says. undefined is DocLang's word for none."""
-        value = next((child.getAttribute("value").strip() for child in node.childNodes if is_element(child) and child.tagName == "label"), "")
+        """undefined is DocLang's word for none."""
+        about = self.about(node, "label")
+        value = about.getAttribute("value").strip() if about else ""
         return value if value != "undefined" and value else None
 
     def said(self, node: Any) -> str:

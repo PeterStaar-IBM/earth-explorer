@@ -141,7 +141,7 @@ class EditorTest(DescriptionTest):
         for before, after in (
                 ('<picture><src uri="IMAGE"/></picture>', '<picture>{}<src uri="IMAGE"/></picture>'),
                 ('<picture>\n  <layer value="body"/>\n  <caption>A &gt; <bold>b</bold></caption>\n  <src uri="IMAGE"/>\n</picture>',
-                 '<picture>\n  <layer value="body"/>\n  <caption>A &gt; <bold>b</bold></caption>\n  {}\n  <src uri="IMAGE"/>\n</picture>'),
+                 '<picture>\n  <layer value="body"/>\n  <caption>A &gt; <bold>b</bold></caption>{}\n  <src uri="IMAGE"/>\n</picture>'),
                 ('<picture><caption>One</caption><caption>Two</caption><summary>S</summary><src uri="IMAGE"/><text>words</text></picture>',
                  '<picture><caption>One</caption><caption>Two</caption>{}<summary>S</summary><src uri="IMAGE"/><text>words</text></picture>'),
                 (f'<picture class="chart"><src uri="IMAGE"/><tabular>{CELLS}</tabular></picture>',
@@ -173,9 +173,6 @@ class EditorTest(DescriptionTest):
                       Edit("picture", 1, "Old.", "a\x00b"), Edit("picture", 1, "Old.", "x" * 5000)):
             with self.subTest(wrong=wrong), self.assertRaises(NotEdited):
                 self.change(source, wrong)
-        with mock.patch.object(archive_editor, "changed_markup", lambda markup, wanted: markup.replace(b"Old.", b"New.").replace(b"<src", b"<text>x</text><src")), \
-                self.assertRaises(NotEdited):
-            self.change(source, Edit("picture", 1, "Old.", "New."))
 
     def test_everything_else_in_the_file_is_the_same(self):
         source = self.path(self.paper())

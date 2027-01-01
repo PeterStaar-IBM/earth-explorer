@@ -10,10 +10,12 @@ import zipfile
 from io import BytesIO
 from pathlib import Path
 from unittest import mock
+from uuid import uuid4
 
 from PIL import Image as Picture
 
 from earth_explorer import archive_editor, doclang_io, document_index
+from earth_explorer.archive_editor import Edit, NotEdited
 from earth_explorer.converter import ConversionError, extract_original, file_name_of, original_in
 from earth_explorer.doclang_io import Archive, Unreadable
 from earth_explorer.documents import Library, source_headings
@@ -190,6 +192,157 @@ class ImageTest(Folder):
         self.assertEqual(document_index.read_image(path, index.elements[0]), one)
         with self.assertRaises(Unreadable):
             document_index.read_image(path, index.elements[3])
+
+
+class EditTest(Folder):
+    """What DocLang writes is checked by reading the new file, and not by what DocLang says about it."""
+    MARKUP = ('<doclang version="0.11">\n <heading>Rocks</heading>\n <heading level="2">One</heading><text>Sand<bold>stone</bold> &lt;here&gt; </text>\n'
+              ' <picture><description>Old.</description><src uri="assets/a.png"/></picture>\n <text>After.</text></doclang>')
+
+    def document(self, markup=MARKUP, change=lambda document: None):
+        from doclang import DoclangXDocument
+
+        output = BytesIO()
+        Picture.new("RGB", (40, 20), "red").save(output, "PNG")
+        document = DoclangXDocument(markup, source=b"the original", source_mimetype="application/pdf", source_name="a.pdf")
+        document.set_part_bytes("assets/a.png", output.getvalue(), "image/png")
+        change(document)
+        path = self.folder / f"{uuid4()}.dclx"
+        document.write_updated(str(path))
+        return path
+
+    def change(self, source, *edits):
+        target = source.with_name(f"{uuid4()}.dclx")
+        archive_editor.edit(source, target, document_index.build(source), list(edits))
+        return target
+
+    def markup_of(self, path):
+        with Archive(path) as archive:
+            return archive.read("document.xml", 10_000).decode()
+
+    def test_only_the_bytes_of_the_edit_change(self):
+        source = self.document()
+        self.assertEqual(self.markup_of(self.change(source, Edit("heading", 2, 2, 3))), self.MARKUP.replace('level="2"', 'level="3"'))
+        self.assertEqual(self.markup_of(self.change(source, Edit("picture", 1, "Old.", "A < B"))), self.MARKUP.replace("Old.", "A &lt; B"))
+        self.assertEqual(self.markup_of(self.change(self.change(source, Edit("class", 1, None, "map")), Edit("class", 1, "map", None))), self.MARKUP)
+
+    def test_each_fault_of_a_writer_is_found(self):
+        source, write = self.document(), archive_editor.write
+
+        def faulty(fault):
+            def writes(source, target, wanted):
+                renewed = write(source, target, wanted)
+                with zipfile.ZipFile(target) as archive:
+                    parts = [(part, archive.read(part)) for part in archive.infolist()]
+                target.unlink()
+                with zipfile.ZipFile(target, "w") as archive:
+                    for part, content in fault(parts):
+                        archive.writestr(part, content)
+                return renewed
+            return mock.patch.object(archive_editor, "write", writes)
+
+        def markup(old, new):
+            return lambda parts: [(part, content.replace(old, new) if part.filename == "document.xml" else content) for part, content in parts]
+
+        edit = Edit("picture", 1, "Old.", "New.")
+        with faulty(lambda parts: parts):  # Written again without a fault, it is accepted.
+            self.change(source, edit)
+        for name, fault in {
+            "another word": markup(b"After.", b"Before."), "a space at a word": markup(b"Sand<bold>", b"Sand <bold>"), "not the edit": markup(b"New.", b"Old."),
+            "another level": markup(b'level="2"', b'level="3"'), "a new element": markup(b"<src", b"<text>x</text><src"), "no markup": markup(b"</doclang>", b""),
+            "another class": markup(b"<description>", b'<label value="map"/><description>'), "another image": markup(b"assets/a.png", b"assets/b.png"),
+            "a part less": lambda parts: [each for each in parts if each[0].filename != "assets/a.png"],
+            "a part more": lambda parts: [*parts, ("notes.txt", b"x")], "another order": lambda parts: parts[::-1],
+            "another original": lambda parts: [(part, b"THE original" if content == b"the original" else content) for part, content in parts],
+            "no relationship": lambda parts: [each for each in parts if each[0].filename != "_rels/.rels"],
+        }.items():
+            with self.subTest(name), faulty(fault), self.assertRaises(NotEdited):
+                self.change(source, edit)
+
+        def damaged(source, target, wanted):
+            renewed = write(source, target, wanted)
+            with zipfile.ZipFile(target) as archive:
+                part = archive.getinfo("assets/a.png")
+            content = bytearray(target.read_bytes())
+            content[part.header_offset + 30 + len(part.filename) + part.compress_size // 2] ^= 1
+            target.write_bytes(content)
+            return renewed
+
+        with mock.patch.object(archive_editor, "write", damaged), self.assertRaises(NotEdited):
+            self.change(source, edit)
+
+    def test_problems_from_before_stay_and_new_ones_are_refused(self):
+        source = self.document(self.MARKUP.replace("<text>After.", '<text><location value="1"/>After.'))
+        before = archive_editor.problems(source)
+        self.assertTrue(before)
+        self.assertEqual(archive_editor.problems(self.change(source, Edit("heading", 2, 2, 3))), before)
+        self.assertFalse(archive_editor.problems(self.document()))
+        with mock.patch.object(archive_editor, "problems", side_effect=[before + before, before]), self.assertRaisesRegex(NotEdited, "not be valid"):
+            self.change(source, Edit("heading", 2, 2, 3))
+
+    def test_a_disk_without_hard_links(self):
+        from doclang import DoclangXDocument
+
+        class Document(DoclangXDocument):
+            def write_updated(self, *_, **__):
+                raise ValueError("filesystem error: in create_hard_link: Operation not supported")
+
+        source = self.document()
+        with mock.patch("doclang.DoclangXDocument", Document):
+            self.assertIn("New.", self.markup_of(self.change(source, Edit("picture", 1, "Old.", "New."))))
+
+    def test_a_note_of_a_cell_is_not_the_description_of_the_table(self):
+        source = self.document('<doclang version="0.11"><table><fcel/><description>Of the cell.</description>A<fcel/>B<nl/></table></doclang>')
+        self.assertIsNone(document_index.build(source).elements[0].description)
+        target = self.change(source, Edit("table", 1, None, "Of the table."))
+        self.assertEqual(document_index.build(target).elements[0].description, "Of the table.")
+        self.assertIn("<fcel/><description>Of the cell.</description>A", self.markup_of(target))
+        self.assertEqual(self.markup_of(self.change(target, Edit("table", 1, "Of the table.", None))), self.markup_of(source))
+
+    def test_the_heading_of_a_form_keeps_its_level_and_its_number(self):
+        source = self.document('<doclang version="0.11"><heading>A</heading><field_region><field_heading level="2">F</field_heading></field_region><heading level="2">B</heading></doclang>')
+        self.assertEqual([each.text for each in document_index.build(source).headings()], ["A", "F", "B"])
+        with self.assertRaisesRegex(NotEdited, "heading of a form"):
+            self.change(source, Edit("heading", 2, 2, 3))
+        self.assertIn('<heading level="3">B', self.markup_of(self.change(source, Edit("heading", 3, 2, 3))))
+
+    # What DocLang can have beside the markup
+
+    def test_a_table_of_contents_follows_the_levels_when_doclang_made_it(self):
+        from doclang import DocLangXDocumentRole
+
+        role = DocLangXDocumentRole.TABLE_OF_CONTENTS
+        for options in ({}, {"with_pictures": True}):
+            source = self.document(change=lambda document: document.create_toc(**options))
+            with Archive(self.change(source, Edit("heading", 2, 2, 3))) as archive:
+                self.assertEqual([each.level for each in archive.document.get(role).headings()][:2], [1, 3])
+                self.assertFalse(archive.document.sidecars_stale())
+            # A description is not in it, so it is the same file.
+            with Archive(source) as old, Archive(self.change(source, Edit("picture", 1, "Old.", "New."))) as new:
+                self.assertEqual(old.read("annotations/toc.dclg", 9999), new.read("annotations/toc.dclg", 9999))
+
+        def own(document):
+            document.create_toc()
+            toc = document.get(role)
+            toc.delete("/doclang[1]/heading[2]")
+            document.set(role, toc)
+
+        source = self.document(change=own)
+        with self.assertRaisesRegex(NotEdited, "table of contents of its own"):
+            self.change(source, Edit("heading", 2, 2, 3))
+        self.change(source, Edit("class", 1, None, "map"))
+
+    def test_annotations_stay_unless_they_are_about_the_words_that_change(self):
+        picture = "/doclang[1]/picture[1]"
+        for about, allowed in ((picture, True), ("/doclang[1]/text[1]", True), (f"{picture}/description[1]", False)):
+            source = self.document(change=lambda document: document.append_property({"type": "language", "xpath": about, "label": "en", "confidence": 0.5}))
+            with self.subTest(about):
+                if allowed:
+                    with Archive(self.change(source, Edit("picture", 1, "Old.", "New."))) as archive:
+                        self.assertEqual(archive.document.properties()[0]["xpath"], about)
+                else:
+                    with self.assertRaisesRegex(NotEdited, "annotations about the words"):
+                        self.change(source, Edit("picture", 1, "Old.", "New."))
 
 
 if __name__ == "__main__":

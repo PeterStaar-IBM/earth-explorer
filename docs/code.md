@@ -59,7 +59,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/describe_tables.py` | The analysis that describes tables, long ones in parts, and leaves out numbers that the table doesn't print |
 | `src/backend/earth_explorer/repair_headings.py` | The analysis that gives headings the level that they have in the contents, with the rules that a tree must follow |
 | `src/backend/earth_explorer/contents.py` | The contents of a document, made from its headings each time |
-| `src/backend/earth_explorer/archive_editor.py` | Writes descriptions, classes of pictures and levels of headings into a copy of a DCLX file, changes nothing else in it, and checks the result |
+| `src/backend/earth_explorer/archive_editor.py` | Has DocLang write descriptions, classes of pictures and levels of headings into a copy of a DCLX file, and checks that nothing else in it changed |
 | `src/backend/earth_explorer/document_edits.py` | Saves them as one new version of the document, never over the work of another, and Accept and Undo of them |
 | `src/backend/earth_explorer/analysis_steps.py` | Steps of a job that need the results of others: when they can run, documents that failed or may not be used any more, and writing without them |
 | `src/backend/earth_explorer/analysis_outputs.py` | Saves the one table or document that a job makes, once, with its sources and its sentences |

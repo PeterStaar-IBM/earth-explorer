@@ -40,7 +40,7 @@ class ClassTest(test_descriptions.DescriptionTest):
         for before, after in (
                 ('<picture><src uri="IMAGE"/></picture>', '<picture>{}<src uri="IMAGE"/></picture>'),
                 ('<picture>\n  <layer value="body"/>\n  <caption>A</caption>\n  <description>D</description>\n  <src uri="IMAGE"/>\n</picture>',
-                 '<picture>\n  {}\n  <layer value="body"/>\n  <caption>A</caption>\n  <description>D</description>\n  <src uri="IMAGE"/>\n</picture>')):
+                 '<picture>{}\n  <layer value="body"/>\n  <caption>A</caption>\n  <description>D</description>\n  <src uri="IMAGE"/>\n</picture>')):
             with self.subTest(before=before):
                 source = markup(f"<text>Before</text>{before}")
                 target, changed = change(source, Edit("class", 1, None, "map"))
