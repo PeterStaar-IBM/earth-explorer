@@ -43,6 +43,22 @@
               Requests of jobs at the same time
               <input name="parallel" type="number" min="1" max="1000" step="1" placeholder="1 on this computer, else as many as the concurrent model tasks" />
             </label>
+            <label>
+              Context: the most tokens of a question with its answer
+              <input name="contextWindow" type="number" min="1" step="1" placeholder="Not known: the server decides" />
+            </label>
+            <label>
+              Most tokens of one answer
+              <input name="maxTokens" type="number" min="1" step="1" placeholder="The server decides" />
+            </label>
+            <label>
+              The name of that setting in requests
+              <select name="maxTokensField">
+                <option value="">as usual for this server</option>
+                <option value="max_tokens">max_tokens</option>
+                <option value="max_completion_tokens">max_completion_tokens</option>
+              </select>
+            </label>
             <label id="remove-key" class="checkbox">
               <input name="remove_key" type="checkbox" /> Remove the saved API key
             </label>

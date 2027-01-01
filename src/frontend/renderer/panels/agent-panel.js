@@ -135,6 +135,7 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
           ["Model", describedModel(agent)],
           ["Thinking", settings.thinking ?? (now.thinking ? `${now.thinking} (of the model)` : "default of the model")],
           ["Steps with tools", now.max_steps ? `at most ${now.max_steps}` : settings.max_steps ? `at most ${settings.max_steps}` : ""],
+          ["Most tokens of one reply", now.max_tokens ? now.max_tokens.toLocaleString("en-US") : ""],
           ["Your instructions", settings.instructions || "none"],
           ["Tools", usable(agent).map(({ title }) => title).join(", ") || "none"],
           ["Without", withheld.map(({ title, withheld: inputs }) => `${title}: ${inputs.join(", ")}`)],
@@ -202,6 +203,8 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
       instructions.append(counter);
       const steps = document.createElement("input");
       Object.assign(steps, { name: "max_steps", type: "number", min: 1, max: data.most_steps, step: 1, placeholder: "as in models.yaml", value: settings.max_steps ?? "" });
+      const tokens = document.createElement("input");
+      Object.assign(tokens, { name: "max_tokens", type: "number", min: 1, step: 1, placeholder: "as the model is set", value: settings.max_tokens ?? "" });
       const all = settings.tool_groups.includes("*");
       const groups = checks("Tools", "tool_groups", data.groups, all ? data.groups.map(({ id }) => id) : settings.tool_groups);
       const grants = checks("Saving", "grants", data.grants, settings.grants);
@@ -223,7 +226,7 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
         instructions,
         field("Model", select("model", [["chat", "the model of the chat"], ...getModels().map((name) => [name, name])], settings.model)),
         field("Thinking", select("thinking", [["", "as the model is set"], ...data.thinking.map((level) => [level, level])], settings.thinking ?? "")),
-        field("Most steps with tools", steps), groups, grants, operations, single, preview, error, actions,
+        field("Most steps with tools", steps), field("Most tokens of one reply", tokens, "It can only lower what the model may write."), groups, grants, operations, single, preview, error, actions,
       );
 
       function values() {
@@ -235,7 +238,7 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
         const jobs = chosen("operations");
         return {
           instructions: text.value.trim(), model: form.elements.model.value, thinking: form.elements.thinking.value || null,
-          max_steps: steps.value ? Number(steps.value) : null,
+          max_steps: steps.value ? Number(steps.value) : null, max_tokens: tokens.value ? Number(tokens.value) : null,
           // All of them stays "all", also of those that a later version adds.
           tool_groups: all && picked.length === data.groups.length ? settings.tool_groups : kept(picked, settings.tool_groups),
           tools: kept(tools("tools"), settings.tools), exclude_tools: kept(tools("exclude_tools"), settings.exclude_tools),

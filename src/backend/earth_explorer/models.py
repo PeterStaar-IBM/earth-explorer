@@ -9,7 +9,7 @@ import json
 import os
 import re
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
@@ -20,6 +20,7 @@ import httpx
 
 from earth_explorer import agents, analysis_operations, paths, screen_context, services, turns
 from earth_explorer.agents import CHAT_MODEL, Agent
+from earth_explorer.model_limits import OUTPUT_FIELDS, Budget, Limits, Loaded, Size, budget, meter, parse_tokens, size_of
 from earth_explorer.model_slots import Endpoint, slots
 from earth_explorer.permissions import GRANTS, GROUPS, Permissions, asking, rendered
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
@@ -33,6 +34,8 @@ LOCAL_SERVERS = (
 FIELDS = ("name", "url", "model", "api_key")
 # Settings that only the file has, not the Models panel. The panel keeps them when it changes a server.
 FILE_FIELDS = ("vision",)
+# Numbers of a server that the panel can set and take away.
+LIMIT_FIELDS = ("contextWindow", "maxTokens", "maxTokensField")
 # The most requests that one server can be given at the same time.
 MOST_PARALLEL = 1000
 # The thinking levels in models.yaml, and what servers expect as reasoning_effort.
@@ -110,6 +113,8 @@ class Server:
     vision: bool | tuple[str, ...] = False
     # How many requests of jobs it gets at the same time, as models.yaml says. None: see endpoint_of.
     parallel: int | None = None
+    # For each of its models that has no limits of its own (model_limits.py).
+    limits: Limits = Limits()
 
     def sees_images(self, model: str) -> bool:
         return self.vision is True or (isinstance(self.vision, tuple) and model in self.vision)
@@ -143,7 +148,7 @@ def models_file() -> Path:
 def parse_server(entry: Any, where: str) -> Server:
     if not isinstance(entry, dict):
         raise ModelError(f"{where} needs a name and a URL.")
-    unknown = [str(key) for key in entry if key not in (*FIELDS, *FILE_FIELDS, "parallel")]
+    unknown = [str(key) for key in entry if key not in (*FIELDS, *FILE_FIELDS, *LIMIT_FIELDS, "parallel")]
     if unknown:
         raise ModelError(f"{where} has an unknown setting: {', '.join(unknown)}.")
     for field in FIELDS:
@@ -168,7 +173,57 @@ def parse_server(entry: Any, where: str) -> Server:
         raise ModelError(f"{where} has an API key with unsupported characters.")
     model = entry.get("model")
     return Server(name, url, model.strip() if model else None, key, variable[1] if variable else None,
-                  vision=parse_vision(entry.get("vision", False), where), parallel=parse_parallel(entry.get("parallel"), where))
+                  vision=parse_vision(entry.get("vision", False), where), parallel=parse_parallel(entry.get("parallel"), where), limits=parse_limits(entry, where, url))
+
+
+def parse_limits(entry: Any, where: str, url: str) -> Limits:
+    """contextWindow, maxTokens and maxTokensField of a server."""
+    field = entry.get("maxTokensField")
+    if field is not None and field not in OUTPUT_FIELDS:
+        raise ModelError(f"{where} needs {' or '.join(OUTPUT_FIELDS)} for maxTokensField.")
+    return Limits(parse_tokens(entry.get("contextWindow"), "contextWindow", where), parse_tokens(entry.get("maxTokens"), "maxTokens", where),
+                  field or OUTPUT_FIELDS[httpx.URL(url).host == "api.openai.com"])
+
+
+def saved_limits(document: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """What limits says of single models: {"Workstation/llama3.2": {"contextWindow": 8192}}."""
+    saved = document.get("limits") or {}
+    if not isinstance(saved, dict):
+        raise ModelError("limits needs contextWindow or maxTokens for each model.")
+    for name, values in saved.items():
+        if not isinstance(values, dict) or not values or set(values) - {"contextWindow", "maxTokens"}:
+            raise ModelError(f"{name} in limits needs contextWindow or maxTokens.")
+        for field, value in values.items():
+            parse_tokens(value, field, f"{name} in limits")
+    return saved
+
+
+def limits_of(document: dict[str, Any], server: Server, model: str, name: str) -> Limits:
+    """The limits of a model: its own before those of its server, and how it is loaded now."""
+    own = saved_limits(document).get(name, {})
+    return replace(server.limits, configured=own.get("contextWindow", server.limits.configured), output=own.get("maxTokens", server.limits.output)) \
+        .with_loaded(loaded_models.get((server.url, model)))
+
+
+def set_limits(name: Any, values: Any) -> None:
+    """The limits of one model. None takes one away, so that the one of its server counts again."""
+    text, document = read_document()
+    if not isinstance(name, str) or not resolve(parse_document(document)[0], name):
+        raise ModelError(f"{str(name)[:80]} is no longer available.")
+    if not isinstance(values, dict) or set(values) - {"contextWindow", "maxTokens"}:
+        raise ModelError("These limits are not valid.")
+    saved = saved_limits(document)
+    kept = {**saved.get(name, {}), **values}
+    kept = {field: parse_tokens(value, field, name) for field, value in kept.items() if value is not None}
+    if kept:
+        if not document.get("limits"):
+            document["limits"] = {}
+        document["limits"][name] = kept
+    elif name in saved:
+        del document["limits"][name]
+        if not document["limits"]:
+            del document["limits"]
+    write_yaml(models_file(), text, document)
 
 
 def parse_parallel(value: Any, where: str) -> int | None:
@@ -276,6 +331,7 @@ ENDS = {
     "refusal": "the model refused to answer",
     "disconnected": "the connection to the model ended too early",
     "unreadable": "the end of the reply is missing or can't be read",
+    "context": "what the tools found no longer fits in the context of the model",
     "no_calls": "the model announced a tool call that did not arrive",
 }
 
@@ -457,10 +513,10 @@ def find_entry(document: dict[str, Any], name: Any) -> dict[str, Any]:
 
 def save_server(original: str | None, values: Any) -> None:
     """Adds a server, or changes the one named original. A missing api_key keeps the saved key."""
-    if not isinstance(values, dict) or any(key not in (*FIELDS, "parallel") for key in values):
+    if not isinstance(values, dict) or any(key not in (*FIELDS, *LIMIT_FIELDS, "parallel") for key in values):
         raise ModelError("These server settings are not valid.")
     values = {key: value.strip() if isinstance(value, str) else value for key, value in values.items()}
-    parse_server({key: value for key, value in values.items() if value or key in ("name", "url")}, "The server")
+    parse_server({key: value for key, value in values.items() if value not in (None, "") or key in ("name", "url")}, "The server")
 
     text, document = read_document()
     _, default = parse_document(document)
@@ -487,6 +543,9 @@ def save_server(original: str | None, values: Any) -> None:
         levels = saved_levels(document)
         for name in [name for name in levels if belongs_to(name, original)]:
             levels[values["name"] + name[len(original):]] = levels.pop(name)
+        limits = saved_limits(document)
+        for name in [name for name in limits if belongs_to(name, original)]:
+            limits[values["name"] + name[len(original):]] = limits.pop(name)
     servers, default = parse_document(document)
     if default and not resolve(servers, default):
         set_default(document, None)
@@ -502,6 +561,11 @@ def remove_server(name: Any) -> None:
         del levels[model]
     if not levels:
         document.pop("thinking", None)
+    limits = saved_limits(document)
+    for model in [model for model in limits if belongs_to(model, name)]:
+        del limits[model]
+    if not limits:
+        document.pop("limits", None)
     servers, default = parse_document(document)
     if default and not resolve(servers, default):
         set_default(document, None)
@@ -597,8 +661,9 @@ async def available_models(client: httpx.AsyncClient, server: Server) -> list[st
 
 
 async def describe(
-    client: httpx.AsyncClient, server: Server, levels: dict[str, str]
+    client: httpx.AsyncClient, server: Server, document: dict[str, Any]
 ) -> dict[str, Any] | None:
+    levels = saved_levels(document)
     status, ready = "Connected", True
     model_ids = [server.model] if server.model else []
     abilities = {}
@@ -635,20 +700,37 @@ async def describe(
             "name": name, "id": model, "ready": ready and about["chat"], "chat": about["chat"],
             "known": known is not None, "modes": [MODES[mode] for mode in about["modes"]],
             "thinking": {**thinking, "level": levels.get(name)} if thinking else None,
-            "facts": about.get("facts") or {},
+            "facts": about.get("facts") or {}, "limits": described_limits(document, server, model, name),
         })
     return {
         "name": server.name, "url": server.url, "model": server.model, "key": server.key_label,
         "key_variable": server.key_variable, "detected": server.detected, "parallel": server.parallel,
+        "contextWindow": server.limits.configured, "maxTokens": server.limits.output, "maxTokensField": saved_field(document, server),
         "status": status, "ready": ready, "models": models,
+    }
+
+
+def saved_field(document: dict[str, Any], server: Server) -> str | None:
+    """The chosen field for the most tokens to write, or None when nobody chose."""
+    return None if server.detected else find_entry(document, server.name).get("maxTokensField")
+
+
+def described_limits(document: dict[str, Any], server: Server, model: str, name: str) -> dict[str, Any]:
+    """What is set for a model, what its server has loaded, and what counts."""
+    limits, own, loaded = limits_of(document, server, model, name), saved_limits(document).get(name, {}), loaded_models.get((server.url, model))
+    return {
+        "own": {"contextWindow": own.get("contextWindow"), "maxTokens": own.get("maxTokens")},
+        "configured": limits.configured, "loaded": limits.loaded, "loadedNote": loaded.note if loaded else None,
+        "context": limits.context, "output": limits.output, "field": limits.field,
     }
 
 
 async def list_models(client: httpx.AsyncClient) -> dict[str, Any]:
     document = read_document()[1]
     servers, default = parse_document(document)
-    levels = saved_levels(document)
-    described = await asyncio.gather(*(describe(client, server, levels) for server in servers))
+    saved_levels(document)
+    saved_limits(document)
+    described = await asyncio.gather(*(describe(client, server, document) for server in servers))
     return {
         "file": str(models_file()),
         "active": default,
@@ -773,6 +855,10 @@ async def read_abilities(client: httpx.AsyncClient, server: Server, model_ids: l
     )
     abilities = {}
     if isinstance(studio, dict) and isinstance(studio.get("models"), list):
+        studio_servers.add(server.url)
+        ollama_servers.discard(server.url)
+        for model in model_ids:
+            loaded_models[server.url, model] = loaded_in_studio(studio, model)
         for item in studio["models"]:
             if not isinstance(item, dict) or item.get("key") not in model_ids:
                 continue
@@ -792,6 +878,10 @@ async def read_abilities(client: httpx.AsyncClient, server: Server, model_ids: l
                                           item.get("format"), item.get("max_context_length"), None)}
     elif isinstance(ollama, dict) and "version" in ollama:
         ollama_servers.add(server.url)
+        studio_servers.discard(server.url)
+        running = await fetch_json(client, server, "GET", "/api/ps")
+        for model in model_ids:
+            loaded_models[server.url, model] = loaded_in_ollama(running, model)
         details = await asyncio.gather(*(
             fetch_json(client, server, "POST", "/api/show", json={"model": model}) for model in model_ids
         ))
@@ -830,6 +920,9 @@ def model_facts(parameters: Any, quantization: Any, runner: Any, context: Any, t
 known_abilities: dict[tuple[str, str], dict[str, Any]] = {}
 # The URLs of servers that are known to be Ollama.
 ollama_servers: set[str] = set()
+studio_servers: set[str] = set()
+# How the models on this computer are loaded, by (url, model), as their servers last said.
+loaded_models: dict[tuple[str, str], Loaded] = {}
 # How many questions were asked, so that a warm-up can stop when it is no longer useful.
 questions_asked = 0
 
@@ -839,12 +932,55 @@ def runs_in_ollama(server: Server, model: str) -> bool:
     return server.url in ollama_servers and not model.endswith("cloud")
 
 
+def tokens_or_none(value: Any) -> int | None:
+    return value if type(value) is int and value > 0 else None
+
+
+def loaded_in_ollama(payload: Any, model: str) -> Loaded:
+    """What GET /api/ps says of a model: whether it is in memory, and with which context."""
+    models = payload.get("models") if isinstance(payload, dict) else None
+    for item in models if isinstance(models, list) else []:
+        if isinstance(item, dict) and item.get("name") in (model, f"{model}:latest"):
+            context = tokens_or_none(item.get("context_length"))
+            return Loaded(True, context, None if context else "Ollama does not say with which context it is loaded.")
+    return Loaded()
+
+
+def loaded_in_studio(payload: Any, model: str) -> Loaded:
+    """What GET /api/v1/models says of a model. It can be loaded more than once, and nobody says which one answers."""
+    models = payload.get("models") if isinstance(payload, dict) else None
+    for item in models if isinstance(models, list) else []:
+        if not isinstance(item, dict) or item.get("key") != model:
+            continue
+        found = item.get("loaded_instances")
+        found = [each for each in found if isinstance(each, dict)] if isinstance(found, list) else []
+        contexts = {tokens_or_none(each["config"].get("context_length") if isinstance(each.get("config"), dict) else None) for each in found}
+        if not found:
+            return Loaded()
+        if len(contexts) > 1:
+            return Loaded(True, None, "It is loaded more than once, with different contexts.")
+        [context] = contexts
+        return Loaded(True, context, None if context else "LM Studio does not say with which context it is loaded.")
+    return Loaded()
+
+
+async def read_loaded(client: httpx.AsyncClient, server: Server, model: str) -> Loaded | None:
+    """How the server has the model in memory now, or None for a server that doesn't say. What was known before is gone: a model can
+    be unloaded, or loaded again with another context."""
+    if server.url in ollama_servers:
+        found = loaded_in_ollama(await fetch_json(client, server, "GET", "/api/ps"), model)
+    elif server.url in studio_servers:
+        found = loaded_in_studio(await fetch_json(client, server, "GET", "/api/v1/models"), model)
+    else:
+        return None
+    loaded_models[server.url, model] = found
+    return found
+
+
 async def is_loaded(client: httpx.AsyncClient, server: Server, model: str) -> bool:
     """Whether Ollama has the model in memory."""
-    payload = await fetch_json(client, server, "GET", "/api/ps")
-    models = payload.get("models") if isinstance(payload, dict) else None
-    names = [item.get("name") for item in models or [] if isinstance(item, dict)]
-    return model in names or f"{model}:latest" in names
+    found = await read_loaded(client, server, model)
+    return bool(found and found.there)
 
 
 async def load_model(client: httpx.AsyncClient, server: Server, model: str, minutes: int) -> dict[str, Any]:
@@ -911,9 +1047,12 @@ class Turn:
 
 
 def request_body(
-    model: str, level: str | None, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    model: str, level: str | None, messages: list[dict[str, Any]], tools: list[dict[str, Any]], limits: Limits, output: int | None,
 ) -> dict[str, Any]:
+    """output: the most tokens to write, in the one field that the server takes. The context stays here: no server asks for it."""
     body: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
+    if output:
+        body[limits.field] = output
     if tools:
         body["tools"] = tools
     if level and EFFORTS[level]:
@@ -934,30 +1073,50 @@ def without_images(body: dict[str, Any]) -> dict[str, Any]:
     return {**body, "messages": [short(message) for message in body["messages"]]}
 
 
+# A server that says this does not know the option, and did nothing else with the request.
+NO_USAGE = re.compile(r"stream_options|include_usage", re.IGNORECASE)
+
+
+@asynccontextmanager
+async def opened(client: httpx.AsyncClient, server: Server, body: dict[str, Any], key: Any) -> AsyncIterator[httpx.Response]:
+    """Sends a request that streams, and asks for the count of tokens at its end. A server that refuses that option gets the request
+    once more without it, and is not asked again. Nothing else is sent twice."""
+    if key not in meter.without_usage:
+        body = {**body, "stream_options": {"include_usage": True}}
+    while True:
+        async with client.stream(
+            "POST", f"{server.url}/chat/completions", headers=server.headers, json=body,
+            follow_redirects=False, timeout=request_timeout(CHAT_TIMEOUT_SECONDS),
+        ) as response:
+            if response.is_success:
+                yield response
+                return
+            await response.aread()
+            if "stream_options" not in body or response.status_code not in (400, 422) or not NO_USAGE.search(response.text):
+                raise response_error(response, server)
+        meter.without_usage.add(key)
+        body = {name: value for name, value in body.items() if name != "stream_options"}
+
+
 async def stream_turn(
     client: httpx.AsyncClient, server: Server, model: str, level: str | None,
-    messages: list[dict[str, Any]], tools: list[dict[str, Any]], may_call: bool, turn: Turn, step: int,
+    messages: list[dict[str, Any]], tools: list[dict[str, Any]], limits: Limits, size: Size, planned: Budget,
+    may_call: bool, turn: Turn, step: int,
 ) -> AsyncIterator[dict[str, Any]]:
     """Sends the messages, adds the reply to turn, and yields an event for each visible change."""
-    body = request_body(model, level, messages, tools)
+    body = request_body(model, level, messages, tools, limits, planned.output)
     if tools and not may_call:
         body["tool_choice"] = "none"
     url = f"{server.url}/chat/completions"
     yield {"trace": trace_entry(
         "model_request", step=step, model=model, url=url, thinkingLevel=level, messages=len(messages),
-        body=without_images(body),
+        budget=planned.trace(), body=without_images(body),
     )}
     started = monotonic()
     about = turn.about
     raw = ""
     with connection_errors():
-        async with client.stream(
-            "POST", url, headers=server.headers, json=body,
-            follow_redirects=False, timeout=request_timeout(CHAT_TIMEOUT_SECONDS),
-        ) as response:
-            if not response.is_success:
-                await response.aread()
-                raise response_error(response, server)
+        async with opened(client, server, body, (server, model)) as response:
             try:
                 async for part in read_chunks(response, about):
                     thinking = part.get("reasoning") or part.get("reasoning_content")
@@ -986,6 +1145,7 @@ async def stream_turn(
                         turn.reply = text
             except (KeyError, IndexError, TypeError, AttributeError, ValueError, RecursionError) as error:
                 raise ModelError("The model sent an unexpected reply.") from error
+    meter.add((server, model), size, about.get("usage"))
     yield {"trace": trace_entry(
         "model_response", step=step, seconds=round(monotonic() - started, 1), toolCalls=len(turn.calls), **about
     )}
@@ -1058,6 +1218,8 @@ class Answerer:
     steps: int
     # What the agent asks for and doesn't get, for the user.
     problems: tuple[str, ...] = ()
+    # As the files say, and how the model is loaded when the question is asked.
+    limits: Limits = Limits()
 
     @property
     def endpoint(self) -> Endpoint:
@@ -1088,7 +1250,7 @@ def find_answerer(toolbox: Toolbox, agent_id: Any, chat_model: str) -> Answerer:
                         + (f": it has {', '.join(options)}." if options else ", as it can't think."),)
     allowed = toolbox.permissions(agent.grant, can_call=not abilities or "tools" in abilities["modes"])
     return Answerer(agent, name, server, model, level, allowed, keep_loaded_minutes(document),
-                    min(tool_steps(document), agent.max_steps or MOST_TOOL_STEPS), problems)
+                    min(tool_steps(document), agent.max_steps or MOST_TOOL_STEPS), problems, limits_of(document, server, model, name))
 
 
 def can_call_tools(agent: Agent, chat_model: str | None) -> bool:
@@ -1104,18 +1266,19 @@ def describe_agent(toolbox: Toolbox, agent: Agent, chat_model: str | None) -> di
 
     def settings(of: Agent) -> dict[str, Any]:
         return {
-            "instructions": of.instructions, "model": of.model, "thinking": of.thinking, "max_steps": of.max_steps,
+            "instructions": of.instructions, "model": of.model, "thinking": of.thinking, "max_steps": of.max_steps, "max_tokens": of.max_tokens,
             "tool_groups": list(of.grant.groups), "tools": list(of.grant.include), "exclude_tools": list(of.grant.exclude),
             "grants": sorted(of.grant.grants), "operations": None if of.grant.operations is None else sorted(of.grant.operations),
         }
 
     try:
         answerer = find_answerer(toolbox, agent, chat_model or "")
-        problems, now = list(answerer.problems), {"model": answerer.name, "thinking": answerer.level, "max_steps": answerer.steps}
+        problems, now = list(answerer.problems), {"model": answerer.name, "thinking": answerer.level, "max_steps": answerer.steps,
+                                                "max_tokens": min(filter(None, (agent.max_tokens, answerer.limits.output)), default=None)}
         allowed = answerer.allowed
     except ModelError as error:
         problems, allowed = [str(error)], toolbox.permissions(agent.grant)
-        now = {"model": None, "thinking": None, "max_steps": None}
+        now = {"model": None, "thinking": None, "max_steps": None, "max_tokens": None}
     return {
         "id": agent.id, "title": agent.title, "about": agent.about, "settings": settings(agent), "built_in": settings(built_in),
         "changed": sorted(agent.changed), "problems": problems, "now": now,
@@ -1177,7 +1340,7 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str, agent:
             if questions_asked != asked:
                 break  # The question warms up the model too, and should not have to wait.
             messages = [{"role": "system", "content": prompt}, {"role": "user", "content": message}]
-            body = {**request_body(model, level, messages, tools), "stream": False, "max_tokens": 1}
+            body = {**request_body(model, level, messages, tools, answerer.limits, 1), "stream": False}
             started = monotonic()
             with connection_errors():
                 async with slots.chat(endpoint):
@@ -1232,6 +1395,8 @@ async def chat(
     endpoint = answerer.endpoint
     past = await asyncio.to_thread(turns.build, known, toolbox, allowed, answerer.agent.id, endpoint.key, endpoint.local, forward is True,
                                    MAX_CHARACTERS - len(json.dumps(conversation)))
+    # The earlier questions, each with its steps: the oldest go first when they don't fit in the context.
+    older = [(len(messages), size_of(messages)) for messages in past.parts]
     conversation = [*past.messages, *conversation]
     asked_text = conversation[-1]["content"]
     prompt = "\n".join(filter(None, (system_prompt(answerer.agent, allowed, toolbox), past.note, screen_now.note)))
@@ -1243,6 +1408,7 @@ async def chat(
         yield {"status": f"Loading {name} into memory…"}
         async with slots.chat(endpoint):
             loaded = await load_model(client, server, model, minutes)
+        await read_loaded(client, server, model)
         yield {"trace": loaded}
         yield {"status": f"Waiting for {name}…"}
 
@@ -1258,15 +1424,44 @@ async def chat(
             "answer": history[-1]["content"], "references": turns.references_of(touched),
         }}
 
+    limits, meter_key = answerer.limits, (server, model)
+
+    def planned() -> tuple[Size, Budget]:
+        """The next request against the limits, after leaving out as many of the oldest questions as needed."""
+        nonlocal start
+        size = size_of(history, tools)
+        while True:
+            found = budget(limits, size, meter.correction(meter_key), (answerer.agent.max_tokens,))
+            if not older or found.state not in ("tight", "too_large"):
+                return size, found
+            count, part = older.pop(0)
+            del history[1:1 + count]
+            start -= count
+            size = Size(size.text - part.text, size.images - part.images)
+
     stopped, broken_off, ran = False, None, False
     for step in range(1, most_steps + 1):
         turn = Turn()
+        # LM Studio loads a model with its first request, so its context can be known only then.
+        if step == 1 or not limits.loaded:
+            limits = limits.with_loaded(loaded_models.get((server.url, model)) if server.url in ollama_servers
+                                        else await read_loaded(client, server, model))
+        before = len(older)
+        size, plan = planned()
+        if len(older) < before:
+            yield {"trace": trace_entry("history", left_out=before - len(older), kept=len(older))}
+        if not plan.possible:
+            if step == 1:
+                raise ModelError(plan.problem("Your question, with the instructions and tools of the agent,", name)
+                                 + " Use an agent with fewer tools, or a model with a longer context.")
+            broken_off = "context"
+            break
         if slots.counts(endpoint.key)[1]:
             yield {"status": f"{name} is also answering in another session. Waiting for its turn…"}
         elif slots.chat_must_wait(endpoint):
             yield {"status": f"A job is using {name}. Your question is next…"}
         async with slots.chat(endpoint):
-            async for event in stream_turn(client, server, model, level, history, tools, step < most_steps, turn, step):
+            async for event in stream_turn(client, server, model, level, history, tools, limits, size, plan, step < most_steps, turn, step):
                 yield event
         # Before any of its calls runs: what came may be only a part.
         if broken_off := turn.broken_off:

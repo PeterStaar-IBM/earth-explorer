@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   saveServer: (original, server) => ipcRenderer.invoke("backend:saveServer", original, server),
   removeServer: (name) => ipcRenderer.invoke("backend:removeServer", name),
   setThinking: (name, level) => ipcRenderer.invoke("backend:setThinking", name, level),
+  // { contextWindow, maxTokens } of one model: null takes one away.
+  setLimits: (name, limits) => ipcRenderer.invoke("backend:setLimits", name, limits),
   setTask: (task, role, model) => ipcRenderer.invoke("backend:setTask", task, role, model),
   settings: () => ipcRenderer.invoke("backend:settings"),
   saveSettings: (settings) => ipcRenderer.invoke("backend:saveSettings", settings),

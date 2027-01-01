@@ -176,6 +176,7 @@ models:
   assert.equal(loads.length, 1, "the model is still loaded");
   assert.deepEqual(chats.map(({ messages }) => messages[0]), Array(3).fill(chats[2].messages[0]));
   assert.deepEqual(chats[0].tools, chats[2].tools);
+  assert.deepEqual(chats.map((body) => body.max_tokens), [1, 1, undefined]);
   assert.equal(new Set(chats.map(({ messages }) => messages[1].content)).size, 3);
   loaded = false;
   const statuses = [];

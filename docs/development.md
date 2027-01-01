@@ -123,3 +123,20 @@ The backend applies the new file at start, after a backup of the catalogue (see 
 - Only the backend writes the data home. Change the catalogue only with `Catalogue.write`, in one transaction.
 - Never write into a version folder after it is published. A change is a new version.
 - Never delete: move to the trash.
+
+## The estimate of tokens
+
+The app has no tokenizer. `model_limits.py` counts one token for three bytes of text, one for each digit and for what separates digits, 4 around each message and 3,300 for an image (1,600 by 1,600 pixels in patches of 28). 10% of the context stays free. These are assumptions to start with. From the first longer reply on, the count of the server corrects them for that model, within 0.4 and 3 times, until the app closes or its server changes.
+
+`src/scripts/check-token-estimate.py` compares the estimate with a model of yours. On 1 January 2027, estimate divided by tokens:
+
+| Sample | granite-4.1-3b (LM Studio) | nuextract-2.0-2b (LM Studio) | minimind-3 (Ollama 0.40.21) |
+| --- | --- | --- | --- |
+| English text | 1.56 | 1.45 | 0.97 |
+| Chinese text | 0.85 | 1.56 | 1.06 |
+| Russian text | 1.22 | 1.47 | 0.59 |
+| Table of numbers | 1.59 | 0.99 | 0.96 |
+| System prompt of General | 1.36 | 1.39 | 1.05 |
+| Tool definitions | 1.27 | 1.28 | too long for its context of 8,192 |
+
+So the real count can be higher than the estimate, and as low as 0.63 of it (1 / 1.59). That is why an estimate alone never stops a request: one is only held back when half of the estimate, or 0.9 of a corrected one, does not fit. A server that doesn't count gets the uncorrected estimate. What an image counts for was not measured.

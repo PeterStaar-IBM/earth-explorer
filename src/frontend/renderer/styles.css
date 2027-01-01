@@ -2798,7 +2798,7 @@ code.row-id {
 }
 
 .agent-form textarea,
-.agent-form select {
+.server-form select {
   box-sizing: border-box;
   width: 100%;
   border: 1px solid var(--border);

@@ -85,6 +85,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/collection_store.py` | Collections: their members, and the description document, written with docling-core |
 | `src/backend/earth_explorer/library_add.py` | `/library add` and `/library reconvert`: the kinds of job that scan files, folders and addresses, make the overview, and convert each file |
 | `src/backend/earth_explorer/local_pool.py` | The threads for the work of jobs on this computer, whose number can change while they work |
+| `src/backend/earth_explorer/model_limits.py` | How much fits in one request to a model: its limits, the estimate of tokens, and what servers counted |
 | `src/backend/earth_explorer/model_slots.py` | Whose turn it is at a model server: the chat first, then the jobs, as many as the server takes |
 | `src/backend/earth_explorer/speed.py` | `app.yaml`: how many threads and agents the jobs use |
 | `src/backend/earth_explorer/pdf_models.py` | Whether Docling's models for PDFs and images are installed, page counts, and the download that `npm run setup -- --pdf` runs |
@@ -185,6 +186,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/scripts/check-extraction.py` | By hand: 27 made-up papers read by a model server of yours, compared with their known metadata and references |
 | `src/scripts/check-collecting.py` | By hand: 27 made-up papers classified and collected into a table by a model server of yours, compared with what they say |
 | `src/scripts/check-synthesis.py` | By hand: every value of a model gathered from 27 made-up papers, and a summary of them, with separate models to read and write, compared with what they say |
+| `src/scripts/check-token-estimate.py` | By hand: compares the estimate of tokens with what a model of yours counts |
 | `src/scripts/check-headings.py` | By hand: the headings of two made-up documents ordered by a model server of yours, compared with their right levels |
 | `src/scripts/check-descriptions.py` | By hand: the pictures and tables of a made-up report described by a model server of yours, compared with what they show |
 | `src/scripts/check-classes.py` | By hand: the classes of made-up pictures and the types of made-up documents by a model server of yours, compared with what they are, and one document with one agent and with eight |

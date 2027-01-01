@@ -27,6 +27,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/models/remove` | `{"name": …}` | Removes a server |
 | `POST /api/models/use` | `{"name": <model or null>}` | Uses a model, or none |
 | `POST /api/models/thinking` | `{"name": …, "level": …}` | Sets how much a model thinks |
+| `POST /api/models/limits` | `{"name": …, "limits": {"contextWindow": …, "maxTokens": …}}` | The limits of one model. Null takes one away, so that the one of its server counts. Answers as `GET /api/models`, where each model has `limits`: what is set for it (`own`), `configured`, `loaded`, and the `context` and `output` that count |
 | `POST /api/models/task` | `{"task": "default" or a task, "role": null or a part, "model": <model, "chat" or null>}` | Chooses the model of a task; null takes the choice away |
 | `POST /api/models/prepare` | `{"name": …, "agent": "general"}` | Loads the model of the agent, or else the one in `name`, and lets it read the system prompt. Streams JSON lines |
 | `POST /api/chat/destination` | `{"agent": …, "model": …, "earlier": [<the destination of each turn, or null>]}` | Where the next question goes: `agent`, `model`, `server`, `destination` and `local` (its models run on this computer), and `elsewhere`: how many earlier questions would go there for the first time. It is 0 for a local one |
@@ -195,6 +196,7 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:removeServer` | `removeServer(name)` | `POST /api/models/remove` |
 | `backend:useModel` | `useModel(name)` | `POST /api/models/use` |
 | `backend:setThinking` | `setThinking(name, level)` | `POST /api/models/thinking` |
+| `backend:setLimits` | `setLimits(name, limits)` | `POST /api/models/limits` |
 | `backend:setTask` | `setTask(task, role, model)` | `POST /api/models/task` |
 | `backend:settings` | `settings()` | `GET /api/settings` |
 | `backend:saveSettings` | `saveSettings(settings)` | `POST /api/settings/save` |

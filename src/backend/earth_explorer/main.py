@@ -187,6 +187,12 @@ async def set_thinking(payload: dict[str, Any]) -> dict[str, Any]:
     return {"result": None}
 
 
+@app.post("/api/models/limits")
+async def set_limits(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    models.set_limits(payload.get("name"), payload.get("limits"))
+    return {"result": await models.list_models(request.app.state.client)}
+
+
 @app.post("/api/models/task")
 async def set_task(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     models.set_task(payload.get("task"), payload.get("role"), payload.get("model"))

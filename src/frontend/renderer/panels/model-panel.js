@@ -8,7 +8,7 @@ function createModelPanel({ element, call, onUse, onChange }) {
   const formTitle = element.querySelector("#server-form-title");
   const formError = element.querySelector("#server-form-error");
   const removeKey = element.querySelector("#remove-key");
-  const { name, url, model, api_key: apiKey, parallel, remove_key: removeKeyBox } = form.elements;
+  const { name, url, model, api_key: apiKey, parallel, contextWindow, maxTokens, maxTokensField, remove_key: removeKeyBox } = form.elements;
 
   const LEVEL_NAMES = { xhigh: "very high", max: "maximum" };
 
@@ -79,17 +79,57 @@ function createModelPanel({ element, call, onUse, onChange }) {
     const active = item.name === data.active;
     const modes = item.modes.filter((mode) => mode !== "Thinking");
     const line = [active ? "In use" : null, !item.chat ? "Can't chat" : !item.known ? "Modes not reported by the server" : null,
-      ...modes, ...modelFacts(item.facts), !item.ready ? "not ready" : null].filter(Boolean).join(" · ") || "Chat";
+      ...modes, ...modelFacts(item.facts), ...limitParts(item.limits), !item.ready ? "not ready" : null].filter(Boolean).join(" · ") || "Chat";
     const node = listRow({
       picture: labelPicture(String(number), `model-number${active ? " active" : ""}`),
       title: item.id,
       line,
-      chips: item.thinking ? [thinkingSelect(item)] : [],
+      chips: [item.thinking ? thinkingSelect(item) : null,
+        item.chat ? action("Limits", `Limits of ${item.name}`, () => showLimits(node, item)) : null].filter(Boolean),
       onOpen: item.ready && !active ? () => onUse(item.name) : null,
       className: `model-row${active ? " active" : ""}`,
     });
     node.setAttribute("aria-current", String(active));
     return node;
+  }
+
+  // The limits of one model, below its row. An empty field is the one of the server.
+  function showLimits(node, item) {
+    if (!node.extra.hidden) {
+      node.extra.hidden = true;
+      return;
+    }
+    const { own, loadedNote } = item.limits;
+    const box = create("form", "server-form");
+    const field = (key, text, standard) => {
+      const input = document.createElement("input");
+      Object.assign(input, { name: key, type: "number", min: 1, step: 1, value: own[key] ?? "", placeholder: standard ? `${standard} (of the server)` : "not known" });
+      const label = create("label", "", text);
+      label.append(input);
+      return label;
+    };
+    const error = create("p", "form-error");
+    error.setAttribute("role", "alert");
+    const save = create("button", "", "Save");
+    save.type = "submit";
+    const actions = create("div", "form-actions");
+    actions.append(save);
+    box.append(...(loadedNote ? [create("p", "model-detail", loadedNote)] : []),
+      field("contextWindow", "Context: the most tokens of a question with its answer", item.server.contextWindow),
+      field("maxTokens", "Most tokens of one answer", item.server.maxTokens), error, actions);
+    box.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      error.textContent = "";
+      try {
+        await update("setLimits", item.name, Object.fromEntries(["contextWindow", "maxTokens"].map((key) =>
+          [key, box.elements[key].value ? Number(box.elements[key].value) : null])));
+      } catch (problem) {
+        error.textContent = problem.message;
+      }
+    });
+    node.extra.replaceChildren(box);
+    node.extra.hidden = false;
+    box.elements.contextWindow.focus();
   }
 
   // A heading for each server: its name, its state, its address and key, and Edit, Remove or Customize.
@@ -162,7 +202,7 @@ function createModelPanel({ element, call, onUse, onChange }) {
     renderTasks();
     let number = 0;
     list.replaceChildren(...data.servers.map((server) =>
-      card(server, server.models.map((item) => row((number += 1), item)))));
+      card(server, server.models.map((item) => row((number += 1), { ...item, server })))));
     message.textContent = data.servers.length
       ? (data.active ? "" : "No model in use. Plain text searches for places.")
       : "No models found. Start Ollama or LM Studio, or add a server.";
@@ -197,6 +237,9 @@ function createModelPanel({ element, call, onUse, onChange }) {
     url.value = server?.url ?? "";
     model.value = server?.model ?? "";
     parallel.value = server?.parallel ?? "";
+    contextWindow.value = server?.contextWindow ?? "";
+    maxTokens.value = server?.maxTokens ?? "";
+    maxTokensField.value = server?.maxTokensField ?? "";
     const hasSavedKey = Boolean(editing) && editing.key !== "none" && !editing.key_variable;
     apiKey.value = editing?.key_variable ? `\${${editing.key_variable}}` : "";
     apiKey.placeholder = hasSavedKey ? `Saved (${editing.key}). Leave empty to keep it.` : "Optional";
@@ -221,7 +264,9 @@ function createModelPanel({ element, call, onUse, onChange }) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const server = { name: name.value, url: url.value, model: model.value,
-      parallel: parallel.value ? Number(parallel.value) : null };
+      parallel: parallel.value ? Number(parallel.value) : null,
+      contextWindow: contextWindow.value ? Number(contextWindow.value) : null,
+      maxTokens: maxTokens.value ? Number(maxTokens.value) : null, maxTokensField: maxTokensField.value || null };
     const key = apiKey.value.trim();
     const hadVariable = Boolean(editing?.key_variable);
     // Without api_key, the backend keeps the saved key, which this page never receives.
@@ -267,6 +312,14 @@ function createModelPanel({ element, call, onUse, onChange }) {
   };
 }
 
+// The limits that count, as short parts, and where the context comes from. The longest context that a model can have is not
+// one of them: that is in modelFacts. Nothing is said of what nobody set or measured.
+function limitParts({ configured, loaded, output } = {}) {
+  const number = (value) => value.toLocaleString("en-US");
+  return [loaded && `loaded with ${number(loaded)} tokens`, configured && `limit ${number(configured)} tokens`,
+    output && `writes at most ${number(output)}`].filter(Boolean);
+}
+
 // The list, or the saved server being edited, by its name only: never its address, key or what the form holds now.
 // A new server that is not saved yet is not named.
 function modelScreen(editing) {
@@ -274,5 +327,5 @@ function modelScreen(editing) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { modelScreen };
+  module.exports = { modelScreen, limitParts };
 }

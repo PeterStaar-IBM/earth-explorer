@@ -26,6 +26,7 @@ from earth_explorer import models
 from earth_explorer.analysis_operations import Stage, digest
 from earth_explorer.job_sessions import JobSession, without_images, without_key
 from earth_explorer.jobs import ItemFailed, Jobs
+from earth_explorer.model_limits import Limits, budget, meter, size_of
 from earth_explorer.model_slots import Endpoint
 from earth_explorer.settings import AppError
 from earth_explorer.store.database import now
@@ -87,7 +88,7 @@ class Routes:
     """The models as models.yaml has them now, read again only when the file changed."""
 
     def __init__(self) -> None:
-        self.read: tuple[Any, list[models.Server]] | None = None
+        self.read: tuple[Any, list[models.Server], dict[str, Any]] | None = None
 
     def servers(self) -> list[models.Server]:
         try:
@@ -96,8 +97,13 @@ class Routes:
         except OSError:
             stamp = None
         if self.read is None or self.read[0] != stamp:
-            self.read = (stamp, models.parse_document(models.read_document()[1])[0])
+            document = models.read_document()[1]
+            self.read = (stamp, models.parse_document(document)[0], document)
         return self.read[1]
+
+    def limits(self, server: models.Server, model: str, name: str) -> Limits:
+        self.servers()
+        return models.limits_of(self.read[2], server, model, name)
 
     def find(self, route: Route) -> tuple[models.Server, str]:
         """The server and the model of a route. Raises AppError when it is not the one that was approved."""
@@ -289,7 +295,14 @@ class Caller:
 
     async def post(self, jobs: Jobs, step: Step, server: models.Server, model: str, endpoint: Endpoint,
                    headers: dict[str, str], messages: list[dict[str, Any]], repair: bool) -> Answer:
-        body: dict[str, Any] = {"model": model, "messages": messages, "stream": False, "max_tokens": step.stage.output_tokens}
+        # How the model is loaded can have changed since the last request.
+        await models.read_loaded(jobs.client, server, model)
+        limits, size = self.routes.limits(server, model, step.route.name), size_of(messages)
+        # A repair has the last answer too, so it can be too long where the first request was not.
+        plan = budget(limits, size, meter.correction((server, model)), needed=step.stage.output_tokens)
+        if not plan.possible:
+            raise StepFailed(plan.problem(f"“{step.stage.title}”" + (" with a correction" if repair else ""), step.route.name), "too_large")
+        body: dict[str, Any] = {"model": model, "messages": messages, "stream": False, limits.field: plan.output}
         if step.route.level and models.EFFORTS[step.route.level]:
             body["reasoning_effort"] = models.EFFORTS[step.route.level]
         made: list[int] = []
@@ -347,6 +360,7 @@ class Caller:
                 text = models.split_thinking(said)[1].strip()
                 tokens = [value if type(value := usage.get(name)) is int else None
                           for name in ("prompt_tokens", "completion_tokens")]
+                meter.add((server, model), size, tokens[0])
                 answer = Answer(text, made[0], seconds, *tokens, choice.get("finish_reason") == "length")
             except (ValueError, KeyError, IndexError, TypeError, AttributeError, RecursionError):
                 await settle("invalid", "invalid", status)

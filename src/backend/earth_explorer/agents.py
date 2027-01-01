@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import Any
 
 from earth_explorer import analysis_operations, paths
+from earth_explorer.model_limits import parse_tokens
 from earth_explorer.permissions import EXPORT_TABLES, GRANTS, GROUPS, SAVE_TABLES, Grant, When, advice
 from earth_explorer.settings import AppError, read_yaml, write_yaml
 from earth_explorer.tools import TOOLS
@@ -43,6 +44,8 @@ class Agent:
     thinking: str | None = None
     # The most steps with tools, or None for tool_steps of models.yaml. The smaller of the two counts.
     max_steps: int | None = None
+    # The most tokens of one reply in the chat. It can only lower what the model may write.
+    max_tokens: int | None = None
     # The fields that agents.yaml sets. All others are built in.
     changed: frozenset[str] = frozenset()
 
@@ -98,7 +101,7 @@ def names(value: Any, where: str, known: Mapping[str, Any] | frozenset[str], sta
     return tuple(dict.fromkeys(value))
 
 
-FIELDS = ("instructions", "model", "thinking", "max_steps", "tool_groups", "tools", "exclude_tools", "grants", "operations")
+FIELDS = ("instructions", "model", "thinking", "max_steps", "max_tokens", "tool_groups", "tools", "exclude_tools", "grants", "operations")
 
 
 def changed_agent(base: Agent, settings: Any, where: str) -> Agent:
@@ -133,6 +136,8 @@ def changed_agent(base: Agent, settings: Any, where: str) -> Agent:
         if type(given["max_steps"]) is not int or not 1 <= given["max_steps"] <= MOST_STEPS:
             raise AppError(f"{where}.max_steps must be a whole number from 1 to {MOST_STEPS:,}.")
         changes["max_steps"] = given["max_steps"]
+    if "max_tokens" in given:
+        changes["max_tokens"] = parse_tokens(given["max_tokens"], "max_tokens", where)
     grant: dict[str, Any] = {}
     if "tool_groups" in given:
         grant["groups"] = names(given["tool_groups"], f"{where}.tool_groups", GROUPS, star=True)

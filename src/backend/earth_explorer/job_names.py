@@ -92,9 +92,10 @@ async def ask_model(found: dict[str, Any]) -> str | None:
             {"role": "user", "content": f"Folder or file given: {', '.join(found['roots'])}\n"
                                         f"{found['count']} files: {files}"},
         ]
+        limits = models.limits_of(document, server, model, chosen.name)
         # Little thinking: a name needs none, and a model that thinks long may use up its tokens before it answers.
         # A server that doesn't know reasoning_effort gets the request again without it.
-        body = {"model": model, "messages": messages, "stream": False, "max_tokens": MAX_TOKENS,
+        body = {"model": model, "messages": messages, "stream": False, limits.field: min(MAX_TOKENS, limits.output or MAX_TOKENS),
                 "reasoning_effort": "low"}
         # A question in the chat goes first, and so does what a job asks the same server.
         async with asyncio.timeout(WAIT_SECONDS):

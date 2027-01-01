@@ -214,6 +214,7 @@ function startBackend(root, home = dataHome(root)) {
     saveServer: (original, server) => request("/api/models/save", { original, server }),
     removeServer: (name) => request("/api/models/remove", { name }),
     setThinking: (name, level) => request("/api/models/thinking", { name, level }),
+    setLimits: (name, limits) => request("/api/models/limits", { name, limits }),
     setTask: (task, role, model) => request("/api/models/task", { task, role, model }),
     settings: () => request("/api/settings"),
     saveSettings: (settings) => request("/api/settings/save", { settings }),

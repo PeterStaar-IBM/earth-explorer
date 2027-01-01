@@ -161,7 +161,7 @@ class AgentsTest(unittest.TestCase):
         with self.assertRaisesRegex(AppError, "There is no model Gone"):
             models.change_agent(box, "geo", {"model": "Gone"}, found["revision"], "Gateway", True)
         changed = models.change_agent(box, "geo", {"model": "Gateway", "max_steps": 3}, None, None, False)
-        self.assertEqual((changed["now"], changed["built_in"]["model"]), ({"model": "Gateway", "thinking": None, "max_steps": 3}, "chat"))
+        self.assertEqual((changed["now"], changed["built_in"]["model"]), ({"model": "Gateway", "thinking": None, "max_steps": 3, "max_tokens": None}, "chat"))
         self.assertFalse(self.file.exists())
 
 

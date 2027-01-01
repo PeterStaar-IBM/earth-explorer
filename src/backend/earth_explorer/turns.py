@@ -26,11 +26,16 @@ IMAGE_WAS_SHOWN = "The app showed the image then. Use the tool again to see it a
 
 @dataclass(frozen=True)
 class History:
-    messages: list[dict[str, Any]] = field(default_factory=list)
+    # The messages of each question that is kept, the oldest first.
+    parts: list[list[dict[str, Any]]] = field(default_factory=list)
     # For the system prompt: the tables and documents of answers that are only here in short, and what is not here.
     note: str = ""
     # How many questions were left out, because the user keeps them from this server.
     withheld: int = 0
+
+    @property
+    def messages(self) -> list[dict[str, Any]]:
+        return [message for messages in self.parts for message in messages]
 
 
 def references_of(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -170,4 +175,4 @@ def build(turns: list[dict[str, Any]], box: Toolbox, allowed: Permissions, agent
     if withheld:
         note = "\n".join(filter(None, (note, "Earlier questions of this conversation were answered by a model elsewhere, and the user keeps "
                                              "them from you. If one is needed, ask the user to say it again.")))
-    return History([message for messages, _ in parts for message in messages], note, withheld)
+    return History([messages for messages, _ in parts], note, withheld)

@@ -6,7 +6,7 @@
 
 [Goals](#1-goals-and-examples) · [Baseline](#2-current-behavior-and-review-findings) · [Tools](#3-tool-groups-and-permissions) · [Profiles](#4-agent-profiles-and-session-settings) · [Limits](#5-model-context-and-output-limits) · [Navigation](#6-left-panel-navigation) · [Jobs](#7-background-job-selection-and-approval) · [Implementation](#8-implementation) · [Release checks](#9-release-checks) · [Review decisions](#10-decisions-from-claudes-review) · [Additional findings](#11-additional-findings-and-regression-cases)
 
-**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 4 are done; the other phases are open.
+**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 5 are done; the other phases are open.
 
 ## 1. Goals and examples
 
@@ -502,21 +502,25 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
 ### Phase 5. Apply model limits
 
-- [ ] **05a. Store model configuration and expose resolved limits.** Can start independently.
+- [x] **05a. Store model configuration and expose resolved limits.** Can start independently.
 
     1. Extend [server parsing and saving](../../src/backend/earth_explorer/models.py#L152) and the example YAML for optional `contextWindow` and `maxTokens`. Use server defaults with overrides keyed by the resolved model on multi-model servers. Distinguish unset from invalid. Reject booleans, non-integers and non-positive values.
     2. Add a validated output-field choice for compatible endpoints. Preserve a configured provider’s existing compatible field when no setting is supplied. Return configured, detected and effective values through the Models API and [model-panel.js](../../src/frontend/renderer/panels/model-panel.js). Preserve unknown limits, existing comments and unrelated configuration on edit, removal and rename.
 
     **Verify** — Round-trip existing single-model, multi-model and discovered-server fixtures. Test different overrides on the same host, removing an override, rename, absent values and invalid inputs. Confirm no unconfigured limit is displayed as measured.
 
-- [ ] **05b. Discover loaded context separately from advertised capacity.** Requires 05a.
+    **Done, 1 January 2027** — `contextWindow`, `maxTokens` and `maxTokensField` of a server, and `limits` for single models by their full name, like `thinking`: so also for the servers that the app finds itself. Without a choice the field is `max_completion_tokens` for api.openai.com and `max_tokens` elsewhere. Tests: `test_model_limits.py`.
+
+- [x] **05b. Discover loaded context separately from advertised capacity.** Requires 05a.
 
     1. Extend [model facts](../../src/backend/earth_explorer/models.py#L750) to read the loaded values in §5. Match server, model and loaded instance. Track provenance and invalidate outdated facts on unload, reload, model switch or configuration change.
     2. Compute effective context from known limits. Show the configured and loaded values side by side when different. Retain manual limits when discovery is unavailable. Report missing or ambiguous loaded values without guessing an instance.
 
     **Verify** — Use fixtures for smaller loaded contexts, absent fields, unloaded models, conflicting instances and an unreachable server. Repeat against running Ollama and LM Studio instances and record server versions, observed values and unverified combinations.
 
-- [ ] **06a. Centralize request budgets and output fields.** Requires 05a, 05b, 10a.
+    **Done, 1 January 2027** — Checked with running servers: LM Studio reported the 24,000 and 16,000 that a model was loaded with, and Ollama 0.40.21 its 8,192. Several instances with different contexts are said to be unclear, and none is guessed. Ollama was only tried with one very small model. The LM Studio version is not in its API, so it is not recorded.
+
+- [x] **06a. Centralize request budgets and output fields.** Requires 05a, 05b, 10a.
 
     1. Implement a shared budget calculation using §5. Return the effective input estimate, image allowance, reserve, output ceiling, source of each limit and an actionable explanation when essential input cannot fit. Document the conservative initial ratio and margin using a fixed sample corpus.
     2. Introduce the optional lower chat-profile output cap in validation, editor and effective settings. It can reduce the model allowance. Keep the structured task’s stage budget independent of unrelated chat preferences.
@@ -524,19 +528,25 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — Inspect actual JSON on mock OpenAI and compatible endpoints for chat, preparation, naming, analysis and repair. Check exact fit, one over, small caps, images, missing limits, reasoning settings and a smaller loaded context.
 
-- [ ] **06b. Capture usage and calibrate estimates.** Requires 06a, 07a.
+    **Done, 1 January 2027** — `model_limits.py`. An estimate alone holds no request back: only one that can not fit at the least count is not sent. Without `maxTokens`, the room that is left is sent only when the context was read from a server here: another server can refuse a number above what its model may write. The numbers and how they were measured are in `docs/development.md`. What an image counts for is an assumption. Agents have `max_tokens`.
+
+- [x] **06b. Capture usage and calibrate estimates.** Requires 06a, 07a.
 
     1. Ask streaming endpoints for usage as described in §5. Capture counts separately from text and finish reasons, including a usage-only chunk following a completed choice. Preserve counts from non-streamed calls.
     2. Implement the one-time unsupported-option fallback. Cache the result without recording secrets. Compare estimates and reported input tokens by endpoint and model. Keep text and image assumptions distinguishable. Bound adjustments and retain the original estimate when no trustworthy sample is available.
 
     **Verify** — Test a supporting server, explicit initial rejection, a subsequent cached request, missing usage, a partial response, timeout, 401, 429 and a reset configuration. Count requests and assert no duplicated output, tools or writes.
 
-- [ ] **07b. Trim history and bound every chat step.** Requires 06a, 06b, 10b, 11a.
+    **Done, 1 January 2027** — The count of the server corrects the estimate for that model, in memory. With granite-4.1-3b in LM Studio the next estimate was 5,824 and the count 5,820. Requests with images are not used for it. Tests: `test_model_limits.py`.
+
+- [x] **07b. Trim history and bound every chat step.** Requires 06a, 06b, 10b, 11a.
 
     1. Validate the shape and hard size of incoming data independently of the model context. Apply the agent history rules, then remove oldest whole turns until the aggregate message safeguards and token budget are satisfied. Keep the full visible session log.
     2. Recompute the remaining capacity with the actual system prompt, tool schemas, current exchange, tool results and images before every inference. Keep the current question and all required call/result pairs intact. Explain when even the minimum valid request is too large.
 
     **Verify** — Test a long but trimmable session, irreducible oversized input, multiple calls in one turn, image-heavy results, a switch to a smaller model, restored history and a missing context limit. Inspect request order and prove every tool result has a matching call.
+
+    **Done, 1 January 2027** — Before each step the oldest questions stay out, each with all its steps, and the log says how many. When what a tool found can not fit, the answer ends as incomplete with that reason. Tests: `test_model_limits.py`.
 
 ### Phase 6. Prepare and approve structured jobs
 

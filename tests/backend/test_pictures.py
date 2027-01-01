@@ -206,7 +206,7 @@ class ChatTest(unittest.TestCase):
         async def describe(vision):
             server = models.Server("Gateway", self.URL, None, vision=vision)
             async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
-                return await models.describe(client, server, {})
+                return await models.describe(client, server, {"models": [{"name": server.name}]})
 
         listed = asyncio.run(describe(("m",)))["models"]
         self.assertEqual([(item["id"], item["known"], item["modes"]) for item in listed],

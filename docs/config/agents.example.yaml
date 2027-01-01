@@ -6,6 +6,8 @@ default: general
 
 agents:
   documents:
+    # The most tokens of one reply. It can only lower what the model may write.
+    # max_tokens: 4000
     # Added after the built-in prompt, at most 4,000 characters.
     instructions: "When describing figures, cite the source page when available."
     # The name of a model from models.yaml, or chat for the one that the chat uses.
