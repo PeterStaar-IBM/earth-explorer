@@ -549,7 +549,8 @@ class Toolbox:
         found = {item: await self.dataset(item) for item in dict.fromkeys(wanted)}
         missing = [item for item, dataset in found.items() if not dataset]
         if missing:
-            raise ToolError(f"There is no dataset called {', '.join(missing)}. Search again.")
+            raise ToolError(told(f"There is no dataset called {', '.join(missing)}. Give the asset_id of a table, not its name.",
+                                 When("list_assets", "list_assets has those of the saved tables.")))
         datasets = list(found.values())
         for dataset in datasets:
             report_dataset("shown", dataset["asset"], dataset["version"])
@@ -2013,8 +2014,9 @@ def identified(box: Toolbox, wanted: str) -> list[dict[str, Any]]:
             return []
     match = ID_TEXT.fullmatch(text)
     if not match:
-        raise ToolError("Give an ID such as c43bdddd-5e7a-4658-922d-10217bae6968, its first 8 characters, a reference "
-                        "such as 3f0c1a2b_v1, or a job number such as #3.")
+        raise ToolError(told("Give an ID such as c43bdddd-5e7a-4658-922d-10217bae6968, its first 8 characters, a reference "
+                             "such as 3f0c1a2b_v1, or a job number such as #3.",
+                             When("list_assets", "To find the ID of a document or a table by its name, use list_assets.")))
     start, version = match[1], int(match[2]) if match[2] else None
     span = (start, start + "~")
     found: list[dict[str, Any]] = []

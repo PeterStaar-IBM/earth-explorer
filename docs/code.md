@@ -193,6 +193,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/scripts/check-classes.py` | By hand: the classes of made-up pictures and the types of made-up documents by a model server of yours, compared with what they are, and one document with one agent and with eight |
 | `src/scripts/check-doclang.py` | By hand: compares how two versions of the app or of its packages read every document of a library |
 | `src/scripts/check-agents.py` | By hand: 50 agents on 4 threads with a model server of yours and made-up questions, fewer agents while they run, Stop and Resume |
+| `src/scripts/check-agent-profiles.py` | By hand: asks General, Documents and Geo the same questions about made-up data with a model of yours, and counts requests, tokens and results |
 | `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |
 | `src/scripts/move-legacy-data.sh` | Moves data from before 25 December 2026 aside (see [data.md](data.md)) |
 

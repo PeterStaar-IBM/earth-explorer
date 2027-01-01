@@ -140,3 +140,15 @@ The app has no tokenizer. `model_limits.py` counts one token for three bytes of 
 | Tool definitions | 1.27 | 1.28 | too long for its context of 8,192 |
 
 So the real count can be higher than the estimate, and as low as 0.63 of it (1 / 1.59). That is why an estimate alone never stops a request: one is only held back when half of the estimate, or 0.9 of a corrected one, does not fit. A server that doesn't count gets the uncorrected estimate. What an image counts for was not measured.
+
+## The agents side by side
+
+`src/scripts/check-agent-profiles.py` asks each agent the same seven questions about a made-up document and table, each as its own conversation, with one model server and no other address. On 1 January 2027, with models in LM Studio loaded with a context of 24,000, one run each:
+
+| Agent | Tools | Definitions | granite-4.1-3b: done, tokens in, time | granite-4.1-8b: done, tokens in, time |
+| --- | --- | --- | --- | --- |
+| General | 25 | 29,684 bytes | 3 of 7, 241,259, 24 s | 5 of 7, 222,079, 45 s |
+| Documents | 11 | 15,898 bytes | 2 of 5, 147,293, 18 s | 3 of 5, 201,255, 60 s |
+| Geo | 17 | 17,327 bytes | 4 of 5, 135,699, 17 s | 4 of 5, 123,768, 30 s |
+
+"Done" counts only questions that the agent has tools for. The models are small, and one run says little about how good an agent is: in an earlier run General did 4 of 7 with both, and Documents used 131,354 tokens with the larger model. What holds in each run is that Documents and Geo send about half of the definitions, and fewer tokens in all than General. No call of a tool that wasn't offered did anything. Most failed calls gave the name of a table where its ID is needed; the answers to those now say where the ID is.
