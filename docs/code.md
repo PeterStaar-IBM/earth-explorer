@@ -126,6 +126,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0024_document_edits.sql` | Versions that were made by changing an earlier one, and what changed |
 | `src/backend/earth_explorer/store/migrations/0025_heading_levels.sql` | The levels of headings among these changes |
 | `src/backend/earth_explorer/store/migrations/0026_picture_classes.sql` | The classes of pictures among these changes |
+| `src/backend/earth_explorer/store/migrations/0027_analysis_plans.sql` | What the overview of an analysis job compared with the limits of its models |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`

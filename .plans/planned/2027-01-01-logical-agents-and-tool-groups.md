@@ -6,7 +6,7 @@
 
 [Goals](#1-goals-and-examples) · [Baseline](#2-current-behavior-and-review-findings) · [Tools](#3-tool-groups-and-permissions) · [Profiles](#4-agent-profiles-and-session-settings) · [Limits](#5-model-context-and-output-limits) · [Navigation](#6-left-panel-navigation) · [Jobs](#7-background-job-selection-and-approval) · [Implementation](#8-implementation) · [Release checks](#9-release-checks) · [Review decisions](#10-decisions-from-claudes-review) · [Additional findings](#11-additional-findings-and-regression-cases)
 
-**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 6 are done; the other phases are open.
+**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 7 are done; the other phases are open.
 
 ## 1. Goals and examples
 
@@ -590,13 +590,27 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
 ### Phase 7. Verify the first release
 
-- [ ] **19. Run release checks and record the decision.** Requires 04, 07b, 12b, 15, 18.
+- [x] **19. Run release checks and record the decision.** Requires 04, 07b, 12b, 15, 18.
 
     1. Run the focused suites and full test command in §9 with local stand-ins and a disposable data home. Complete the Electron workflows, migration and restoration checks. Keep live-provider trials separate and label any untested provider behavior.
     2. Compare General, Documents and Geo on the same model and prompts. Record definitions, payload bytes, estimated and reported tokens, actual calls, denied calls, tasks completed, elapsed time and writes. Compare General with §2 and explain material regressions.
     3. Confirm the default installation opens in General and selecting Documents or Geo is deliberate. Resolve failed permission, integrity, approval, navigation and recovery checks before release. Record evidence per scenario. Keep later exploratory work outside this release.
 
     **Verify** — Every first-release row in §9 has supporting evidence before declaring readiness. If a check cannot be run, record the gap and its impact on the release decision. No release switch or autonomous executor is required for existing installations.
+
+    **Done, 1 January 2027** — Evidence for each row of §9:
+
+      - **Existing installation:** the catalogue of this computer, as a copy, went from migration 26 to 27 with no other table changed, and all 17 jobs read. `test_store.py`, `session-restore.test.js`.
+      - **Permissions and hints:** `test_permissions.py`, `test_chat_ends.py`, `tests/integration/tools.test.js`, and no tool that was not offered did anything with the two real models.
+      - **`/agents`, isolation, Documents to Geo, destination change:** the Electron runs of phases 2 and 3, `test_agents.py`, `test_turns.py`, `tests/integration/models.test.js`. The server elsewhere was a stand-in.
+      - **Document integrity:** the suites of the operations, with made-up documents and a stand-in model. Not run again with a real model, as their prompts did not change.
+      - **Interrupted responses:** `test_chat_ends.py`.
+      - **Model limits:** `test_model_limits.py`, `test_analysis_plan.py`, and a chat in Electron with granite-4.1-3b loaded with 16,000 tokens.
+      - **Navigation:** the Electron runs of phase 4, `test_navigation.py`, `navigator.test.js`.
+      - **Waiting jobs:** `test_analysis_plan.py`, `test_analysis_jobs.py`, and the Electron run of phase 6.
+      - **Quality and cost:** `check-agent-profiles.py`, with the results in `docs/development.md`. §2 had no tokens or tasks to compare with. The definitions of General are 29,684 bytes there without the job operations, and 36,134 in §2 with all ten.
+
+    Gaps: no model of OpenAI or another paid server was tried, Ollama was only tried with one very small model, and no image went to a real model. Those parts rest on stand-ins. They hold nothing back for existing installations, as General stays the default and a limit only counts when somebody sets it or a server reports it. Decision: ready.
 
 ### Phase 8. Adapt document windows
 
