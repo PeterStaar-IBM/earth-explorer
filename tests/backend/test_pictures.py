@@ -97,7 +97,7 @@ class PictureTest(unittest.TestCase):
 class FakeToolbox:
     """A read_document that gives a picture."""
 
-    def permissions(self, **_options):
+    def permissions(self, *_grant, **_options):
         return Permissions(frozenset({"read_document"}))
 
     def refusal(self, *_call):

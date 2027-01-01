@@ -661,13 +661,20 @@ async def chat(request: Request, payload: dict[str, Any]) -> StreamingResponse:
     events = models.chat(
         request.app.state.client, request.app.state.toolbox, name, payload.get("messages"), payload.get("screen"),
         session if isinstance(session, str) else None, request_id if isinstance(request_id, str) else None,
+        payload.get("agent"), payload.get("turns"), payload.get("forward") is True,
     )
     return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
 
 
+@app.post("/api/chat/destination")
+def chat_destination(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    return {"result": models.destination(request.app.state.toolbox, payload.get("agent"), str(payload.get("model") or ""),
+                                         payload.get("earlier") or [])}
+
+
 @app.post("/api/models/prepare")
 async def prepare_model(request: Request, payload: dict[str, Any]) -> StreamingResponse:
-    events = models.prepare(request.app.state.client, request.app.state.toolbox, str(payload.get("name") or ""))
+    events = models.prepare(request.app.state.client, request.app.state.toolbox, str(payload.get("name") or ""), payload.get("agent"))
     return StreamingResponse(models.json_lines(events), media_type="application/x-ndjson")
 
 # The session logs. Electron sends the entries of each session in order.

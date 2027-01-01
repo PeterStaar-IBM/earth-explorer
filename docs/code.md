@@ -35,6 +35,12 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/screen_context.py` | What is open left of the chat: checks the payload of each view, looks its references up exactly, and writes the note for the model and the `screen` entry of the session log |
 | `src/backend/earth_explorer/services.py` | The online services and `services.yaml` |
 | `src/backend/earth_explorer/permissions.py` | What one question may do: the groups of tools, what some of their arguments need, and advice that is only given to who may use the tools it names |
+| `src/backend/earth_explorer/agents.py` | The agents of the chat: what is built in, and what `agents.yaml` changes of it |
+| `src/backend/earth_explorer/prompts/common.v1.md` | What every agent is told. A line that starts with names of tools in brackets is only for who has them |
+| `src/backend/earth_explorer/prompts/general.v1.md` | The prompt of General |
+| `src/backend/earth_explorer/prompts/documents.v1.md` | The prompt of Documents |
+| `src/backend/earth_explorer/prompts/geo.v1.md` | The prompt of Geo |
+| `src/backend/earth_explorer/turns.py` | What the next request gets of the earlier questions: every step, only the answer, or nothing |
 | `src/backend/earth_explorer/tools.py` | The tools for chat models |
 | `src/backend/earth_explorer/trace.py` | Reports the requests to services, for the session log |
 | `src/backend/earth_explorer/assets.py` | Saves and reads tables and documents, so that a crash never leaves half a version; the trash |

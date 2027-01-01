@@ -138,7 +138,9 @@ models:
   const ask = (model, content, onEvent, signal) =>
     backend.chat(model, [{ role: "user", content }], onEvent, null, signal);
   const events = [];
-  assert.deepEqual(await ask("Gateway", "hi", (event) => events.push(event)), { messages: [{ role: "assistant", content: "Héllo" }], status: "complete" });
+  const { turn, ...answer } = await ask("Gateway", "hi", (event) => events.push(event));
+  assert.deepEqual(answer, { messages: [{ role: "assistant", content: "Héllo" }], status: "complete" });
+  assert.deepEqual([turn.agent, turn.model, turn.question, turn.answer, turn.references], ["general", "Gateway", "hi", "Héllo", []]);
   assert.deepEqual(events, [
     { thinking: "Hm" }, { thinking: "So." }, { text: "Hé" }, { text: "llo" },
   ]);
@@ -167,7 +169,7 @@ models:
   loads.length = 0;
   chats.length = 0;
   const prepared = [];
-  await backend.prepare("Local/large", (entry) => prepared.push(entry.type));
+  await backend.prepare("Local/large", "general", (entry) => prepared.push(entry.type));
   assert.deepEqual(prepared, ["system", "model_load", "warm_up", "warm_up"]);
   assert.deepEqual(loads, [{ model: "large", keep_alive: "30m" }]);
   await ask("Local/large", "hi");
@@ -182,7 +184,7 @@ models:
   // Other servers only report the prompt, because requests may cost money.
   chats.length = 0;
   prepared.length = 0;
-  await backend.prepare("Gateway", (entry) => prepared.push(entry.type));
+  await backend.prepare("Gateway", "general", (entry) => prepared.push(entry.type));
   assert.deepEqual([prepared, chats.length], [["system"], 0]);
   await assert.rejects(backend.prepare("Gone"), /no longer available/);
   await backend.saveServer(null, { name: "Studio", url: `${host}/studio/v1` });

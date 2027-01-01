@@ -2,7 +2,7 @@
 // Sessions that aren't on screen keep working, and are up to date when they are shown again.
 function createConversation({
   id, title = null, started = false, call, debug, onChange, onMap, onTable, onDocument, onChart, onCollection,
-  onLibraryChanged, onContinue, onJobCard, onShowJob, home = () => "", screen = () => null,
+  onLibraryChanged, onContinue, onJobCard, onShowJob, home = () => "", screen = () => null, agent = null,
 }) {
   const element = document.createElement("section");
   element.className = "chat-log";
@@ -10,7 +10,7 @@ function createConversation({
   element.setAttribute("aria-live", "polite");
   element.hidden = true;
 
-  // One list of messages for each question.
+  // Each question with its answer, as the backend made them (session-restore.js).
   let turns = [];
   let latestAnswer = 0;
   let latestSearch = 0;
@@ -30,6 +30,13 @@ function createConversation({
     // Where the globe was when this session was last on screen. Null after the map changed.
     camera: null,
     draft: "",
+    // Who answers the next question: general, documents or geo.
+    agent: agent ?? GENERAL_AGENT,
+    // Whether the earlier questions may go to another server, by its destination: true, or false for never.
+    forward: new Map(),
+    setAgent, askToForward,
+    // Where each earlier question was answered, or null when that is not known.
+    destinations: () => turns.map(({ destination }) => destination ?? null),
     addBubble, addMessage, ask, stop, beginSearch, setStatus, changeMap, record, restore,
     show() {
       element.hidden = false;
@@ -54,6 +61,13 @@ function createConversation({
     conversation.updated = Date.now();
     const saved = conversation.started ? call("logEntry", id, entry, data) : call("holdEntry", id, entry);
     return saved.catch((error) => debug(`Could not save to the session log: ${error.message}`, "error"));
+  }
+
+  // The choice is saved at once, also when no question follows.
+  function setAgent(chosen) {
+    conversation.agent = chosen;
+    record({ type: "agent", agent: chosen });
+    onChange(conversation);
   }
 
   function setStatus(text) {
@@ -101,7 +115,8 @@ function createConversation({
   }
 
   // An answer stopped at the most steps with tools: a button lets it go on, with as many steps again.
-  function addContinue(steps) {
+  // It belongs to its own agent and question, whatever was chosen or asked since.
+  function addContinue(steps, by, asked) {
     const note = document.createElement("div");
     note.className = "msg continue-answer";
     const button = document.createElement("button");
@@ -111,10 +126,40 @@ function createConversation({
     button.title = `Let the model go on, with up to ${steps} more steps with tools`;
     button.addEventListener("click", () => {
       button.disabled = true;
-      onContinue?.();
+      onContinue?.({ agent: by, text: turns.length && turns.at(-1).question !== asked ? continueText(asked) : continueText() });
     });
     note.append(button);
     element.append(note);
+  }
+
+  // Before the first question to another server: what would go along, and the choice. then asks the question.
+  function askToForward({ destination, server, model, elsewhere }, then) {
+    stop();
+    const current = latestAnswer;
+    const box = document.createElement("div");
+    box.className = "msg bot forward-question";
+    const several = elsewhere === 1 ? "1 earlier question of this session, its answer and what it saved" : `${elsewhere} earlier questions of this session, their answers and what they saved`;
+    const text = `${model} runs at ${server} (${destination}). Should it get ${several}? They were answered elsewhere.`;
+    const actions = document.createElement("p");
+    box.append(text, actions);
+    for (const [label, forward, done] of [["Send them along", true, "They go along."], ["Ask without them", false, "They stay where they are."]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.className = forward ? "" : "secondary";
+      button.addEventListener("click", () => {
+        conversation.forward.set(destination, forward);
+        actions.replaceChildren(done);
+        record({ type: "app", text: `${text} ${done}` });
+        // A newer question took the place of this one.
+        if (current === latestAnswer) {
+          then();
+        }
+      });
+      actions.append(button, " ");
+    }
+    element.append(box);
+    element.scrollTop = element.scrollHeight;
   }
 
   function addMessage(text, role = "bot") {
@@ -423,7 +468,8 @@ function createConversation({
     onMap(conversation, event);
   }
 
-  async function ask(text, model, loading) {
+  // destination: where the question goes, from the backend, to know whether earlier ones may go along.
+  async function ask(text, model, loading, { agent: by = conversation.agent, destination = null, screen: seen = screen() } = {}) {
     stop();
     const current = latestAnswer;
     const question = { role: "user", content: text };
@@ -491,7 +537,7 @@ function createConversation({
         // The titles and metadata that the model changed are saved now: an open document shows them.
         onLibraryChanged?.();
       } else if (event.stopped) {
-        updateChat(() => addContinue(event.stopped.steps));
+        updateChat(() => addContinue(event.stopped.steps, by, text));
       } else {
         // The main process saves this in the session log.
         changeMap(event);
@@ -501,14 +547,15 @@ function createConversation({
     conversation.answering = true;
     setStatus(loading ? `Loading ${model} into memory…` : `Waiting for ${model}…`);
     try {
-      const { messages, status = "complete" } = await call("chat", id, model, [...turns.flat(), question], screen(), (event) => {
+      const about = { agent: by, turns, forward: conversation.forward.get(destination) === true };
+      const { messages, status = "complete", turn } = await call("chat", id, model, [question], seen, (event) => {
         if (current === latestAnswer) {
           handle(event);
         }
-      });
+      }, about);
       // The model does not remember an answer that broke off: the chat says so below it.
       if (current === latestAnswer && status === "complete") {
-        turns = [...turns, [question, ...messages]].slice(-MAX_TURNS);
+        turns = [...turns, { ...turn, question: text, messages }].slice(-MAX_TURNS);
       }
     } catch (error) {
       if (current === latestAnswer) {
@@ -531,10 +578,17 @@ function createConversation({
   // Shows a saved session again, without asking the model or searching.
   function restore(entries) {
     turns = restoreTurns(entries);
+    conversation.agent = restoreAgent(entries);
     const steps = new Map();
+    // Who gave the answer that an entry is part of, and what was asked.
+    let asked = "";
+    const answeredBy = (index) => entries.slice(index).find(({ type }) => type === "finished")?.agent ?? GENERAL_AGENT;
     // An answer is saved in parts if something was typed meanwhile.
     let bubble = null;
-    for (const entry of entries) {
+    for (const [index, entry] of entries.entries()) {
+      if (entry.type === "user" && !entry.text.startsWith("/")) {
+        asked = entry.text;
+      }
       if (entry.type === "model_request" || entry.type === "tool_call") {
         bubble = null;
       }
@@ -550,7 +604,7 @@ function createConversation({
         steps.get(entry.id)?.addChart(entry.chart);
       } else if (entry.type === "stopped") {
         bubble = null;
-        addContinue(entry.steps);
+        addContinue(entry.steps, answeredBy(index), asked);
       } else if (entry.type === "tool_result") {
         steps.get(entry.id)?.finish(entry.summary, entry.ok, entry.output, true, entry.shown);
       } else if (entry.type === "tool") {

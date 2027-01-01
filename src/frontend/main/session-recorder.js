@@ -56,7 +56,8 @@ function createSessionRecorder(log) {
     }
   }
 
-  function startAnswer(model) {
+  // agent: who answers. The end of the answer says it, for when the session is opened again.
+  function startAnswer(model, agent) {
     const started = Date.now();
     const tools = new Map();
     // The thinking or text that is arriving.
@@ -128,7 +129,8 @@ function createSessionRecorder(log) {
       },
       // Saves what has arrived so far, so that something else can follow it.
       flush: finishPart,
-      finish(status, error) {
+      // turn: what the backend says of a whole answer: where it was made, and the tables and documents it used.
+      finish(status, error, turn = {}) {
         if (finished) {
           return;
         }
@@ -137,7 +139,8 @@ function createSessionRecorder(log) {
           finishTool(id, { ok: false, summary: "Stopped" });
         }
         finished = true;
-        write({ type: "finished", status, model, seconds: secondsSince(started), error });
+        const { destination, references } = turn;
+        write({ type: "finished", status, model: turn.model ?? model, agent: turn.agent ?? agent, destination, references, seconds: secondsSince(started), error });
       },
     };
   }

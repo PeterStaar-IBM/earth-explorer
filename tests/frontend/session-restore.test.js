@@ -17,19 +17,18 @@ test("a saved session gives the model back its memory", () => {
     { type: "user", text: "Lyon?" }, { type: "finished", status: "stopped" }, ...answer("A city."),
     { type: "user", text: "old" }, { type: "model", status: "complete", text: "Old answer" },
   ];
-  assert.deepEqual(restoreTurns(entries), [
-    [
-      { role: "user", content: "wells" },
-      { role: "assistant", content: "Searching now.", tool_calls: [
-        { id: "a", type: "function", function: { name: "find", arguments: '{"area":"Texas"}' } }] },
-      { role: "tool", tool_call_id: "a", content: '{"found":2}' },
-      { role: "assistant", content: "Two." },
-    ],
-    [{ role: "user", content: "Lyon?" }, { role: "assistant", content: "A city." }],
-    [{ role: "user", content: "old" }, { role: "assistant", content: "Old answer" }],
+  const turns = restoreTurns(entries);
+  assert.deepEqual(turns.map(({ question, answer }) => [question, answer]), [["wells", "Two."], ["Lyon?", "A city."], ["old", "Old answer"]]);
+  assert.deepEqual(turns[0].messages, [
+    { role: "assistant", content: "Searching now.", tool_calls: [
+      { id: "a", type: "function", function: { name: "find", arguments: '{"area":"Texas"}' } }] },
+    { role: "tool", tool_call_id: "a", content: '{"found":2}' },
+    { role: "assistant", content: "Two." },
   ]);
+  // It is not known who answered, or where: nothing is made up.
+  assert.deepEqual([turns[0].agent, turns[0].destination, turns[0].references, turns[2].destination], [null, null, [], null]);
   const many = Array.from({ length: 15 }, (_, index) => [{ type: "user", text: `q${index}` }, ...answer("ok")]).flat();
-  assert.deepEqual([restoreTurns(many).length, restoreTurns(many).at(-1)[0].content], [MAX_TURNS, "q14"]);
+  assert.deepEqual([restoreTurns(many).length, restoreTurns(many).at(-1).question], [MAX_TURNS, "q14"]);
 });
 
 test("a saved session shows its last map again", async () => {

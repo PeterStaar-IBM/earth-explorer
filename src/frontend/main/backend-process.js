@@ -179,7 +179,7 @@ function startBackend(root, home = dataHome(root)) {
 
   // The result has the new messages and a status: complete, or incomplete for an answer that broke off. screen: what is open left of the chat (docs/api.md), such as
   // { v: 1, view: "library", mode: "document", status: "ready", document: "3f0c1a2b_v1" }, or null.
-  // question: { session, request_id }, from the main process, which knows the session of the window. A job that the
+  // question: { session, request_id, agent, turns, forward }, from the main process, which knows the session of the window. A job that the
   // model prepares belongs to them, so that the same question makes it once.
   function chat(model, messages, onEvent, onTrace, stopSignal = signal, screen = null, question = {}) {
     return stream("/api/chat", { model, messages, ...(screen ? { screen } : {}), ...question }, stopSignal, onEvent, onTrace);
@@ -188,10 +188,10 @@ function startBackend(root, home = dataHome(root)) {
   let currentPreparation = null;
 
   // Loads a model, so that its first answer is faster. Choosing another model stops this.
-  function prepare(name, onTrace) {
+  function prepare(name, agent, onTrace) {
     currentPreparation?.abort(new Error("Another model was chosen."));
     currentPreparation = new AbortController();
-    return stream("/api/models/prepare", { name }, currentPreparation.signal, null, onTrace);
+    return stream("/api/models/prepare", { name, agent }, currentPreparation.signal, null, onTrace);
   }
 
   return {
@@ -204,6 +204,7 @@ function startBackend(root, home = dataHome(root)) {
     },
     geocode: (query, onTrace) => request("/api/query", { action: "geocode", q: query }, onTrace),
     models: () => request("/api/models"),
+    chatDestination: (agent, model, earlier) => request("/api/chat/destination", { agent, model, earlier }),
     saveServer: (original, server) => request("/api/models/save", { original, server }),
     removeServer: (name) => request("/api/models/remove", { name }),
     setThinking: (name, level) => request("/api/models/thinking", { name, level }),

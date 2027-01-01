@@ -2,6 +2,7 @@
 
 A hint names a tool, so it is only given to a model that may use that tool: write it with When. Facts need no When."""
 
+import re
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -143,6 +144,18 @@ def rendered(value: Any, permissions: Permissions | None, between: str = " ") ->
     if isinstance(value, list):
         return [rendered(item, permissions) for item in value]
     return value
+
+
+NEEDS = re.compile(r"^(- )?\[([a-z_]+(?:\.[a-z_]+)?(?:, [a-z_]+(?:\.[a-z_]+)?)*)\] ")
+
+
+def advice(text: str) -> tuple[str | When, ...]:
+    """The lines of a prompt file. A line that starts with [query_tables, show_markers] is only for who may use both."""
+    lines: list[str | When] = []
+    for line in text.strip().splitlines():
+        needs = NEEDS.match(line)
+        lines.append(When(tuple(needs[2].split(", ")), (needs[1] or "") + line[needs.end():]) if needs else line)
+    return tuple(lines)
 
 
 def told(*parts: str | When) -> str:

@@ -28,8 +28,9 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/models/use` | `{"name": <model or null>}` | Uses a model, or none |
 | `POST /api/models/thinking` | `{"name": …, "level": …}` | Sets how much a model thinks |
 | `POST /api/models/task` | `{"task": "default" or a task, "role": null or a part, "model": <model, "chat" or null>}` | Chooses the model of a task; null takes the choice away |
-| `POST /api/models/prepare` | `{"name": …}` | Loads the model and lets it read the system prompt. Streams JSON lines |
-| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"v": 1, "view": "library", "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}}` (`screen` is optional: what is open left of the chat, see [below](#what-is-open-left-of-the-chat)). Also `session` and `request_id`, a UUID for this question, both from the main process: a job that the model prepares belongs to them | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, `library` when the titles or metadata that the model changed are saved, and the end: the new `messages` and a `status`. `complete`: they belong in the next request. `incomplete`, with a `reason` such as `length`, `content_filter` or `disconnected`: the reply broke off, its tool calls did not run, no title or metadata was saved, and the next request leaves it out |
+| `POST /api/models/prepare` | `{"name": …, "agent": "general"}` | Loads the model of the agent, or else the one in `name`, and lets it read the system prompt. Streams JSON lines |
+| `POST /api/chat/destination` | `{"agent": …, "model": …, "earlier": [<the destination of each turn, or null>]}` | Where the next question goes: `agent`, `model`, `server`, `destination` and `local` (its models run on this computer), and `elsewhere`: how many earlier questions would go there for the first time. It is 0 for a local one |
+| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"v": 1, "view": "library", "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}}` (`screen` is optional: what is open left of the chat, see [below](#what-is-open-left-of-the-chat)). Also `session` and `request_id`, a UUID for this question, both from the main process: a job that the model prepares belongs to them. `agent`, `turns` and `forward`: see [below](#the-earlier-questions) | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, `library` when the titles or metadata that the model changed are saved, and the end: the new `messages`, a `status` and the `turn`. `complete`: the turn belongs in the next request. `incomplete`, with a `reason` such as `length`, `content_filter` or `disconnected`: the reply broke off, its tool calls did not run, no title or metadata was saved, and the next request leaves it out |
 
 ### Settings
 
@@ -135,6 +136,24 @@ A collection is named by its whole id, its name (case not counted) or the first 
 | `POST /api/sessions/data` | `{"file": …, "name": …}` | The large data of an entry, as text |
 | `POST /api/sessions/show` | `{"file": …, "name": …}` | The large data of an entry, for the globe |
 
+### The earlier questions
+
+`agent` is who answers: `general` (also without it), `documents` or `geo`. `turns` has the earlier questions of the session, oldest first, each as the `turn` of its answer with its `messages`:
+
+```json
+{"agent": "documents", "model": "Gateway", "destination": "gateway.example.com:443", "status": "complete",
+ "question": "Extract the survey locations into a table.", "answer": "I saved 42 survey locations.",
+ "references": [{"kind": "table", "asset": "12345678_v2", "purpose": "saved"}], "messages": [...]}
+```
+
+The backend decides what the model gets of them:
+
+- **Every step,** with the tool calls and results, when the same agent goes on at the same `destination` and may still use those tools.
+- **The question and the answer** in all other cases, also for a turn from before there were agents. The system prompt then names the tables and documents in `references` that are still there and that this agent can use. They come from the tools, never from the text of a model.
+- **Nothing** of a turn with another `destination`, unless `forward` is true or the models of the new one run on this computer.
+
+The oldest turns are left out first when the conversation is too long.
+
 ### What is open left of the chat
 
 `screen` in `POST /api/chat` says what the view left of the chat shows when the question is asked. The window takes it once for each question (`src/frontend/renderer/screen-context.js`); every step of that answer uses it, and a view opened later is for the next question. The backend checks it and looks it up (`src/backend/earth_explorer/screen_context.py`), and the model gets one note, such as *the user is viewing the collection "ocr-models" (collection_id 594f977b-…, 27 documents, 0 tables)*.
@@ -176,12 +195,13 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:setTask` | `setTask(task, role, model)` | `POST /api/models/task` |
 | `backend:settings` | `settings()` | `GET /api/settings` |
 | `backend:saveSettings` | `saveSettings(settings)` | `POST /api/settings/save` |
-| `backend:prepare` | `prepare(session, name)` | `POST /api/models/prepare`, written to the session log |
+| `backend:chatDestination` | `chatDestination(agent, model, earlier)` | `POST /api/chat/destination` |
+| `backend:prepare` | `prepare(session, name, agent)` | `POST /api/models/prepare`, written to the session log |
 | `backend:services` | `services()` | `GET /api/services` |
 | `backend:saveService` | `saveService(id, changes)` | `POST /api/services/save` |
 | `backend:tools` | `tools()` | `GET /api/tools` |
 | `backend:saveTool` | `saveTool(name, enabled)` | `POST /api/tools/save` |
-| `backend:chat` | `chat(session, model, messages, screen, onEvent)` | `POST /api/chat`. Each event comes to `onEvent` on the `chat-event` channel, and is written to the session log |
+| `backend:chat` | `chat(session, model, messages, screen, onEvent, about)`, with `about`: `{agent, turns, forward}` | `POST /api/chat`. Each event comes to `onEvent` on the `chat-event` channel, and is written to the session log |
 | `backend:stopChat` | `stopChat(session)` | Stops the answer of a session |
 | `backend:assetMarkers` | `assetMarkers(assets, selection)` | `POST /api/assets/markers` |
 | `backend:assetRows` | `assetRows(page)` | `POST /api/assets/rows` |

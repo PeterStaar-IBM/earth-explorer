@@ -4,8 +4,6 @@ const STARTING_MESSAGE = "Starting the geocoding service…";
 const HOME_VIEW = { longitude: 0, latitude: 15, height: 22_000_000 };
 const MAX_CAMERA_HEIGHT = 50_000_000;
 const MAX_LOG_LINES = 300;
-// What Continue asks, after an answer stopped at the most steps with tools.
-const CONTINUE_TEXT = "Go on where you stopped.";
 const debugEl = document.getElementById("diagnostics-view");
 const fatalEl = document.getElementById("fatal-error");
 
@@ -403,11 +401,12 @@ async function boot() {
     const session = createConversation({
       ...options, call, debug, onChange: updateSession, onMap: changeMap, onTable: openTable, onDocument: openDocument, onChart: showChartRows,
       onCollection: (wanted) => openCollection(wanted), onLibraryChanged: () => refreshLibrary(),
-      // An answer that stopped at the most steps with tools goes on, as if the user had asked it to.
-      onContinue: () => {
+      // An answer that stopped at the most steps with tools goes on with its own agent, as if the user had asked it
+      // to. The next question is for the chosen agent again.
+      onContinue: ({ agent, text }) => {
         if (!chatInput.disabled) {
-          chatInput.value = CONTINUE_TEXT;
-          chatForm.requestSubmit();
+          addMessage(text, "user");
+          ask(text, agent).catch(showError);
         }
       },
       onJobCard: (conversation, bubble, number, restored) => {
@@ -573,7 +572,7 @@ async function boot() {
     drawModelLabel();
     const started = performance.now();
     try {
-      await call("prepare", active.id, name);
+      await call("prepare", active.id, name, active.agent);
       debug(`${name} was ready after ${((performance.now() - started) / 1000).toFixed(1)} s`);
     } catch (error) {
       debug(`Could not prepare ${name}: ${error.message}`, "error");
@@ -976,8 +975,23 @@ async function boot() {
     }
   }
 
-  function ask(text) {
-    return active.ask(text, activeModel, preparing === activeModel);
+  // Asks the agent of the session, or the one that is named. Before earlier questions go to a server that they were
+  // not answered at, the user decides.
+  async function ask(text, agent = active.agent) {
+    const session = active;
+    const screen = whatIsOnScreen();
+    session.stop();
+    const isWanted = session.beginSearch();
+    const to = await call("chatDestination", agent, activeModel, session.destinations());
+    if (!isWanted()) {
+      return;
+    }
+    const send = () => session.ask(text, to.model, preparing === to.model, { agent, destination: to.destination, screen });
+    if (to.elsewhere && !session.forward.has(to.destination)) {
+      session.askToForward(to, send);
+      return;
+    }
+    await send();
   }
 
   const actions = {

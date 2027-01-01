@@ -6,7 +6,7 @@
 
 [Goals](#1-goals-and-examples) · [Baseline](#2-current-behavior-and-review-findings) · [Tools](#3-tool-groups-and-permissions) · [Profiles](#4-agent-profiles-and-session-settings) · [Limits](#5-model-context-and-output-limits) · [Navigation](#6-left-panel-navigation) · [Jobs](#7-background-job-selection-and-approval) · [Implementation](#8-implementation) · [Release checks](#9-release-checks) · [Review decisions](#10-decisions-from-claudes-review) · [Additional findings](#11-additional-findings-and-regression-cases)
 
-**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 and 1 are done; the other phases are open.
+**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 2 are done; the other phases are open.
 
 ## 1. Goals and examples
 
@@ -395,7 +395,7 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
 ### Phase 2. Resolve agents and preserve context
 
-- [ ] **09. Define and validate the three profiles.** Requires 02b, 03b.
+- [x] **09. Define and validate the three profiles.** Requires 02b, 03b.
 
     1. Add `agents.py`, versioned prompts under `src/backend/earth_explorer/prompts/` and `docs/config/agents.example.yaml`. Use the data-home path helper and existing YAML practices. Keep stable IDs and separate user-editable instructions from built-in instructions.
     2. Implement §4 inheritance, explicit empty lists, inclusion and exclusion precedence, optional operations, argument grants, thinking support and the smaller step limit. Leave token caps for phase 5. Resolve missing overrides from built-ins and return actionable field errors for invalid stored values.
@@ -403,7 +403,9 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — Cover missing files, missing profiles in partial YAML, invalid IDs, unavailable model references, excessive instructions, invalid defaults, explicit empty tool sets and conflicting overrides. Confirm Documents can use tables and proposals without web, Wikidata or geo tools under the built-in policy.
 
-- [ ] **10a. Resolve each question once on the backend.** Requires 09, 07a.
+    **Done, 1 January 2027** — `agents.py`, the prompts and `agents.example.yaml`. Settings besides those of §4: `tools`, `exclude_tools`, `grants` and `operations`. The same tool in `tools` and `exclude_tools` is an error. The group `navigation` comes with step 15, and is not valid before. Tests: `test_agents.py`.
+
+- [x] **10a. Resolve each question once on the backend.** Requires 09, 07a.
 
     1. Extend `/api/chat` and `/api/models/prepare` in [main.py](../../src/backend/earth_explorer/main.py) with the profile ID. Accept identifiers and validated inputs from the app. Resolve instructions, permissions, actual model, thinking, step budget and service destination in the backend. Use General for compatible legacy calls.
     2. Keep the resolved state on [Question](../../src/backend/earth_explorer/tools.py#L83) or a per-question value it owns. Leave the shared toolbox free of session state. Build the system prompt from common and role-specific instructions, the saved user addition, date and validated screen note.
@@ -411,7 +413,9 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — Interleave two sessions using different profiles on the same model. Inspect distinct request messages, tools, arguments and step limits. Change settings during one reply and confirm the next question sees the new profile while the running reply keeps its original permissions subject to revocations.
 
-- [ ] **10b. Preserve turn boundaries and share only permitted context.** Requires 10a.
+    **Done, 1 January 2027** — `models.find_answerer` resolves the agent once. Advice in the prompt is only for tools that the agent has, and it names another agent only if that one can do more now. A thinking level that the model doesn't have is a `problem` for the panel, and the level of the chat is used. Tests: `test_turns.py`.
+
+- [x] **10b. Preserve turn boundaries and share only permitted context.** Requires 10a.
 
     1. Replace early `turns.flat()` in [conversation.js](../../src/frontend/renderer/conversation.js#L504) with structured turns and a common history builder. Extend the backend chat contract to validate bounded turn data and form the permitted model history before flattening. Keep a compatibility reader for older messages.
     2. Capture the original question, profile, model destination, final text, outcome and typed resource references from successful backend results. Keep tool calls, results, image notices and display-only events separately identifiable. Do not derive trusted references by parsing assistant prose.
@@ -420,13 +424,17 @@ For each change, reproduce the case with a focused test, implement the smallest 
 
     **Verify** — Use a Documents answer that omits a table ID. Inspect the next Geo request for the permitted version and the absence of raw results, intermediate text and image placeholders. Test two candidate tables, an inaccessible version, a model without tools and a changed destination.
 
-- [ ] **11a. Persist profile selection and reconstruct the same history.** Requires 10b.
+    **Done, 1 January 2027** — `turns.py` builds the history. References come from the reports of the tools. A turn with another destination is left out until the user says otherwise; the chat asks once for each server and session, and not for models on this computer. The same agent at another server gets only the answers. The note of a picture is not a question any more. Tests: `test_turns.py`, `conversation-screen.test.js`.
+
+- [x] **11a. Persist profile selection and reconstruct the same history.** Requires 10b.
 
     1. Thread the session’s selected ID and each turn’s actual ID through [preload.js](../../src/frontend/main/preload.js), the backend client, [main.js](../../src/frontend/main/main.js#L100), recorder and conversation. Record selection changes independently of answer completion and associate turn data with its original question.
     2. Extend [session-restore.js](../../src/frontend/renderer/session-restore.js#L7) to read new events and historical formats. Reuse the 10b builder with the same history limit. Restore the selected ID from its last selection event, even when a prior agent finishes later.
     3. Bind [Continue](../../src/frontend/renderer/app.js#L407) to the originating agent and the relevant turn. Recheck model destination, current access and completed effects. Preserve the selected agent for the next ordinary question. Surface an unavailable configuration explicitly.
 
     **Verify** — Compare the live and restored next request for each profile. Cover legacy logs, an interrupted turn, Continue after switching, a selection with no following question, restart during a response and two independent sessions.
+
+    **Done, 1 January 2027** — The entry `agent` has each choice, and `finished` has who answered, where, and the references. Old sessions give questions and answers only. Continue keeps its own agent, and names its question when others came after it. The choice to send earlier questions to a server is not saved: a session that is opened again asks once more. Tests: `session-restore.test.js`, `session-recorder.test.js`, `conversation-screen.test.js`.
 
 ### Phase 3. Select and edit agents
 

@@ -2,8 +2,21 @@
 
 // How many earlier questions a model remembers, with their answers and tool results.
 const MAX_TURNS = 10;
+// Who answers when nobody was chosen, and in sessions from before there were agents.
+const GENERAL_AGENT = "general";
 
-// Returns the messages of each question that was answered completely, like in a running session.
+// What Continue asks, after an answer stopped at the most steps with tools. With a question, when others came after it.
+function continueText(question = null) {
+  return question ? `Go on where you stopped with this question: ${question}` : "Go on where you stopped.";
+}
+
+// The agent that was chosen last in the session.
+function restoreAgent(entries) {
+  return entries.findLast(({ type, agent }) => type === "agent" && typeof agent === "string")?.agent ?? GENERAL_AGENT;
+}
+
+// Returns each question that was answered completely, with its answer, like in a running session. The entry finished
+// says who answered, and where. Without it, as in older sessions, the next request only gets the question and the answer.
 function restoreTurns(entries) {
   const turns = [];
   let question = null;
@@ -28,13 +41,20 @@ function restoreTurns(entries) {
       turn?.push({ role: "tool", tool_call_id: entry.id, content });
     } else if (entry.type === "finished") {
       if (turn && entry.status === "complete") {
-        turns.push(turn);
+        const [asked, ...messages] = turn;
+        turns.push({
+          agent: entry.agent ?? null, model: entry.model ?? null, destination: entry.destination ?? null, status: "complete",
+          question: asked.content, answer: messages.findLast(({ role }) => role === "assistant")?.content ?? "",
+          references: entry.references ?? [], messages,
+        });
       }
       turn = null;
       reply = null;
     } else if (entry.type === "model" && entry.status === "complete" && question) {
       // From before every step was saved.
-      turns.push([question, { role: "assistant", content: entry.text }]);
+      const messages = [{ role: "assistant", content: entry.text }];
+      turns.push({ agent: null, model: null, destination: null, status: "complete", question: question.content,
+        answer: entry.text, references: [], messages });
     }
   }
   return turns.slice(-MAX_TURNS);
@@ -102,5 +122,5 @@ async function restoreMap(entries, load) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { MAX_TURNS, EMPTY_MAP, changedMap, restoreTurns, restoreMap };
+  module.exports = { MAX_TURNS, EMPTY_MAP, GENERAL_AGENT, changedMap, continueText, restoreAgent, restoreTurns, restoreMap };
 }

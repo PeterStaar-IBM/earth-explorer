@@ -39,6 +39,10 @@ def services_file() -> Path:
     return config_dir() / "services.yaml"
 
 
+def agents_file() -> Path:
+    return config_dir() / "agents.yaml"
+
+
 def db_dir() -> Path:
     return home() / "db"
 

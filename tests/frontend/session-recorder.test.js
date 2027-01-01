@@ -28,3 +28,20 @@ test("an answer that broke off ends once in the log, and is not restored as one 
   assert.ok(written.some(({ type, text }) => type === "answer" && text === "There are"));
   assert.deepEqual(restoreTurns(written), []);
 });
+
+test("the end of an answer says who gave it, where, and what it used, so that the session goes on the same way", () => {
+  const { restoreTurns } = require("../../src/frontend/renderer/session-restore");
+  const written = [{ type: "user", text: "wells" }, { type: "model_request", step: 1 }];
+  const { startAnswer } = createSessionRecorder({ write: async (entry) => written.push(entry) });
+  const answer = startAnswer("Gateway", "documents");
+  answer.add({ text: "42." });
+  const references = [{ kind: "table", asset: "12345678_v2", purpose: "saved" }];
+  answer.finish("complete", undefined, { agent: "documents", model: "Own model", destination: "gateway.test:443", references, answer: "42." });
+  assert.deepEqual(restoreTurns(written), [{
+    agent: "documents", model: "Own model", destination: "gateway.test:443", status: "complete", question: "wells", answer: "42.",
+    references, messages: [{ role: "assistant", content: "42." }],
+  }]);
+  // One that is stopped also says whose it was.
+  startAnswer("Gateway", "geo").finish("stopped");
+  assert.equal(written.at(-1).agent, "geo");
+});

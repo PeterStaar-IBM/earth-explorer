@@ -13,7 +13,8 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   settings: () => ipcRenderer.invoke("backend:settings"),
   saveSettings: (settings) => ipcRenderer.invoke("backend:saveSettings", settings),
   useModel: (name) => ipcRenderer.invoke("backend:useModel", name),
-  prepare: (session, name) => ipcRenderer.invoke("backend:prepare", session, name),
+  prepare: (session, name, agent) => ipcRenderer.invoke("backend:prepare", session, name, agent),
+  chatDestination: (agent, model, earlier) => ipcRenderer.invoke("backend:chatDestination", agent, model, earlier),
   services: () => ipcRenderer.invoke("backend:services"),
   saveService: (id, changes) => ipcRenderer.invoke("backend:saveService", id, changes),
   tools: () => ipcRenderer.invoke("backend:tools"),
@@ -81,7 +82,8 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   // The path of a file that was dropped on the window.
   pathForFile: (file) => webUtils.getPathForFile(file),
   // Calls onEvent while the model works. The result has the new messages. screen: what is open left of the chat.
-  chat: async (session, model, messages, screen, onEvent) => {
+  // about: { agent, turns, forward }, as in docs/api.md.
+  chat: async (session, model, messages, screen, onEvent, about) => {
     const id = (chats += 1);
     const listener = (_event, eventId, data) => {
       if (eventId === id) {
@@ -90,7 +92,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
     };
     ipcRenderer.on("chat-event", listener);
     try {
-      return await ipcRenderer.invoke("backend:chat", id, session, model, messages, screen);
+      return await ipcRenderer.invoke("backend:chat", id, session, model, messages, screen, about);
     } finally {
       ipcRenderer.removeListener("chat-event", listener);
     }

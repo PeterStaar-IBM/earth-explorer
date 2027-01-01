@@ -14,7 +14,7 @@ from earth_explorer.permissions import Permissions
 
 
 class Toolbox:
-    def permissions(self, **_options):
+    def permissions(self, *_grant, **_options):
         return Permissions(frozenset({"read_document"}))
 
     def refusal(self, *_call):

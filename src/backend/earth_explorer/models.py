@@ -18,9 +18,10 @@ from uuid import uuid4
 
 import httpx
 
-from earth_explorer import paths, screen_context, services
+from earth_explorer import agents, paths, screen_context, services, turns
+from earth_explorer.agents import CHAT_MODEL, Agent
 from earth_explorer.model_slots import Endpoint, slots
-from earth_explorer.permissions import Permissions, asking
+from earth_explorer.permissions import GROUPS, Permissions, asking, rendered
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
 from earth_explorer.tools import Question, Toolbox, save_edits
 from earth_explorer.trace import listening, trace_entry
@@ -58,41 +59,30 @@ WARM_UP_MESSAGES = ("Hi", "Are you ready?")
 TOOL_STEPS = 100
 MOST_TOOL_STEPS = 1000
 
-SYSTEM_PROMPT = (
-    "You are the guide in Earth Explorer, a desktop app with a 3D globe. "
-    "Reply briefly, in plain text without Markdown.\n"
-    "Use the tools to look things up and to show them on the globe:\n"
-    "- Check what each tool returns. If it is not what the user meant, for example a hotel instead "
-    "of a region, try again with a more precise name, or choose another result by its id.\n"
-    "- When the user asks for many things of one kind, look them up first, then show the results as "
-    "markers. The markers come with the outline of the area, so you don't need to show it separately.\n"
-    "- Regions such as basins, deltas or mountain ranges often have no border to search in. Then search "
-    "the districts they cover, all in one call, and tell the user which districts you used.\n"
-    "- To show a table on the globe, use show_markers. If it has no locations, say so.\n"
-    "- For everything within a distance of a place, use find_features with near and radius_km.\n"
-    "- Search results are saved as tables. Use query_tables to read them, to filter or calculate, and to make "
-    "a new table from them. When the user asks to change a table, save it with replaces: a new version of the same table, "
-    "not another one. Only put values in a table that the user gave or that a tool returned.\n"
-    "- For anything in Wikidata that is not a place on the map, such as geological periods, use query_wikidata: "
-    "look up ids with find, then write a SPARQL query. If the user gives a SPARQL query, run it.\n"
-    "- To answer from the web, search with search_web, then read the best pages with read_webpage. Tables on a "
-    "page can become tables with read_document and save_as. Say which pages you used.\n"
-    "- A figure of a document, such as a map, is a line [Picture N, page P: caption] in its text. To look at it, "
-    "use read_document with picture N. Describe only what the image shows.\n"
-    "- For a histogram or another chart of a table, use make_chart. The user sees the chart, so describe only "
-    "what its numbers show, including how many rows have no value.\n"
-    "- When the user names something by an ID, such as c43bdddd-5e7a-4658-922d-10217bae6968, c43bdddd or #3, "
-    "call identify first: it says whether it is a job, a collection, a document, a table or a session.\n"
-    "- Never give coordinates or lists from memory. Only describe what the tools returned.\n"
-    "- Name the source and the number found. These sources are incomplete, so never say that a "
-    "result is a complete list.\n"
-    "- If a tool fails or finds nothing, say so, and say what you could try instead."
-)
+def system_prompt(agent: Agent, allowed: Permissions, toolbox: Toolbox) -> str:
+    """What the model is told about its work: only of the tools that it has, and with today's date, so that "listed
+    today" or "last month" can be written down."""
+    parts = [rendered(agent.lines(), allowed, "\n")]
+    if allowed.tools:
+        parts.append(other_agents(agent, allowed, toolbox))
+    if agent.instructions:
+        parts.append(f"The user's own instructions for you:\n{agent.instructions}")
+    parts.append(f"Today is {date.today().strftime('%A, %Y-%m-%d')}.")
+    return "\n".join(filter(None, parts))
 
 
-def system_prompt() -> str:
-    """The prompt with today's date, so that "listed today" or "last month" can be written down."""
-    return f"{SYSTEM_PROMPT}\nToday is {date.today().strftime('%A, %Y-%m-%d')}."
+def other_agents(agent: Agent, allowed: Permissions, toolbox: Toolbox) -> str:
+    """Who can do what this agent can't, as far as it works now."""
+    found = []
+    for other in agents.read().agents.values():
+        if other.id == agent.id:
+            continue
+        theirs = toolbox.permissions(other.grant).tools
+        more = [group.title for group in GROUPS.values() if set(group.tools) & theirs and not set(group.tools) & allowed.tools]
+        if more:
+            found.append(f"/agents {other.id} ({', '.join(more)})")
+    return ("When the user asks for something that none of your tools can do, say so, and name the command that switches to an agent "
+            f"that can: {'; '.join(found)}.") if found else ""
 
 
 def screen_note(toolbox: Toolbox, screen: Any) -> str:
@@ -1042,7 +1032,7 @@ async def run_tool(
         answer = json.loads(content)
         shown = sees_images
         if sees_images:
-            answer["note"] = "The image follows in the next message."
+            answer["note"] = turns.IMAGE_FOLLOWS
             images.append({"url": image, "label": details or summary})
         else:
             answer["note"] = "This model can't see images, so only the caption and the size are given."
@@ -1053,26 +1043,77 @@ async def run_tool(
                            **({"shown": True} if shown else {})}}
 
 
-def find_model(name: str, toolbox: Toolbox) -> tuple[Server, str, str | None, Permissions, int]:
-    """Returns the server, model, thinking level, what it may do and the minutes to keep the model loaded."""
+@dataclass(frozen=True)
+class Answerer:
+    """Who answers one question: the agent with its model, and what it may do. Made once, when the user asks: a change
+    of the settings is for the next question."""
+    agent: Agent
+    # The name of the model, as models.yaml and the window know it.
+    name: str
+    server: Server
+    model: str
+    level: str | None
+    allowed: Permissions
+    minutes: int
+    steps: int
+    # What the agent asks for and doesn't get, for the user.
+    problems: tuple[str, ...] = ()
+
+    @property
+    def endpoint(self) -> Endpoint:
+        return endpoint_of(self.server, self.model)
+
+
+def find_answerer(toolbox: Toolbox, agent_id: Any, chat_model: str) -> Answerer:
+    """The agent with this ID, with the model of the chat or its own. A model that is gone is an error: another one is
+    never taken in its place."""
+    agent = agents.read().find(agent_id)
     document = read_document()[1]
+    own = agent.model != CHAT_MODEL
+    name = agent.model if own else chat_model
     found = resolve(parse_document(document)[0], name)
     if not found:
-        raise ModelError(f"{name} is no longer available. Type /model to choose another.")
+        raise ModelError(f"{agent.title} uses the model {name}, which is no longer available. Type /agents to choose another for it." if own
+                         else f"{name} is no longer available. Type /model to choose another." if name
+                         else "Choose a chat model first: type /model.")
     server, model = found
     abilities = known_abilities.get((server.url, model))
-    allowed = toolbox.permissions(can_call=not abilities or "tools" in abilities["modes"])
-    return server, model, saved_levels(document).get(name), allowed, keep_loaded_minutes(document)
+    level, problems = saved_levels(document).get(name), ()
+    if agent.thinking:
+        options = (abilities["thinking"] or {}).get("options", ()) if abilities else None
+        if options is None or agent.thinking in options:
+            level = agent.thinking
+        else:
+            problems = (f"{name} has no thinking level {agent.thinking}"
+                        + (f": it has {', '.join(options)}." if options else ", as it can't think."),)
+    allowed = toolbox.permissions(agent.grant, can_call=not abilities or "tools" in abilities["modes"])
+    return Answerer(agent, name, server, model, level, allowed, keep_loaded_minutes(document),
+                    min(tool_steps(document), agent.max_steps or MOST_TOOL_STEPS), problems)
 
 
-async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> AsyncIterator[dict[str, Any]]:
+def destination(toolbox: Toolbox, agent_id: Any, chat_model: str, earlier: Any) -> dict[str, Any]:
+    """Where the next question goes, and how many earlier ones would go there for the first time. The window asks the
+    user before it sends those. earlier: the destination of each turn, or null for one from before they were kept."""
+    answerer = find_answerer(toolbox, agent_id, chat_model)
+    endpoint = answerer.endpoint
+    if not isinstance(earlier, list):
+        raise ModelError("The conversation is not valid.")
+    return {
+        "agent": answerer.agent.id, "model": answerer.name, "destination": endpoint.key, "server": endpoint.name, "local": endpoint.local,
+        "elsewhere": 0 if endpoint.local else sum(each != endpoint.key for each in earlier),
+    }
+
+
+async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str, agent: Any = None) -> AsyncIterator[dict[str, Any]]:
     """Makes the first answer faster: loads the model, and lets it read the system prompt and the tools.
 
     Only for Ollama. Other servers manage their memory themselves, and may charge for each request.
     """
-    server, model, level, allowed, minutes = find_model(name, toolbox)
-    tools = toolbox.definitions(allowed)
-    yield {"trace": trace_entry("system", prompt=system_prompt(), tools=tools)}
+    answerer = find_answerer(toolbox, agent, name)
+    server, model, level, minutes = answerer.server, answerer.model, answerer.level, answerer.minutes
+    tools = toolbox.definitions(answerer.allowed)
+    prompt = system_prompt(answerer.agent, answerer.allowed, toolbox)
+    yield {"trace": trace_entry("system", prompt=prompt, tools=tools)}
     if runs_in_ollama(server, model):
         asked = questions_asked
         endpoint = endpoint_of(server, model)
@@ -1082,7 +1123,7 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> Asy
         for message in WARM_UP_MESSAGES:
             if questions_asked != asked:
                 break  # The question warms up the model too, and should not have to wait.
-            messages = [{"role": "system", "content": system_prompt()}, {"role": "user", "content": message}]
+            messages = [{"role": "system", "content": prompt}, {"role": "user", "content": message}]
             body = {**request_body(model, level, messages, tools), "stream": False, "max_tokens": 1}
             started = monotonic()
             with connection_errors():
@@ -1101,20 +1142,25 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str) -> Asy
 
 async def chat(
     client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any, screen: Any = None,
-    session: str | None = None, request_id: str | None = None,
+    session: str | None = None, request_id: str | None = None, agent: Any = None, earlier: Any = None, forward: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yields events while the model thinks, writes and uses tools. Trace events are for the session log.
 
     screen is what the user has open left of the chat (screen_context.py), such as {"v": 1, "view": "library",
     "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}. session and request_id come from the app: the
-    open session, and this question. The last event has the new messages and a status: those of a complete answer belong in
-    the next request, those of an incomplete one don't.
+    open session, and this question. agent is the ID of who answers. earlier is the turns that the app keeps (turns.py),
+    and messages has the new question; forward: the user lets turns of another server go to this one.
+
+    The last event has the new messages, a status and the turn: a complete one belongs in earlier of the next question,
+    an incomplete one doesn't.
     """
     global questions_asked
     conversation = check_messages(messages)
-    server, model, level, allowed, minutes = find_model(name, toolbox)
+    known = turns.checked(earlier)
+    answerer = find_answerer(toolbox, agent, name)
+    name, server, model, level = answerer.name, answerer.server, answerer.model, answerer.level
+    allowed, minutes, most_steps = answerer.allowed, answerer.minutes, answerer.steps
     tools = toolbox.definitions(allowed)
-    most_steps = tool_steps(read_document()[1])
     questions_asked += 1
     question = Question(name, session, request_id or str(uuid4()), permissions=allowed)
     if not tools:
@@ -1129,13 +1175,17 @@ async def chat(
     # Resolved once: every step of this answer has the same screen, and later navigation is for the next question.
     with asking(allowed):
         screen_now = await asyncio.to_thread(screen_context.resolve, toolbox, screen)
-    note, question.subject = screen_now.note, screen_now.subject
-    prompt = f"{system_prompt()}\n{note}" if note else system_prompt()
+    question.subject = screen_now.subject
+    endpoint = answerer.endpoint
+    past = await asyncio.to_thread(turns.build, known, toolbox, allowed, answerer.agent.id, endpoint.key, endpoint.local, forward is True,
+                                   MAX_CHARACTERS - len(json.dumps(conversation)))
+    conversation = [*past.messages, *conversation]
+    asked_text = conversation[-1]["content"]
+    prompt = "\n".join(filter(None, (system_prompt(answerer.agent, allowed, toolbox), past.note, screen_now.note)))
     history: list[dict[str, Any]] = [{"role": "system", "content": prompt}, *conversation]
     start = len(history)
     yield {"trace": trace_entry("screen", **screen_now.trace())}
 
-    endpoint = endpoint_of(server, model)
     if runs_in_ollama(server, model) and not await is_loaded(client, server, model):
         yield {"status": f"Loading {name} into memory…"}
         async with slots.chat(endpoint):
@@ -1145,6 +1195,15 @@ async def chat(
 
     def new_messages() -> list[dict[str, Any]]:
         return [{"role": "user", "content": shown[id(message)]} if id(message) in shown else message for message in history[start:]]
+
+    # What the tools of this answer report of tables and documents.
+    touched: list[dict[str, Any]] = []
+
+    def last_event(status: str, **more: Any) -> dict[str, Any]:
+        return {"messages": new_messages(), "status": status, **more, "turn": {
+            "agent": answerer.agent.id, "model": name, "destination": endpoint.key, "status": status, "question": asked_text,
+            "answer": history[-1]["content"], "references": turns.references_of(touched),
+        }}
 
     stopped, broken_off, ran = False, None, False
     for step in range(1, most_steps + 1):
@@ -1174,11 +1233,16 @@ async def chat(
             question.asked_for([call["function"]["name"] for call in turn.message["tool_calls"]])
         for position, call in enumerate(turn.message["tool_calls"]):
             result: dict[str, str] = {}
+            reported = []
             # One call that can't be read keeps the others of the step from running: they may belong together.
             problem = None if not unreadable else "The arguments must be a JSON object." if position in unreadable else \
                 "This call did not run, because another call of this step can't be read. Send all of them again."
             async for event in run_tool(toolbox, call, result, images, can_see, question, problem):
-                ran = ran or bool(event.get("tool_result", {}).get("ok"))
+                if event.get("trace", {}).get("type") == "asset":
+                    reported.append(event["trace"])
+                if event.get("tool_result", {}).get("ok"):
+                    ran = True
+                    touched += reported
                 yield event
             history.append(result)
         if images:
@@ -1203,7 +1267,7 @@ async def chat(
         yield {"trace": trace_entry("incomplete", reason=broken_off, calls=len(turn.calls))}
         if question.edits or question.refused:
             yield {"trace": trace_entry("metadata", saved=0, not_saved=len(question.edits) + question.refused)}
-        yield {"messages": new_messages(), "status": "incomplete", "reason": broken_off}
+        yield last_event("incomplete", reason=broken_off)
         return
     if stopped:
         note = stopped_note(most_steps)
@@ -1232,7 +1296,7 @@ async def chat(
             yield {"text": f"\n\n{note}"}
         if len(done) > len(failed):
             yield {"library": {"changed": len(done) - len(failed)}}
-    yield {"messages": new_messages(), "status": "complete"}
+    yield last_event("complete")
 
 
 async def json_lines(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:

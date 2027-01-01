@@ -1,0 +1,26 @@
+# The agents of the chat (/agents). To change them, copy this file to .local/config/agents.yaml.
+# Only what differs from the built-in agents is needed. A change is for the next question.
+
+# The agent of a new session: general, documents or geo.
+default: general
+
+agents:
+  documents:
+    # Added after the built-in prompt, at most 4,000 characters.
+    instructions: "When describing figures, cite the source page when available."
+    # The name of a model from models.yaml, or chat for the one that the chat uses.
+    model: chat
+    # off, on, minimal, low, medium, high, xhigh or max. Without it: what is saved for the model.
+    thinking: medium
+    # The most steps with tools. tool_steps of models.yaml counts when it is smaller.
+    max_steps: 50
+    # Leave operations out for all: the background jobs that it may prepare.
+    # operations: [summarize, extract_metadata]
+  geo:
+    # The groups of /tools, or ["*"] for all tools. An empty list takes all tools away.
+    tool_groups: [catalogue, geo.search, geo.calculate, wikidata, tables.read, tables.edit, charts, globe, jobs.read]
+    # Tools besides those of the groups, and tools that it never gets.
+    tools: [search_web]
+    exclude_tools: [query_wikidata]
+    # What some inputs of tools need: tables.save for saving queries, documents.export for saving tables of documents.
+    grants: [tables.save]

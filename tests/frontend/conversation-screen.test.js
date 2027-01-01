@@ -115,14 +115,58 @@ test("an answer that broke off stays on screen, and is not sent with the next qu
     if (method !== "chat") {
       return {};
     }
-    sent.push(args[2].map(({ content }) => content));
+    sent.push([...args[5].turns.map(({ question, answer }) => `${question}: ${answer}`), args[2][0].content]);
     args[4]({ text: "Text." });
-    return { messages: [{ role: "assistant", content: `Answer ${sent.length}` }], ...replies.shift() };
+    const turn = { agent: args[5].agent, destination: "here", answer: `Answer ${sent.length}` };
+    return { messages: [{ role: "assistant", content: turn.answer }], turn, ...replies.shift() };
   };
   const conversation = createConversation(options("a", call, () => null));
   for (const question of ["one", "two", "three"]) {
     await conversation.ask(question, "Test", false);
   }
-  assert.deepEqual(sent, [["one"], ["two"], ["two", "Answer 2", "three"]]);
+  assert.deepEqual(sent, [["one"], ["two"], ["two: Answer 2", "three"]]);
+  delete globalThis.document;
+});
+
+test("another agent is saved at once and answers the next question; the answer that is being written keeps its own", async () => {
+  const { createConversation } = setup();
+  const { restoreAgent, restoreTurns } = require("../../src/frontend/renderer/session-restore.js");
+  const log = [];
+  const asked = [];
+  let release = null;
+  const call = async (method, ...args) => {
+    if (method === "logEntry") {
+      log.push(args[1]);
+    }
+    if (method !== "chat") {
+      return {};
+    }
+    asked.push([args[2][0].content, args[5].agent, args[5].forward]);
+    await new Promise((resolve) => { release = resolve; });
+    return { messages: [{ role: "assistant", content: "Ok." }], status: "complete", turn: { agent: args[5].agent, destination: "gateway", answer: "Ok." } };
+  };
+  const conversation = createConversation({ ...options("a", call, () => null), started: true, agent: "documents" });
+  const first = conversation.ask("one", "Test", false);
+  conversation.setAgent("geo");
+  release();
+  await first;
+  assert.deepEqual(conversation.destinations(), ["gateway"]);
+  conversation.forward.set("gateway", true);
+  const second = conversation.ask("two", "Test", false, { destination: "gateway" });
+  release();
+  await second;
+  const third = conversation.ask("three", "Test", false, { agent: "documents", destination: "other" });
+  release();
+  await third;
+  assert.deepEqual(asked, [["one", "documents", false], ["two", "geo", true], ["three", "documents", false]]);
+  // Continue asked another agent, and the chosen one stays.
+  assert.equal(conversation.agent, "geo");
+  // The choice was written before the answer of the other agent ended, and no question followed it.
+  assert.deepEqual(log, [{ type: "agent", agent: "geo" }]);
+  const entries = [{ type: "user", text: "one" }, { type: "model_request", step: 1 }, ...log,
+    { type: "finished", status: "complete", agent: "documents" }];
+  assert.equal(restoreAgent(entries), "geo");
+  assert.equal(restoreTurns(entries)[0].agent, "documents");
+  assert.equal(restoreAgent([{ type: "user", text: "old" }]), "general");
   delete globalThis.document;
 });

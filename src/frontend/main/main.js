@@ -93,14 +93,16 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim(), findSession(id, page).recorder.trace);
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "setTask", "settings", "saveSettings", "services", "saveService", "tools", "saveTool", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentSection", "thumbnail", "picture", "tableRows", "documentTable", "jobs", "job", "jobItems", "changeJob", "analysisOperations", "prepareAnalysis", "jobResults", "jobResult",
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "setTask", "settings", "saveSettings", "services", "saveService", "tools", "saveTool", "chatDestination", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentSection", "thumbnail", "picture", "tableRows", "documentTable", "jobs", "job", "jobItems", "changeJob", "analysisOperations", "prepareAnalysis", "jobResults", "jobResult",
   "jobEvidence", "jobHeadings", "jobWritten", "jobSession", "collections", "collectionMembers", "changeCollection"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }
-  handle("backend:chat", async ([chatId, id, model, messages, screen], page) => {
+  handle("backend:chat", async ([chatId, id, model, messages, screen, about], page) => {
     const session = findSession(id, page);
     stopAnswer(session);
-    const answer = session.recorder.startAnswer(model);
+    // Who answers, the earlier questions, and whether they may go to another server.
+    const { agent, turns, forward } = about ?? {};
+    const answer = session.recorder.startAnswer(model, agent);
     const controller = new AbortController();
     Object.assign(session, { answer, controller });
     const send = (event) => {
@@ -118,9 +120,9 @@ function registerHandlers(backend) {
         if (entry.type === "api_request" || entry.type === "api_response") {
           send({ service: { name: entry.service, waiting: entry.type === "api_request" } });
         }
-      }, controller.signal, screen, { session: id, request_id: randomUUID() });
+      }, controller.signal, screen, { session: id, request_id: randomUUID(), agent, turns, forward });
       // An answer that broke off stays in the log, and is not what the model remembers (session-restore.js).
-      answer.finish(result.status ?? "complete", result.reason);
+      answer.finish(result.status ?? "complete", result.reason, result.turn);
       return result;
     } catch (error) {
       answer.finish("failed", error.message);
@@ -128,9 +130,9 @@ function registerHandlers(backend) {
     }
   });
   handle("backend:stopChat", ([id], page) => stopAnswer(findSession(id, page)));
-  handle("backend:prepare", ([id, name], page) => {
+  handle("backend:prepare", ([id, name, agent], page) => {
     const session = findSession(id, page);
-    return backend.prepare(name, (entry) => {
+    return backend.prepare(name, agent, (entry) => {
       if (entry.type === "system") {
         lastSystem = entry;
       }
