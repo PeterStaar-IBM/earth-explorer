@@ -180,6 +180,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     const filter = element.querySelector(".job-kind");
     const stateFilter = element.querySelector(".job-state-filter");
     const analysis = createAnalysisForm({ element, call, onPrepared: (number) => openJob(number) });
+    const tasks = createTaskForm({ element, call, onPrepared: (number) => openJob(number) });
     // Every result that waits, of a job that was asked to wait for a review: folded above its documents.
     const review = createAnalysisResults({ call, onOpenDocument, onDecided: () => decided() });
     const reviewTitle = create("summary", "", "");
@@ -272,7 +273,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
 
     // The kinds to choose from, and the form, only for what this version can do.
     async function loadAnalysis() {
-      const operations = await analysis.load();
+      const [operations] = await Promise.all([analysis.load(), tasks.load()]);
       const there = [...filter.options].some(({ value }) => value === "document_analysis");
       if (operations.length && !there) {
         filter.append(new Option("Analysing documents", "document_analysis"));
@@ -447,6 +448,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           ? button(made.title, "text-button", () => onOpenTable(made.table)) : made.title, ` ${regionsText(made)}${made.available ? "" : " · in the trash"}`,
           ...(made.available && onShowTable ? [" ", button("Show on the globe", "text-button", () => onShowTable(made.table))] : [])]
           : ["Nothing was found, so no table was made."])),
+        ...countedLines(made).map((line) => create("p", "model-detail", line)),
         ...(made.note ? [create("p", "model-detail", made.note)] : [])];
       }
       const text = madeText(job.progress ?? {});

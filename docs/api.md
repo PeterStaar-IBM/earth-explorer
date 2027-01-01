@@ -93,6 +93,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `GET /api/jobs/{reference}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
 | `GET /api/jobs/operations` | – | `{"operations": [{"name", "title", "about", "writes", "makes", "scopes", "parts", "options"}]}`: what an analysis can do in this version |
 | `POST /api/jobs/analysis` | `{"request_id": <UUID>, "request": {"operation": …, "scope": {"collection_id": …} or {"documents": […]} or {"library": true} or {"results": {"job": <number>}}, "options": …, "parts": …, "model": …, "write_model": …, "dry_run": …}, "session": …}` | Prepares an analysis job, which waits for Start: `{"job": <number>}`. The same `request_id` with the same request answers with the job that it made first. Unknown fields are refused |
+| `GET /api/jobs/tasks` | – | `{"tasks": [{"name", "title", "about", "regions": [fewest, most], "agents": [{"id", "title", "about", "needs_table", "looks_up", "problem"}]}]}`: what an agent can do by itself, and who can do it. The first agent is the default; `problem` says why one can't now |
 | `POST /api/jobs/task` | `{"request_id": <UUID>, "request": {"task": "compare_regions", "subject": …, "regions": […], "table": …, "title": …, "no_lookups": …, "agent": …, "dry_run": …}, "session": …}` | Prepares a task that an agent does by itself, which waits for Start: `{"job": <number>}`. The same `request_id` with the same request answers with the job that it made first. Unknown fields are refused |
 | `GET /api/jobs/{reference}/results` | `state`, `cursor`, `ordinal` | What an analysis found, or only for the document with this `ordinal`: its `revision`, `counts` by state, and 20 `documents` with their `changes`: `field`, `state`, `before`, `after`, `reason`, `actions` and `found`, the values with their evidence. Of a long list only the first 3, with `after_count`. Of an analysis whose results stay in the job, `field` is `labels`, or `row:1` and so on, `state` is `found`, and `more` says how many results of a document are not shown yet: `next` is the `cursor` of the next 200, for the same job, document and `state`. It holds until something of this document changes. Both types of cursor belong to the job that returned them. Open the results again if the app refuses an older cursor. Of descriptions, `field` is `picture:4` or `table:2`, and of levels `heading:12`. A cursor of an older revision is refused |
 | `GET /api/jobs/{reference}/results/{change}` | – | One result with all its values |
@@ -238,6 +239,8 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:jobSession` | `jobSession(session)` | `GET /api/jobs/sessions/{session}` |
 | `backend:analysisOperations` | `analysisOperations()` | `GET /api/jobs/operations` |
 | `backend:prepareAnalysis` | `prepareAnalysis(body)` | `POST /api/jobs/analysis` |
+| `backend:agentTasks` | `agentTasks()` | `GET /api/jobs/tasks` |
+| `backend:prepareTask` | `prepareTask(body)` | `POST /api/jobs/task` |
 | `backend:collections` | `collections(cursor, topic)` | `GET /api/collections` |
 | `backend:collectionMembers` | `collectionMembers(collection, cursor, kind)` | `GET /api/collections/members` |
 | `backend:changeCollection` | `changeCollection(body)` | `POST /api/collections/change` |

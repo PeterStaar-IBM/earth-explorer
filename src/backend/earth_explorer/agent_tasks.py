@@ -69,14 +69,25 @@ GEO = Executor(
     "geo", "Searches OpenStreetMap in each region. With a saved table, it also checks which of its places are on the map, and adds those that the table misses.",
     f"""You compare places of one kind in some regions, with OpenStreetMap.
 - Choose the tags of OpenStreetMap that mean this kind of place, and search every region with the same tags, so that the numbers can be compared.
+- A search with a broad tag finds other kinds too. Then give finish a where that keeps only this kind, in every region.
 - When a search finds nothing or far too much, try the tags that mappers use for it instead, in every region.
-- With a saved table, take its rows for each region too. The app marks which of them are on the map, and counts no place twice.
+- With a saved table, look at it too, and give finish its rows for each region next to those of the search. The app marks which of them are on the map, and counts no place twice.
 {RULES}""",
     ("find_features", "query_tables", "finish"), ("find_features", "query_tables"), ("nominatim", "overpass"))
 
+GENERAL = Executor(
+    "general", "Answers what the saved table has: it works only with its places, and looks nothing up. It can't say what the table misses, or whether a place is on the map.",
+    f"""You compare places of one kind in some regions, with one saved table and nothing else.
+- Look at some rows first. Find out which columns tell the region and the kind of place, and which rows are of this kind.
+- Without a column for the region, choose by position, with limits of latitude and longitude. Say in the note that the borders are rough then.
+- Take every row that belongs, and no other. Say in the note what the table doesn't tell.
+{RULES.replace("Without any place there, point at the search that found nothing.", "Without any place there, use the condition that finds no row.")}""",
+    ("query_tables", "finish"), ("query_tables",), (), needs_table=True)
+
+# General is the first, so that nothing goes to a service unless somebody chose that, or there is no table.
 COMPARE_REGIONS = Task(
     "compare_regions", "Compare regions",
-    "Finds places of one kind in 2 to 4 regions, and makes one table with every place, its region and its position", 1, (GEO,))
+    "Finds places of one kind in 2 to 4 regions, and makes one table with every place, its region and its position", 1, (GENERAL, GEO))
 TASKS = {COMPARE_REGIONS.name: COMPARE_REGIONS}
 
 
@@ -170,6 +181,24 @@ def candidates(request: Mapping[str, Any], box: Any, caller: Permissions | None)
         else:
             able.append(executor)
     return able, reasons
+
+
+def fits(executor: Executor, request: Mapping[str, Any]) -> bool:
+    """Whether the request itself leaves room for this agent, whatever is on or off now."""
+    return not (executor.needs_table and not request["table"]) and not (request["no_lookups"] and executor.services)
+
+
+def choices(task: Task, box: Any, caller: Permissions | None) -> list[Executor]:
+    """Who could do the task if it has a saved table: what the chat and the form can choose from."""
+    return candidates({"task": task.name, "table": "any", "no_lookups": False}, box, caller)[0]
+
+
+def described(box: Any) -> list[dict[str, Any]]:
+    """The tasks for the form in Jobs, with who can do them."""
+    return [{"name": task.name, "title": task.title, "about": task.about, "regions": [FEWEST_REGIONS, MOST_REGIONS], "agents": [
+        {"id": each.agent, "title": agents.BUILT_IN[each.agent].title, "about": each.about, "needs_table": each.needs_table,
+         "looks_up": [services.SERVICES[service].name for service in each.services], "problem": not_now(each, box)} for each in task.executors]}
+        for task in TASKS.values()]
 
 
 def choose(request: Mapping[str, Any], box: Any, caller: Permissions | None, origin: str) -> tuple[Executor, str, bool]:

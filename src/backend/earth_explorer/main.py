@@ -23,7 +23,7 @@ except ImportError:
 from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, classify_pictures, classify_types
 from earth_explorer import agents, document_edits, document_metadata, extract_metadata
 from earth_explorer import describe_pictures, describe_tables, extract_rows, gather_metrics, job_names, job_sessions, models, paths, repair_headings, services, speed, summarize, tools
-from earth_explorer import agent_task_jobs
+from earth_explorer import agent_task_jobs, agent_tasks
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
 from earth_explorer.collection_store import CollectionStore
@@ -580,6 +580,12 @@ def prepare_analysis(request: Request, payload: dict[str, Any]) -> dict[str, Any
         request.app.state.jobs, payload.get("request"), "jobs", payload.get("request_id"),
         session if isinstance(session, str) else None)
     return {"result": {"job": number}}
+
+
+@app.get("/api/jobs/tasks")
+def list_tasks(request: Request) -> dict[str, Any]:
+    """What an agent can do by itself, and which agents can do it now, for the form in Jobs."""
+    return {"result": {"tasks": agent_tasks.described(request.app.state.toolbox)}}
 
 
 @app.post("/api/jobs/task")

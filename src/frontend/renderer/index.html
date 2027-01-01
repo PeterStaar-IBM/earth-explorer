@@ -167,9 +167,11 @@
               </select>
             </label>
             <button class="clear-jobs secondary" type="button">Clear finished jobs</button>
+            <button class="new-task secondary" type="button" hidden>Compare regions</button>
             <button class="new-analysis" type="button" hidden>Analyse documents</button>
           </header>
           <form class="analysis-form server-form" autocomplete="off" hidden></form>
+          <form class="task-form server-form" autocomplete="off" hidden></form>
           <p class="model-detail page-intro">Background work, such as converting a folder of documents. Each job shows an overview first, and waits for Start.</p>
           <p class="page-message" role="status"></p>
           <div class="job-list"><div class="card-list"></div></div>
@@ -370,6 +372,7 @@
     <script defer src="./panels/model-panel.js"></script>
     <script defer src="./panels/job-panel.js"></script>
     <script defer src="./panels/analysis-form.js"></script>
+    <script defer src="./panels/task-form.js"></script>
     <script defer src="./panels/analysis-results.js"></script>
     <script defer src="./panels/job-session.js"></script>
     <script defer src="./job-card.js"></script>

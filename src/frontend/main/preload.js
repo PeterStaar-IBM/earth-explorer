@@ -80,6 +80,8 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   // Jobs that ask a model about documents: what they can do, and a new one from { request_id, request, session }.
   analysisOperations: () => ipcRenderer.invoke("backend:analysisOperations"),
   prepareAnalysis: (body) => ipcRenderer.invoke("backend:prepareAnalysis", body),
+  agentTasks: () => ipcRenderer.invoke("backend:agentTasks"),
+  prepareTask: (body) => ipcRenderer.invoke("backend:prepareTask", body),
   // Files and folders for the library: { sources, only, skip, flat, via, again, collection, dry_run, session }.
   addFiles: (body) => ipcRenderer.invoke("library:addFiles", body),
   // { ids, version, check } and { ids, version, via, session }.

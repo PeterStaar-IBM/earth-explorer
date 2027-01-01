@@ -664,7 +664,7 @@ class AgentTaskJobs:
         approved, route, limits = json.loads(row["input"]) if row["input"] else None, agent_tasks.route_in(profile), profile["limits"]
         about, (stale, blocked) = self.asked_by(request, profile), self.stale(db, row)
         executor = task.executor(row["executor"]) if task else None
-        others = [each for each in task.executors if each.agent != row["executor"]] if task else []
+        others = [each for each in task.executors if each.agent != row["executor"] and agent_tasks.fits(each, request)] if task else []
         sent = " and ".join(f"{services.SERVICES[each].name} ({agent_tasks.host_of(url)})" for each, url in profile["services"].items())
         why = {"agent": "the model of this agent", "task": "chosen for this task", "default": "chosen for all tasks", "chat": "the model of the chat"}
         lines = [
@@ -677,12 +677,13 @@ class AgentTaskJobs:
             f"Model: {route.name}, {why[route.reason]}. " + (
                 "It runs on this computer, and nothing leaves it." if route.here else
                 f"It runs at {route.host}: what was asked for, and what the agent reads of the table and the searches, are sent there."),
-            f"At most {limits['calls']} requests to the model, with every repeat, {limits['tools']} tools, {limits['lookups']} lookups with every try, "
-            f"{limits['tokens']:,} tokens and {round(limits['seconds'] / 60)} minutes. Resume and Retry have what is left of this.",
+            f"At most {limits['calls']} requests to the model, with every repeat, {limits['tools']} tools, "
+            + (f"{limits['lookups']} lookups with every try, " if limits["lookups"] else "")
+            + f"{limits['tokens']:,} tokens and {round(limits['seconds'] / 60)} minutes. Resume and Retry have what is left of this.",
             "Makes one new table: the region, name, position, link and source of each place. It changes nothing else, and your view stays where it is.",
         ]
         if others:
-            lines.insert(1, " ".join(f"{agents.BUILT_IN[each.agent].title} does it in another way. {each.about}" for each in others))
+            lines.insert(1, " ".join(f"{agents.BUILT_IN[each.agent].title} would do it in another way. {each.about}" for each in others))
         return {
             "lines": lines, **about, "stale": stale, "blocked": blocked, "operation": row["task"], "title": task.title if task else row["task"],
             "agent": {"id": row["executor"], "title": profile["title"], "chosen": row["chosen"]}, "limits": limits,

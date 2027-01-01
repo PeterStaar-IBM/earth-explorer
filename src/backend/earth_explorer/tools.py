@@ -2281,20 +2281,33 @@ async def prepare_agent_task(box: Toolbox, arguments: dict[str, Any], _notify: N
         question.agent))
     job = await asyncio.to_thread(box.jobs.read, number)
     return {
-        "prepared_job": {"job": number, "job_id": job["id"]}, "done_by": job["overview"]["agent"]["title"], "state": job["state"].replace("_", " "),
+        "prepared_job": {"job": number, "job_id": job["id"]}, "done_by": job["overview"]["agent"]["title"],
+        # So that it tells the user what this agent does, and not what another one would.
+        "what_it_does": job["overview"]["lines"][0], "state": job["state"].replace("_", " "),
         "note": "The chat shows the overview of the job, with Start and Cancel. Nothing is looked up until the user clicks Start. Say in one "
                 "sentence what the job will do, and don't do its work yourself.",
     }, f"Job #{number}: {job['title']}"
 
 
-def task_properties(_box: Toolbox, _allowed: Permissions | None) -> dict[str, Any]:
+def task_properties(box: Toolbox, allowed: Permissions | None) -> dict[str, Any]:
+    """What prepare_agent_task takes. Who does it is only there when two can: else there is nothing to choose."""
+    from earth_explorer import agent_tasks
+
     texts = {"type": "string"}
+    able = agent_tasks.choices(agent_tasks.COMPARE_REGIONS, box, allowed)
+    chosen = {"agent": {
+        "type": "string", "enum": [each.agent for each in able],
+        "description": "Who does it, only together with table. Looking things up takes longer and sends the regions to other services, so choose it only when the "
+        "user wants to know what the map has, or what the table misses. " + " ".join(f"{each.agent}: {each.about}" for each in able)
+        + f" Leave it out when it makes no difference to the user: {able[0].agent} does it then. Ask first when it does, and you can't tell",
+    }} if len(able) > 1 else {}
     return {
         "subject": {**texts, "description": "The kind of place, in the plural, such as 'geothermal power plants'"},
         "regions": {"type": "array", "items": texts, "description": "2 to 4 regions with a border, such as ['Iceland', 'Tuscany, Italy']"},
         "table": {**texts, "description": "The asset_id of a saved table with such places and their positions, when the user has one"},
         "title": {**texts, "description": "A name for the table that it makes, when the user gives one"},
         "no_lookups": {"type": "boolean", "description": "true when the user says that only the saved table may be used, or that nothing may be looked up"},
+        **chosen,
     }
 
 

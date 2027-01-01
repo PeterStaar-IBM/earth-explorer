@@ -1,7 +1,7 @@
 // A task that an agent does by itself, in the chat and in Jobs: how it ended, its buttons and its session.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { createJobCard, endText, retryLabel } = require("../../src/frontend/renderer/job-card.js");
+const { countedLines, createJobCard, endText, retryLabel } = require("../../src/frontend/renderer/job-card.js");
 const { sessionLine } = require("../../src/frontend/renderer/panels/job-session.js");
 
 const MADE = { outcome: "published", table: "3f0c1a2b_v1", title: "Plants", available: true, id: "3f0c1a2b", version: 1, note: "Volunteers map these.",
@@ -15,6 +15,8 @@ test("the end of a task says what it made, or why it made nothing", () => {
   assert.match(endText(job({ state: "failed", overview: {} })), /could not be finished.*\/jobs show 7/);
   assert.equal(endText(job({ state: "stopped", message: "Overpass is off.", overview: {} })), "Job #7 stopped. Overpass is off. /jobs resume 7 goes on with what is left.");
   assert.match(endText(job({ state: "dry_run", started: null })), /nothing was sent/);
+  assert.deepEqual(countedLines({ regions: [{ region: "Iceland", counted: ["OpenStreetMap with power=plant", "“Mine”"] }, { region: "Italy" }] }),
+    ["Iceland: OpenStreetMap with power=plant; and “Mine”"]);
   assert.equal(retryLabel({ task: true, calls: 3 }), "Retry · up to 3 requests");
   assert.equal(retryLabel({ task: true, calls: 0 }), "Retry · no new requests");
 });

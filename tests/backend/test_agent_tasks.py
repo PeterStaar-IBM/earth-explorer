@@ -201,13 +201,12 @@ class ApprovalTest(TaskTest):
 
     def test_the_overview_says_what_start_approves_and_nothing_goes_out_before(self):
         table = self.table()
-        number = self.ready(table=table)
+        number = self.ready(table=table, agent="geo")
         job = self.jobs.read(number)
         overview, lines = job["overview"], "\n".join(job["overview"]["lines"])
         self.assertEqual(job["title"], "Compare regions · geothermal plants in Iceland and Italy")
-        # Nobody named an agent: only one can do it.
-        self.assertEqual(overview["agent"], {"id": "geo", "title": "Geo", "chosen": "only"})
-        for said in ("the agent Geo: the only agent that can do it", "“My plants”, version 1, with 3 rows", "Nominatim (nominatim.openstreetmap.org)",
+        self.assertEqual(overview["agent"], {"id": "geo", "title": "Geo", "chosen": "jobs"})
+        for said in ("the agent Geo: chosen by you", "General would do it in another way", "“My plants”, version 1, with 3 rows", "Nominatim (nominatim.openstreetmap.org)",
                      "Overpass (overpass-api.de)", "It runs at models.example.org", "At most 16 requests", "24 lookups", "250,000 tokens", "30 minutes", "one new table"):
             self.assertIn(said, lines)
         self.assertNotIn("sk-secret", json.dumps(job) + json.dumps(self.rows("SELECT * FROM agent_tasks")))
@@ -236,7 +235,7 @@ class ApprovalTest(TaskTest):
                 self.start(number)
             self.assertEqual(self.jobs.read(number)["state"], "waiting_for_start")
 
-        number = self.ready(table=table[:8])
+        number = self.ready(table=table[:8], agent="geo")
         agents.change("geo", {"instructions": "Only large plants."}, agents.read_all()[2])
         refused(number, "settings of Geo changed")
         self.assertIn("settings of Geo changed", self.jobs.read(number)["overview"]["stale"])
@@ -267,10 +266,12 @@ class RunTest(TaskTest):
         number = self.done([
             [call("query_tables", tables=["saved"], sql="SELECT country, count(*) FROM t1 GROUP BY 1 ORDER BY 1")], *WELL[:1],
             [call("finish", parts=[{"region": "Iceland", "table": "r1"}, {"region": "Iceland", "table": "saved", "where": "country = 'IS'"},
-                                   {"region": "Italy", "table": "r2", "where": "tags->>'power' = 'plant'"}, {"region": "Italy", "table": "saved", "where": "country = 'IT'"}])]], table=table)
+                                   {"region": "Italy", "table": "r2", "where": "tags->>'power' = 'plant'"}, {"region": "Italy", "table": "saved", "where": "country = 'IT'"}])]], table=table, agent="geo")
         made = self.made(number)
         self.assertEqual([(each["region"], each["places"], each["from_table"], each["from_map"], each["confirmed"]) for each in made["regions"]],
                          [("Iceland", 3, 2, 1, 1), ("Italy", 2, 1, 1, 0)])
+        self.assertEqual(made["regions"][1]["counted"], [
+            "OpenStreetMap with power=plant and plant:source=geothermal, where tags->>'power' = 'plant'", "“My plants”, where country = 'IT'"])
         self.assertEqual(made["regions"][0]["searches"], [{"tags": {"power": "plant", "plant:source": "geothermal"}, "area": "Iceland", "found": 2, "rows": 2}])
         rows = self.read_table(made["table"])
         # One place is in both: it is there once, with its name from the table. The other Larderello is too far away.
@@ -346,11 +347,14 @@ class RunTest(TaskTest):
             [call("finish", parts=[{"region": "Iceland", "table": "saved"}, {"region": "Italy", "table": "r2"}])],
             [call("finish", parts=[{"region": "Iceland", "table": "saved", "where": "true"}, {"region": "Italy", "table": "saved", "where": "country = 'IT'"}])],
             [call("finish", parts=[{"region": "Iceland", "table": "r1", "where": "nme = 'x'"}, {"region": "Italy", "table": "r2"}])],
+            [FINISH], [call("finish", parts=[{"region": name, "table": "saved", "where": f"country = '{country}'"} for name, country in (("Iceland", "IS"), ("Italy", "IT"))])],
             # A condition that tries to add rows only gets numbers, and those of no row don't count.
-            [call("finish", parts=[{"region": "Iceland", "table": "r1", "where": "name = 'Krafla') UNION ALL SELECT 999 WHERE (true"}, {"region": "Italy", "table": "r2"}])],
-        ], table=table)
+            [call("finish", parts=[{"region": "Iceland", "table": "r1", "where": "name = 'Krafla') UNION ALL SELECT 999 WHERE (true"}, {"region": "Italy", "table": "r2"},
+                                   {"region": "Iceland", "table": "saved", "where": "false"}, {"region": "Italy", "table": "saved", "where": "false"}])],
+        ], table=table, agent="geo")
         errors = [each["error"] for each in self.heard() if "error" in each]
-        for said, error in zip(("no part for Italy", "is a search in Italy, not in Iceland", "Give a where", "Each place belongs to one region", "can't be used"), errors, strict=True):
+        for said, error in zip(("no part for Italy", "is a search in Italy, not in Iceland", "Give a where", "Each place belongs to one region", "can't be used", "saved table is not used for Iceland",
+                                "map is not used for Iceland"), errors, strict=True):
             self.assertIn(said, error)
         self.assertEqual([(row["region"], row["name"]) for row in self.read_table(self.made(number)["table"])], [("Iceland", "Krafla"), ("Italy", "Larderello")])
 
@@ -596,7 +600,7 @@ class ChatTest(TaskTest):
         allowed = self.box.permissions()
         question = tools.Question("Gateway", "session-1", str(uuid4()), permissions=allowed, agent={"id": "general", "title": "General"})
         about = next(each["function"] for each in self.box.definitions(allowed) if each["function"]["name"] == "prepare_agent_task")
-        self.assertEqual(set(about["parameters"]["properties"]), {"subject", "regions", "table", "title", "no_lookups"})
+        self.assertEqual(set(about["parameters"]["properties"]), {"subject", "regions", "table", "title", "no_lookups", "agent"})
         arguments = json.dumps({"subject": "geothermal plants", "regions": ["Iceland", "Italy"]})
         events = []
         first = asyncio.run(self.box.run("prepare_agent_task", arguments, events.append, question, "call_1"))

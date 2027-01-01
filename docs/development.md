@@ -185,3 +185,20 @@ These tests use a model that is made up and finds everything. Whether a real mod
 - A first run, before these numbers, used all 16 requests on guessed tags and made no table. Since then a search says which tags its places have, SQL can use the names of the tables, and each answer says how many requests are left.
 - In the run that failed, Overpass turned requests away and then refused connections. The agent made no table, and didn't say that there were no plants, but it used up its requests. Since then a service that doesn't answer two searches in a row stops the job, and Resume goes on with what is left.
 - **What it is for:** somebody who knows the tags is faster by hand. The agent finds the tags, and gives the same places with the same sources. One question and one small model are no proof for other questions. That was enough to add a second executor with a table as its source, which needs no lookups, and not more tasks.
+
+### Which agent a model chooses
+
+With a saved table, General and Geo can both do it. `test_agent_choice.py` checks the whole way from the chat to the table with a made-up model. These are real models on 1 January 2027, with a local copy of the map. No question named an agent. gpt-oss-20b got each question 5 times, with small changes of the descriptions after the first 2; Qwen 3.6 35B A3B got each once.
+
+| The question | Right | gpt-oss-20b | Qwen 3.6 |
+| --- | --- | --- | --- |
+| How many does my table have in each region? | General | 2 of 5. 2 chose Geo, 1 answered without a job | 1 of 1 |
+| Check my table against the map, and add what it misses | Geo | 5 of 5 | 1 of 1 |
+| Compare with my table, look nothing up | General | 5 of 5 | 1 of 1 |
+| Compare the regions. I have this table | Either, or ask | 1 General, 4 Geo, 1 of these without the table. It never asked | Geo |
+| Compare the regions, without a table | Geo, the only one | 5 of 5 | 1 of 1 |
+
+- **A wrong choice costs lookups and time,** and nothing else: on the first question General took 2 requests, no lookups, 2,382 tokens and 8 s, and Geo 8 requests, 8 lookups, 14,014 tokens and 36 s. With Geo as the only agent, each such question would cost that. The overview shows the choice before Start.
+- **A table that was to be checked was left out.** Geo once made its table from the map alone. Since then the app refuses a result in which a region misses the saved table or the map. After that Qwen and gpt-oss both gave 12 places in Iceland and 24 in Italy, and found 8 of 9 and 15 of 15 places of the table on the map. The ninth was made up for this test.
+- **Too much was counted.** gpt-oss once took all 111 power plants of Iceland for geothermal ones. The app can't know that, so it now says under the numbers what was counted.
+- These are few runs of one kind of question. That is why there are no more tasks or agents to choose from yet.

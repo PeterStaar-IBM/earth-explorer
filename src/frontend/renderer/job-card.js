@@ -1,6 +1,6 @@
 // A job in the chat: its overview with Start and Cancel, then one line that follows it, and one line at its end.
 // The card asks the backend once a second while the job scans, and every 2 seconds after that, until it ends.
-const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText, regionsText } = (() => {
+const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText, regionsText, countedLines } = (() => {
   const SCANNING_MS = 1000;
   const WAITING_MS = 2000;
   // After a question to the backend that failed.
@@ -74,6 +74,11 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
   // "3 places in Iceland, 2 in Italy", for a task of an agent that made a table.
   function regionsText({ regions = [] }) {
     return regions.map(({ region, places }, at) => `${at ? places.toLocaleString("en") : plural(places, ["place", "places"])} in ${region}`).join(", ");
+  }
+
+  // What was counted in each region: with another kind of place among it, the numbers say something else.
+  function countedLines({ regions = [] }) {
+    return regions.filter(({ counted }) => counted?.length).map(({ region, counted }) => `${region}: ${counted.join("; and ")}`);
   }
 
   // The end of a task that an agent did by itself.
@@ -296,6 +301,7 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
       end.replaceChildren(
         create("p", `job-end${failed ? " failed" : job.state === "done" ? " ok" : ""}`,
           create("span", "job-mark", failed ? "!" : job.state === "done" ? "✓" : "–"), " ", text),
+        ...countedLines(job.overview?.made ?? {}).map((line) => create("p", "model-detail", line)),
         ...(made && onOpen ? [create("div", "form-actions", button(made.kind === "table" ? "Open table" : "Open document", "", () => onOpen(made.reference, made.kind)),
           ...(job.overview?.made && onGlobe ? [button("Show on the globe", "secondary", () => onGlobe(made.reference))] : []))] : []),
         create("div", "job-card-links",
@@ -388,9 +394,9 @@ const { createJobCard, endText, jobName, duration, noteOverview, sawOverview, re
     return { stop: () => clearTimeout(timer), follow };
   }
 
-  return { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText, regionsText };
+  return { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText, regionsText, countedLines };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText, regionsText };
+  module.exports = { createJobCard, endText, jobName, duration, noteOverview, sawOverview, retryLabel, gapLabel, madeText, regionsText, countedLines };
 }

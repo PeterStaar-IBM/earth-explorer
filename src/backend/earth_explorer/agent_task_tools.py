@@ -45,21 +45,25 @@ FOUND = {"osm_type": "VARCHAR", "osm_id": "BIGINT", "name": "VARCHAR", "latitude
 def definitions(names: list[str], request: dict[str, Any]) -> list[dict[str, Any]]:
     """The tools as the model gets them."""
     region = {"type": "string", "enum": request["regions"]}
-    tables = f"{SAVED}, for the saved table, or " if request["table"] else ""
+    searches = "find_features" in names
+    tables = " or ".join([*([f"{SAVED}, for the saved table,"] if request["table"] else []), *(["the result of a search, such as r1"] if searches else [])])
+    first = "r1" if searches else SAVED
+    about_tags = " tags is JSON: tags->>'building' gives one of them." if searches else ""
     described = {
         "find_features": ("Find all places with some OpenStreetMap tags in one region. Returns the number found, some of them, the tags that they "
                           "have most, and the name of the result, such as r1.", {
             "region": region, "tags": {"type": "object", "additionalProperties": {"type": "string"},
                                        "description": "1 to 5 tags that must all match, such as {\"aeroway\": \"aerodrome\"}. '*' accepts any value."}},
                           ["region", "tags"]),
-        "query_tables": (f"Read some of these tables with one SELECT statement in DuckDB SQL. Use their names in it, such as FROM r1. tags is JSON: tags->>'building' gives one of them. "
+        "query_tables": (f"Read some of these tables with one SELECT statement in DuckDB SQL. Use their names in it, such as FROM {first}.{about_tags} "
                          f"Returns the first {MAX_PREVIEW_ROWS} rows. Nothing is saved.", {
-            "tables": {"type": "array", "items": {"type": "string"}, "description": f"{tables}the result of a search, such as r1"},
+            "tables": {"type": "array", "items": {"type": "string"}, "description": tables},
             "sql": {"type": "string"}}, ["tables", "sql"]),
         "finish": ("End the task: say which rows are the result. The app makes the table from them.", {
             "parts": {"type": "array", "items": {"type": "object", "required": ["region", "table"], "properties": {
-                "region": region, "table": {"type": "string", "description": f"{tables}a result of a search in this region, such as r1"},
-                "where": {"type": "string", "description": "A SQL condition for its rows, such as country = 'Iceland' or tags->>'building' = 'church'. Leave it out for all rows of a search"}}}},
+                "region": region, "table": {"type": "string", "description": tables},
+                "where": {"type": "string", "description": "A SQL condition for its rows, such as country = 'Iceland'" + (
+                    " or tags->>'building' = 'church'. Leave it out for all rows of a search" if searches else "")}}}},
             "note": {"type": "string", "description": "What to know about the result, in one or two sentences, such as what the source may miss"}}, ["parts"]),
     }
     return [{"type": "function", "function": {"name": name, "description": described[name][0], "parameters": {
@@ -265,7 +269,21 @@ class Desk:
             checked.append({"region": region, "table": name, "where": where, "rows": len(rows)})
         if missing := [each for each in self.request["regions"] if each not in {part["region"] for part in checked}]:
             raise ToolError(f"There is no part for {' and '.join(missing)}. Point at its search, also when it found nothing.")
+        # Each source that the overview promised is used in each region: else a table that was to be checked could be left out silently.
+        for region in self.request["regions"]:
+            used = {part["table"] == SAVED for part in checked if part["region"] == region}
+            if self.approved and True not in used:
+                raise ToolError(f"The saved table is not used for {region}. Add a part with table {SAVED} and a where for its rows in {region}, also when "
+                                "it has none there. The app compares them with the search.")
+            if self.lookups.addresses and False not in used:
+                raise ToolError(f"The map is not used for {region}. Add a part with a search there, also when it found nothing.")
         return {"rows": sum(part["rows"] for part in checked)}, {"parts": checked, "note": " ".join(note.split())}
+
+    def basis(self, part: dict[str, Any]) -> str:
+        """What a part of the result took, for the user, who can see then that it was too much or too little."""
+        source = f"“{self.approved['title']}”" if part["table"] == SAVED else \
+            f"{MAP} with " + " and ".join(f"{key}={value}" for key, value in self.found[part["table"]]["tags"].items())
+        return f"{source}, where {' '.join(part['where'].split())}" if part["where"] else source
 
     def compose(self, final: dict[str, Any]) -> tuple[list[list[Any]], dict[str, Any], list[str]]:
         """The rows of the table, what to know about them, and the licenses of their sources."""
@@ -295,7 +313,7 @@ class Desk:
             licenses += [self.approved["license"]] if saved else []
             licenses += [LICENSES[MAP]] if on_map else []
             regions.append({
-                "region": region, "places": len(saved) + len(added), "without_position": sum(item["lat"] is None for item in (*saved, *added)),
+                "region": region, "counted": [self.basis(part) for part in final["parts"] if part["region"] == region], "places": len(saved) + len(added), "without_position": sum(item["lat"] is None for item in (*saved, *added)),
                 **({"from_table": len(saved)} if (region, SAVED) in chosen else {}),
                 **({"from_map": len(added), "confirmed": len(same) if saved else None, "searches": [
                     {key: about[key] for key in ("tags", "area", "found", "rows")} for about in searched.values()]} if searched else {})})

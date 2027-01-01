@@ -2293,6 +2293,15 @@ code.row-id {
   margin: 0.3rem 0 0.8rem;
 }
 
+.task-form input[type="checkbox"],
+.analysis-form input[type="checkbox"] {
+  display: inline-block;
+  width: auto;
+  margin: 0 0 0 0.4rem;
+  vertical-align: middle;
+}
+
+.task-form textarea,
 .analysis-lines textarea {
   display: block;
   width: 100%;

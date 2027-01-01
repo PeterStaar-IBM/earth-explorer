@@ -6,7 +6,7 @@
 
 [Goals](#1-goals-and-examples) · [Baseline](#2-current-behavior-and-review-findings) · [Tools](#3-tool-groups-and-permissions) · [Profiles](#4-agent-profiles-and-session-settings) · [Limits](#5-model-context-and-output-limits) · [Navigation](#6-left-panel-navigation) · [Jobs](#7-background-job-selection-and-approval) · [Implementation](#8-implementation) · [Release checks](#9-release-checks) · [Review decisions](#10-decisions-from-claudes-review) · [Additional findings](#11-additional-findings-and-regression-cases)
 
-**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 9 are done; the other phases are open.
+**Status.** Proposed, with Claude’s review incorporated on 1 January 2027. Sections 3–7 define the intended behavior. Section 8 is the single implementation checklist. Sections 10–11 record the reasons and evidence behind it. Phases 0 to 10 are done; the other phases are open.
 
 ## 1. Goals and examples
 
@@ -670,7 +670,7 @@ Phase 9 can proceed after the first release without waiting for all document win
 
 ### Phase 10. Let chat choose an executor
 
-- [ ] **23. Define a task with two genuinely eligible executors.** Requires 22.
+- [x] **23. Define a task with two genuinely eligible executors.** Requires 22.
 
     1. Select a shared objective and output contract supported by two distinct execution strategies. One candidate is a location comparison from a saved table. Test General restricted to the approved table and Geo with permitted geographic enrichment. For the overlap case, supply enough coordinates and context for both strategies to be viable. Validate both strategies on the same inputs before exposing the choice.
     2. Register eligibility, default ID, task description, required capabilities, permitted sources, execution settings and meaningful differences for each candidate. Derive the eligible set from caller rights, task requirements, available services and scope. A shared label or additional job kind alone is insufficient.
@@ -678,7 +678,9 @@ Phase 9 can proceed after the first release without waiting for all document win
 
     **Verify** — Run both executors directly on a shared fixture. Inspect actual differences in model instructions, allowed tools or acquisition of evidence. Show that disabling a required service removes only the affected choice and cannot broaden scope.
 
-- [ ] **24. Allow chat to select a compatible executor at preparation.** Requires 23.
+    **Done, 1 January 2027** — `compare_regions` with a saved table: **General** has only that table and no services, **Geo** also searches the map, marks which places are there and adds the others. On the same table they differ in instructions, tools, addresses and rows (`test_agent_choice.py`). Who can do it follows from who asks, the request, `/services` and `/tools`; with a service off only Geo goes, and General gets nothing more. General is the default, so that nothing goes to a map service unless somebody chose that or there is no table.
+
+- [x] **24. Allow chat to select a compatible executor at preparation.** Requires 23.
 
     1. Expose an optional `agent` and the eligible IDs in the relevant task preparation schema when the choice matters. Give the Jobs form the same choices. Preserve the existing structured schema for operations whose executor remains fixed. Let the existing chat turn make the choice without an extra routing call during scan.
     2. Validate the proposed ID, caller authority, permitted sources and task compatibility against the backend registry. Reject a forged profile, prompt, model or expanded scope. Resolve an omitted choice to the applicable default. Record which decision came from chat, the form or fallback.
@@ -687,13 +689,17 @@ Phase 9 can proceed after the first release without waiting for all document win
 
     **Verify** — Test omission, an explicit equivalent, a distinct explicit strategy, concurrent resubmission, changed default, invalid and revoked IDs, a stale overview and Retry. Verify actual execution agrees with the approved selection and the fixed document operations remain unchanged.
 
-- [ ] **25. Prove automatic delegation end to end.** Requires 24.
+    **Done, 1 January 2027** — `agent` in `prepare_agent_task`, only when two can do it, and **Compare regions** in Jobs with the same choice (checked in Electron). Left out and the default named are one job, another agent is its own, 12 at once make 2, and a request finds its first decision after the default changed. The overview says who does it, who chose it, and what the other would do. Document operations are as before.
+
+- [x] **25. Prove automatic delegation end to end.** Requires 24.
 
     1. Create paired user requests for the shared task. One should favor the coverage of the saved table and one should favor verifying it against geographic sources. Keep both executors eligible for these choice tests. Separately test a hard local-only instruction that removes any executor requiring an external lookup. Include an ambiguous request requiring clarification and a request whose required service is unavailable.
     2. Drive the real chat-to-preparation path with deterministic model fixtures and inspect both offered choices, selected ID, planned actions, approval, actual tools, destinations, published evidence and session record. Repeat after restart and with a changed default.
     3. Run separate live-model trials to evaluate whether the model chooses appropriately without the user naming an agent. Compare task success, wrong selections, unnecessary external calls, cost and time with the single-executor baseline. Document failures before widening availability.
 
     **Verify** — Two meaningful choices are exercised for the same task. The selected executor changes observed work, no disallowed action succeeds, no job starts before approval, and the recorded decision survives retry. Mark the original automatic agent-selection goal complete only at this point.
+
+    **Done, 1 January 2027** — `DelegationTest`: two questions lead to two agents, other addresses and other rows, each after Start and a restart; also nothing may be looked up, a question back, a service that is off, and a changed default. Live with gpt-oss-20b and Qwen 3.6, on a local copy of the map (`docs/development.md`): right wherever the map was asked for or forbidden; on a question about the table alone gpt-oss chose right only 2 of 5 times, which costs lookups and shows in the overview. It never asked back on an unclear question. Two faults came out of these trials: a saved table that was left out, which the app now refuses, and a broad search that was counted whole, which the result now shows. So no wider choice for now.
 
 ## 9. Release checks
 

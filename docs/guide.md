@@ -320,13 +320,15 @@ A job that makes one table or document writes nothing when a document fails, and
 Ask in the chat, such as "compare the geothermal power plants in Iceland and Italy in the background". An agent then works by itself: it chooses what to search for in each of 2 to 4 regions, and makes one table of all places with their region, position, link and source.
 
 - **You approve it first.** The overview says which agent does it, what it reads, where it looks things up, which model it asks and where that runs, and the most requests, lookups, tokens and minutes. Nothing goes out before **Start**.
-- **With a saved table** that has positions, it checks which of your places are on the map within 1 km (`confirmed_by`), and adds those that the table misses.
+- **Without a table,** Geo does it, with OpenStreetMap.
+- **With a saved table** that has positions, two agents can do it. **General** works only with your table, and looks nothing up. **Geo** also checks which of your places are on the map within 1 km (`confirmed_by`), and adds those that the table misses. The chat chooses by what you ask, and the overview says which agent, and who chose it. When nobody chooses, it is General. Say "look nothing up", and Geo can't be chosen.
+- **In Jobs,** **Compare regions** opens a form for the same, where you choose yourself.
 - **The model can't make up a place.** It only says which rows of a search or of your table are the result. The app copies them.
 - **It can't do anything else:** no other tables or documents, no web pages, no other jobs, and it never changes what you see. When it ends, click **Open table** or **Show on the globe**.
 - **Stop, Resume and Retry** go on where it was. What succeeded is not asked again, and there is never more than you approved. When nothing is left, ask for a new job.
 - A service that you turn off in `/services` stops the job at once, and so does one that doesn't answer two searches in a row. Resume goes on with what is left, also later.
 
-The numbers are as complete as OpenStreetMap is there. Look at the tags that it searched: the session of the job has them.
+**Look at what was counted.** Under the numbers it says so for each region, such as `OpenStreetMap with power=plant`. That is all power plants, not only the geothermal ones: a model can make this mistake. The numbers are also only as complete as OpenStreetMap is there.
 
 ## Sessions
 

@@ -175,6 +175,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/frontend/renderer/panels/service-panel.js` | The Services and Tools views: one row for each with its switch, as in the Library, and a page for each |
 | `src/frontend/renderer/panels/asset-panel.js` | The Assets view: one row for each table with a ⋯ menu, as in the Library, and the page of a table with its Details |
 | `src/frontend/renderer/panels/analysis-form.js` | The form in Jobs that prepares an analysis, shown when this version has one |
+| `src/frontend/renderer/panels/task-form.js` | The form in Jobs for a comparison of regions, and which agents can do it |
 | `src/frontend/renderer/panels/analysis-results.js` | The results of an analysis in Jobs: values before and after, their places in the document, Accept, Reject and Undo |
 | `src/frontend/renderer/panels/job-session.js` | The session of a document of a job: the requests, the answers and what became of them; and the list of them under a job in the chat |
 | `src/frontend/renderer/job-card.js` | A job in the chat: its overview with Start and Cancel, its progress, and its end |
