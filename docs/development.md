@@ -37,6 +37,19 @@ The tests use a new data home in a temporary folder; they never touch `.local/`.
 
 They check names, not meanings: the reasons and the recovery steps are written by hand.
 
+### A new DocLang or Docling
+
+The places in a document (`document_index.py`) are what saved evidence points to, so a new version of DocLang or Docling must find the same ones. Before the update, save what the app reads in your own documents, and after it compare:
+
+```bash
+uv run --project src/backend --no-sync python src/scripts/check-doclang.py --save before.json
+uv run --project src/backend --no-sync python src/scripts/check-doclang.py --compare before.json
+```
+
+It only reads the library. With 123 documents it takes about a minute. When something differs that is no mistake, raise `REVISION` in `document_index.py`; evidence of before is then shown as one to check again.
+
+DocLang is pinned to a commit in `src/backend/pyproject.toml`, and compiled by `npm run setup`. All that the app asks of an archive goes through `doclang_io.py`, with the limits for its size and number of files.
+
 ## The documentation site
 
 `docs/` is also a website, built with [MkDocs Material](https://squidfunk.github.io/mkdocs-material/) from `mkdocs.yml`. To build it and look at it on your computer:
