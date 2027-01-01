@@ -17,7 +17,10 @@ from uuid import uuid4
 
 import httpx
 
-from earth_explorer import analysis_calls, analysis_operations, document_metadata, models, paths
+from earth_explorer import (
+    analysis_calls, analysis_operations, classify_documents, classify_pictures, classify_types, describe_pictures, describe_tables,
+    document_metadata, extract_metadata, extract_rows, gather_metrics, models, paths, repair_headings, summarize, tools,
+)
 from earth_explorer.analysis_calls import Unusable, json_of
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
@@ -843,6 +846,40 @@ class ChatTest(AnalysisTest):
         # A model can't say for whom it asks.
         [refused] = self.answer([("prepare_analysis_job", {**request, "session": "another"})])
         self.assertFalse(refused["ok"])
+
+    def test_a_model_can_not_choose_the_model_of_a_job(self):
+        request = {"scope": {"documents": [self.document]}, "operation": "measure"}
+        for extra in ({"model": "Here"}, {"write_model": "Here"}, {"agent": "documents"}, {"origin": "jobs"},
+                      {"scope": {"results": {"job": 1, "revision": 2}}}):
+            with self.subTest(extra=extra):
+                [refused] = self.answer([("prepare_analysis_job", {**request, **extra})])
+                self.assertFalse(refused["ok"])
+                self.assertRegex(refused["content"], "has no")
+        self.assertEqual(self.rows("SELECT count(*) FROM jobs"), [(0,)])
+        # The form in Jobs can.
+        number = self.prepare(request["scope"], model="Here")
+        self.assertEqual(json.loads(self.rows("SELECT routes FROM analysis_requests WHERE job_no = ?", number)[0][0])["read"]["name"], "Here")
+
+    def test_the_choices_of_all_operations_are_offered_and_each_takes_its_own(self):
+        analysis_operations.OPERATIONS.clear()
+        for each in (extract_metadata, classify_types, classify_documents, extract_rows, gather_metrics, summarize, classify_pictures,
+                     describe_pictures, describe_tables, repair_headings):
+            analysis_operations.install(each.OPERATION)
+        options = tools.analysis_properties(self.box)["options"]["properties"]
+        self.assertLessEqual({"save", "overwrite", "fill_missing", "review"}, set(options["write"]["enum"]))
+        self.assertEqual(len(options["write"]["enum"]), len(set(options["write"]["enum"])))
+        scope = {"documents": [self.document]}
+        for operation in analysis_operations.OPERATIONS.values():
+            for name, option in operation.options.items():
+                self.assertIn(f"({operation.name}", options[name]["description"])
+                for choice in option.choices if option.kind == "choice" else ():
+                    self.assertIn(choice, options[name]["enum"])
+        def write(operation, value):
+            return analysis_operations.checked({"scope": scope, "operation": operation, "options": {"write": value}})["options"]["write"]
+        for operation, good, bad in (("classify_pictures", "save", "overwrite"), ("repair_headings", "overwrite", "save")):
+            self.assertEqual([write(operation, value) for value in (good, "review")], [good, "review"])
+            with self.assertRaisesRegex(AppError, "write is one of"):
+                write(operation, bad)
 
     def test_an_answer_that_prepares_a_job_changes_no_metadata(self):
         edit = ("edit_document_metadata", {"documents": [{"document": self.document, "set": {"year": 2001}}]})

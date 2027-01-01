@@ -138,7 +138,7 @@ models:
   const ask = (model, content, onEvent, signal) =>
     backend.chat(model, [{ role: "user", content }], onEvent, null, signal);
   const events = [];
-  assert.deepEqual(await ask("Gateway", "hi", (event) => events.push(event)), { messages: [{ role: "assistant", content: "Héllo" }] });
+  assert.deepEqual(await ask("Gateway", "hi", (event) => events.push(event)), { messages: [{ role: "assistant", content: "Héllo" }], status: "complete" });
   assert.deepEqual(events, [
     { thinking: "Hm" }, { thinking: "So." }, { text: "Hé" }, { text: "llo" },
   ]);

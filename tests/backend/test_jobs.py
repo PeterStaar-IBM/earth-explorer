@@ -421,6 +421,44 @@ class JobsTest(unittest.TestCase):
         self.assertNotIn(numbers[0], [job["number"] for job in self.jobs.list_page()["jobs"]])
         self.assertIn(numbers[0], [job["number"] for job in self.jobs.list_page(hidden=True)["jobs"]])
 
+    def test_a_running_job_is_found_behind_many_newer_ones(self):
+        running = self.ask(["a"])
+        self.work.behaviour[running, 1] = "block"
+        self.jobs.wait(running)
+        self.jobs.start(running, self.jobs.read(running)["revision"])
+        self.addCleanup(self.work.released.set)
+        newer = [self.ask(["a"]) for _ in range(50)]
+        for job_no in newer:
+            self.jobs.wait(job_no)
+            self.jobs.cancel(job_no)
+        self.assertNotIn(running, [job["number"] for job in self.jobs.list_page()["jobs"]])
+        self.assertEqual([job["number"] for job in self.jobs.list_page(state="running")["jobs"]], [running])
+        box = SimpleNamespace(jobs=self.jobs)
+        found, _ = asyncio.run(tools.list_jobs(box, {"state": "running"}, lambda _: None))
+        self.assertEqual([job["job"] for job in found["jobs"]], [running])
+        # With the kind too, in pages, and without what waits for Start.
+        self.assertEqual(self.jobs.list_page("other", state="running")["jobs"], [])
+        waiting = self.ask(["a"])
+        self.jobs.wait(waiting)
+        self.assertEqual([job["number"] for job in self.jobs.list_page(state="running")["jobs"]], [running])
+        first = self.jobs.list_page(limit=30, state="cancelled")
+        second = self.jobs.list_page(cursor=first["next_cursor"], limit=30, state="cancelled")
+        self.assertEqual([job["number"] for job in [*first["jobs"], *second["jobs"]]], newer[::-1])
+        for other in ({}, {"state": "running"}, {"kind": "other", "state": "cancelled"}):
+            with self.assertRaisesRegex(AppError, "out of date"):
+                self.jobs.list_page(cursor=first["next_cursor"], **other)
+        with self.assertRaisesRegex(AppError, "state of a job is one of"):
+            self.jobs.list_page(state="busy")
+        # The tool goes on with its cursor.
+        listed, _ = asyncio.run(tools.list_jobs(box, {"state": "cancelled"}, lambda _: None))
+        cursor = listed["note"].rpartition("cursor ")[2].rstrip(".")
+        more, _ = asyncio.run(tools.list_jobs(box, {"state": "cancelled", "cursor": cursor}, lambda _: None))
+        self.assertEqual([job["job"] for job in [*listed["jobs"], *more["jobs"]]], newer[::-1][:40])
+        # When it ends, it leaves the list.
+        self.work.released.set()
+        self.jobs.wait(running, ("done",))
+        self.assertEqual(self.jobs.list_page(state="running")["jobs"], [])
+
     def test_items_in_pages(self):
         job_no = self.ask(["a"] * 120)
         self.jobs.wait(job_no)

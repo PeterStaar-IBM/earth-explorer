@@ -29,7 +29,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/models/thinking` | `{"name": …, "level": …}` | Sets how much a model thinks |
 | `POST /api/models/task` | `{"task": "default" or a task, "role": null or a part, "model": <model, "chat" or null>}` | Chooses the model of a task; null takes the choice away |
 | `POST /api/models/prepare` | `{"name": …}` | Loads the model and lets it read the system prompt. Streams JSON lines |
-| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"v": 1, "view": "library", "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}}` (`screen` is optional: what is open left of the chat, see [below](#what-is-open-left-of-the-chat)). Also `session` and `request_id`, a UUID for this question, both from the main process: a job that the model prepares belongs to them | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, `library` when the titles or metadata that the model changed are saved, and the end |
+| `POST /api/chat` | `{"model": …, "messages": [...], "screen": {"v": 1, "view": "library", "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}}` (`screen` is optional: what is open left of the chat, see [below](#what-is-open-left-of-the-chat)). Also `session` and `request_id`, a UUID for this question, both from the main process: a job that the model prepares belongs to them | Streams the answer as JSON lines (`application/x-ndjson`): text, thinking, tool steps, charts, map changes, `library` when the titles or metadata that the model changed are saved, and the end: the new `messages` and a `status`. `complete`: they belong in the next request. `incomplete`, with a `reason` such as `length`, `content_filter` or `disconnected`: the reply broke off, its tool calls did not run, no title or metadata was saved, and the next request leaves it out |
 
 ### Settings
 
@@ -83,7 +83,7 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 
 | Route | Input | Result |
 | --- | --- | --- |
-| `GET /api/jobs` | `kind`, `cursor`, `limit`, `hidden` | A page of jobs, newest first, each with its counts and an estimate of the time left. `hidden=true` also lists the cleared jobs |
+| `GET /api/jobs` | `kind`, `state`, `cursor`, `limit`, `hidden` | A page of jobs, newest first, or only those in a `state` such as `running` (without `scanning` and `waiting_for_start`), each with its counts and an estimate of the time left. `hidden=true` also lists the cleared jobs |
 | `GET /api/jobs/{reference}` | – | One job, by its number, its UUID or the first 8 characters of its UUID, with its overview and its `revision`. `number` counts up; `id` is its UUID; `name` is its name for people (empty until it is named). `progress` (also in the list): for a job that converts, `{"unit": "pages" or "files", "done", "total", "seconds_left", "current": [{"name", "pages"}]}`, or empty; for an analysis, [its steps](#the-progress-of-an-analysis). `look_first`: Start needs the overview on screen. `retry`: what Retry allows, `{"documents", "calls", "run_revision"}`, or empty |
 | `GET /api/jobs/{reference}/items` | `state`, `cursor`, `limit` | A page of its items, such as `state=failed` |
 | `GET /api/jobs/operations` | – | `{"operations": [{"name", "title", "about", "writes", "makes", "scopes", "parts", "options"}]}`: what an analysis can do in this version |
@@ -150,7 +150,7 @@ Each payload has `"v": 1`, `view`, `mode` and `status` (`loading`, `ready` or `e
 | `library` | `document` | **`document`** (`3f0c1a2b_v1`), `reading` (`pages`, `text` or `both`: told to the model; `text` for a document without page images), `part` (`{"kind": "picture" or "table", "number": 3, "display": "standalone"}`) |
 | `assets` | `list` | `collection_id`, `search` |
 | `assets` | `table` | **`asset`** (`3f0c1a2b_v1`) |
-| `jobs` | `list` | `kind` |
+| `jobs` | `list` | `kind`, `state` |
 | `jobs` | `detail` | **`job`** (its number), `revision`, `items` (`all` or `failed`) |
 | `sessions` | `list` | – |
 | `sessions` | `detail` | **`session`**, `current` (true when it is the session that asks) |
@@ -197,7 +197,7 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `assets:list` | `assets(cursor, collection)` | `GET /api/assets`, with the sessions that use each table |
 | `assets:byReference` | `assetByReference(reference)` | `GET /api/assets/by-reference/{reference}` |
 | `assets:delete` | `deleteAsset(id, version)` | `POST /api/assets/delete` |
-| `backend:jobs` | `jobs(kind, cursor, hidden)` | `GET /api/jobs` |
+| `backend:jobs` | `jobs(kind, cursor, hidden, state)` | `GET /api/jobs` |
 | `backend:job` | `job(reference)` | `GET /api/jobs/{reference}` |
 | `backend:jobItems` | `jobItems(reference, state, cursor)` | `GET /api/jobs/{reference}/items` |
 | `backend:changeJob` | `changeJob(action, job, revision, kind, selection, approval, review)` | `POST /api/jobs/change` |

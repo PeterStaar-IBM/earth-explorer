@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping
 
 from earth_explorer.assets import REFERENCE, STRUCTURED, UNSTRUCTURED, reference
 from earth_explorer.collection_store import FULL_ID
+from earth_explorer.jobs import STATES as JOB_STATES
 from earth_explorer.settings import AppError
 from earth_explorer.tools import job_for_model, version_title
 
@@ -134,7 +135,7 @@ FIELDS: dict[tuple[str, str], dict[str, Callable[[Any], Any]]] = {
     ("library", "document"): {"document": asset_reference, "reading": one_of("pages", "text", "both"), "part": part},
     ("assets", "list"): {"collection_id": collection_id, "search": text},
     ("assets", "table"): {"asset": asset_reference},
-    ("jobs", "list"): {"kind": text},
+    ("jobs", "list"): {"kind": text, "state": one_of(*JOB_STATES)},
     ("jobs", "detail"): {"job": positive, "revision": revision, "items": one_of("all", "failed")},
     ("sessions", "list"): {},
     ("sessions", "detail"): {"session": session_id, "current": boolean},
@@ -384,7 +385,8 @@ def assets_table(box: Any, clean: dict[str, Any]) -> ScreenContext:
 
 def jobs_list(_box: Any, clean: dict[str, Any]) -> ScreenContext:
     kind = f" of the kind {quoted(clean['kind'])}" if "kind" in clean else ""
-    return made(clean, RESOLVED, f"the user is browsing the list of background jobs{kind}. No job is open.")
+    state = f", only those in the state {clean['state'].replace('_', ' ')}" if "state" in clean else ""
+    return made(clean, RESOLVED, f"the user is browsing the list of background jobs{kind}{state}. No job is open.")
 
 
 def jobs_detail(box: Any, clean: dict[str, Any]) -> ScreenContext:

@@ -229,7 +229,8 @@ const SENTINEL = "SENTINEL-sk-do-not-send";
 
 test("Jobs: the list with its kind, or one job with the revision on screen", () => {
   assert.deepEqual(jobScreen({ mode: "list", status: "ready", kind: "library_add" }), { mode: "list", status: "ready", kind: "library_add" });
-  assert.deepEqual(jobScreen({ mode: "list", status: "ready", kind: null }), { mode: "list", status: "ready" });
+  assert.deepEqual(jobScreen({ mode: "list", status: "ready", kind: null, state: null }), { mode: "list", status: "ready" });
+  assert.deepEqual(jobScreen({ mode: "list", status: "ready", kind: null, state: "running" }), { mode: "list", status: "ready", state: "running" });
   assert.deepEqual(jobScreen({ mode: "detail", status: "ready", job: 7, revision: 4, items: "failed" }),
     { mode: "detail", status: "ready", job: 7, revision: 4, items: "failed" });
   assert.equal(jobScreen({ mode: "detail", status: "ready", job: "7" }), null);

@@ -74,7 +74,7 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
         index, id: `call${chats.length}${index}`, function: { name, arguments: typeof args === "string" ? args : JSON.stringify(args) },
       }));
       response.writeHead(200, { "Content-Type": "text/event-stream" });
-      response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: step.content, tool_calls: calls } }] })}\n\ndata: [DONE]\n\n`);
+      response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: step.content, tool_calls: calls }, finish_reason: step.reason }] })}\n\ndata: [DONE]\n\n`);
     } else {
       send(url.pathname === "/v1/models" ? { data: [{ id: "m" }] } : {}, url.pathname.startsWith("/api/") ? 404 : 200);
     }
@@ -445,8 +445,9 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
     ["answer", "Once upon"], ["user", "/home"], ["tool_result", "Stopped"], ["finished", "stopped"],
   ]);
 
-  // Mistakes are reported to the model, and don't end the conversation.
-  const wrong = await ask([{ calls: [
+  // Mistakes are reported to the model, and don't end the conversation. The server says that the calls are complete:
+  // without that, arguments that can't be read are a reply that broke off.
+  const wrong = await ask([{ reason: "tool_calls", calls: [
     ["nope", {}], ["show_place", "{broken"], ["show_place", { place: "Nowhere" }], ["show_markers", { assets: ["results99"] }],
   ] }]);
   assert.deepEqual(wrong.results.map(({ error }) => typeof error), Array(4).fill("string"));

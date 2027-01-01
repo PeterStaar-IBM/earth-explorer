@@ -127,6 +127,20 @@
                 <option value="library_reconvert">Converting again</option>
               </select>
             </label>
+            <label class="model-detail">State
+              <select class="job-state-filter">
+                <option value="">Any state</option>
+                <option value="running">Running</option>
+                <option value="scanning">Scanning</option>
+                <option value="waiting_for_start">Waiting for Start</option>
+                <option value="done">Done</option>
+                <option value="done_with_errors">Done, with errors</option>
+                <option value="failed">Failed</option>
+                <option value="stopped">Stopped</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="dry_run">Dry run</option>
+              </select>
+            </label>
             <button class="clear-jobs secondary" type="button">Clear finished jobs</button>
             <button class="new-analysis" type="button" hidden>Analyse documents</button>
           </header>

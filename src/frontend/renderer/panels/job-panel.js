@@ -178,6 +178,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     const list = element.querySelector(".card-list");
     const message = element.querySelector(".page-message");
     const filter = element.querySelector(".job-kind");
+    const stateFilter = element.querySelector(".job-state-filter");
     const analysis = createAnalysisForm({ element, call, onPrepared: (number) => openJob(number) });
     // Every result that waits, of a job that was asked to wait for a review: folded above its documents.
     const review = createAnalysisResults({ call, onOpenDocument, onDecided: () => decided() });
@@ -289,7 +290,9 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
         message.textContent = cursor ? "" : "Loading the jobs…";
       }
       try {
-        const page = await call("jobs", filter.value || null, cursor, false);
+        // As asked: a filter that changes meanwhile loads the list again.
+        const [kind, jobState] = [filter.value || null, stateFilter.value || null];
+        const page = await call("jobs", kind, cursor, false, jobState);
         if (!state.isLatest(current)) {
           return;
         }
@@ -300,9 +303,11 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
           list.replaceChildren(...cards);
         }
         pager.update(page, !cursor);
-        message.textContent = page.jobs.length || cursor ? "" : "No jobs. /library add starts one.";
-        schedule(!cursor && page.jobs.some((job) => ACTIVE.has(job.state)));
-        state.drawn(current, { mode: "list", kind: filter.value || null });
+        message.textContent = page.jobs.length || cursor ? ""
+          : kind || jobState ? "No jobs match these filters." : "No jobs. /library add starts one.";
+        // A list of only running jobs can get one that this list doesn't show yet.
+        schedule(!cursor && (ACTIVE.has(jobState) || page.jobs.some((job) => ACTIVE.has(job.state))));
+        state.drawn(current, { mode: "list", kind, state: jobState });
       } catch (error) {
         message.textContent = error.message;
         state.failed(current);
@@ -595,6 +600,7 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     }
 
     filter.addEventListener("change", () => loadList());
+    stateFilter.addEventListener("change", () => loadList());
     element.querySelector(".clear-jobs").addEventListener("click", async () => {
       try {
         await call("changeJob", "hide", null, null, filter.value || null);
@@ -605,9 +611,11 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     });
 
     return {
-      // kind: only the jobs of one kind, such as library_add for /library jobs.
-      load(kind = "") {
+      // kind: only the jobs of one kind, such as library_add for /library jobs. state: only those in it, such as
+      // running. Without them, the list has every job again.
+      load(kind = "", state = "") {
         filter.value = kind;
+        stateFilter.value = state;
         loadAnalysis().catch(() => {});
         return loadList();
       },
@@ -617,15 +625,15 @@ const { createJobPanel, jobLine, jobStateText, progressOf, progressBlock, jobScr
     };
   }
 
-  // What the Jobs view shows, for the chat (screen-context.js): the list with its kind, or one job by its number with
+  // What the Jobs view shows, for the chat (screen-context.js): the list with its filters, or one job by its number with
   // the revision of the overview on screen and which items are listed. While loading or after an error, only the mode
   // and status.
-  function jobScreen({ mode, status, kind, job, revision, items }) {
+  function jobScreen({ mode, status, kind, state, job, revision, items }) {
     if (status !== "ready") {
       return { mode, status };
     }
     if (mode === "list") {
-      return { mode, status, ...(kind ? { kind } : {}) };
+      return { mode, status, ...(kind ? { kind } : {}), ...(state ? { state } : {}) };
     }
     if (!Number.isInteger(job)) {
       return null;

@@ -70,6 +70,8 @@ ID_START = re.compile(r"[0-9a-f]{8}(?:-?[0-9a-f-]{0,28})")
 # At start, the jobs from before without a name get one, up to this many.
 NAME_AT_START = 20
 ENDED = ("dry_run", "done", "done_with_errors", "failed", "stopped", "cancelled")
+# Every state of a job, in the order in which it can have them.
+STATES = ("scanning", "waiting_for_start", "running", *ENDED)
 OPEN_ITEMS = ("waiting", "retry_wait", "running")
 SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
@@ -1075,14 +1077,19 @@ class Jobs:
             return {**self.described(db, job), "overview": kind.overview(db, job["job_no"]) if kind else {}}
 
     def list_page(self, kind: str | None = None, cursor: Any = None, limit: Any = None,
-                  hidden: bool = False) -> dict[str, Any]:
-        """Jobs, newest first, a page at a time."""
-        size, name = pages.page_size(limit), f"jobs:{kind or 'all'}:{'hidden' if hidden else 'shown'}"
+                  hidden: bool = False, state: Any = None) -> dict[str, Any]:
+        """Jobs, newest first, a page at a time; or only those in one state, however many newer ones there are."""
+        if state is not None and state not in STATES:
+            raise AppError(f"The state of a job is one of {', '.join(STATES)}.")
+        size, name = pages.page_size(limit), f"jobs:{kind or 'all'}:{state or 'any'}:{'hidden' if hidden else 'shown'}"
         after = pages.decode(cursor, name, ("job_no",)) if cursor else None
         conditions, values = ["1"], []
         if kind:
             conditions.append("kind = ?")
             values.append(kind)
+        if state:
+            conditions.append("state = ?")
+            values.append(state)
         if not hidden:
             conditions.append("hidden IS NULL")
         if after:

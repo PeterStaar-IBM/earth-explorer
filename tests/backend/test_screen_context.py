@@ -265,6 +265,11 @@ class ScreenContextTest(unittest.TestCase):
 
     # Jobs, the globe and the rest
 
+    def test_the_list_of_jobs_says_its_filters(self):
+        note = self.resolve(ready("jobs", "list", kind="library_add", state="waiting_for_start")).note
+        self.assertIn("of the kind \"library_add\", only those in the state waiting for start", note)
+        self.assertEqual(self.resolve(ready("jobs", "list", state="busy")).outcome, "invalid")
+
     def test_an_open_job(self):
         context = self.resolve(ready("jobs", "detail", job=7, revision=4, items="failed"))
         self.assertIn("job #7", context.note)

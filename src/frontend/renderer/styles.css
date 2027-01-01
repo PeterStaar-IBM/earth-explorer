@@ -384,7 +384,8 @@ body {
 }
 
 .thinking select,
-.job-kind {
+.job-kind,
+.job-state-filter {
   width: 9.5rem;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -1947,7 +1948,8 @@ code.row-id {
 }
 
 /* The Jobs view */
-.job-kind {
+.job-kind,
+.job-state-filter {
   width: auto;
   margin-left: 0.3rem;
 }

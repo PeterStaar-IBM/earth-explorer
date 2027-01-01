@@ -106,3 +106,23 @@ test("the Library shows changed titles once they are saved, not when the model a
   await conversation.ask("set the title", "Test", false);
   assert.deepEqual(seen, ["asked", "library"]);
 });
+
+test("an answer that broke off stays on screen, and is not sent with the next question", async () => {
+  const { createConversation } = setup();
+  const sent = [];
+  const replies = [{ status: "incomplete", reason: "length" }, { status: "complete" }, { status: "complete" }];
+  const call = async (method, ...args) => {
+    if (method !== "chat") {
+      return {};
+    }
+    sent.push(args[2].map(({ content }) => content));
+    args[4]({ text: "Text." });
+    return { messages: [{ role: "assistant", content: `Answer ${sent.length}` }], ...replies.shift() };
+  };
+  const conversation = createConversation(options("a", call, () => null));
+  for (const question of ["one", "two", "three"]) {
+    await conversation.ask(question, "Test", false);
+  }
+  assert.deepEqual(sent, [["one"], ["two"], ["two", "Answer 2", "three"]]);
+  delete globalThis.document;
+});

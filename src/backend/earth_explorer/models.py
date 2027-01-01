@@ -277,6 +277,28 @@ def tool_steps(document: dict[str, Any]) -> int:
     return steps
 
 
+# How a reply ends well, as finish_reason says it.
+GOOD_ENDS = ("stop", "tool_calls")
+ENDS = {
+    "length": "it reached the most tokens that the model may write",
+    "content_filter": "the content filter of the server stopped it",
+    "refusal": "the model refused to answer",
+    "disconnected": "the connection to the model ended too early",
+    "unreadable": "the end of the reply is missing or can't be read",
+    "no_calls": "the model announced a tool call that did not arrive",
+}
+
+
+def incomplete_note(reason: str, calls: int, unsaved: bool, ran: bool) -> str:
+    """What the user reads below an answer that broke off: why, what did not happen, and what did."""
+    return " ".join(filter(None, (
+        f"This answer is not complete: {ENDS.get(reason, f'the server ended it with “{reason}”')}.",
+        calls and f"Its last {'tool call' if calls == 1 else f'{calls} tool calls'} did not run.",
+        unsaved and "The changes of titles and metadata were not saved.",
+        ran and "Anything else that earlier steps did stays.",
+        "Ask again to get a complete answer.")))
+
+
 def stopped_note(steps: int) -> str:
     return (f"I stopped after {steps} {'step' if steps == 1 else 'steps'} with tools, before I was done. Click Continue to let me go on, or raise "
             "tool_steps in models.yaml.")
@@ -690,19 +712,22 @@ def split_thinking(text: str) -> tuple[str, str]:
 async def read_chunks(response: httpx.Response, about: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
     """Yields the message parts from a streamed reply, or from a server that doesn't stream.
 
-    Adds why the model stopped, and how many tokens it used, to about.
+    Adds why the model stopped, how many tokens it used and whether the reply came to its end, to about.
     """
 
     def note(payload: dict[str, Any]) -> None:
         if payload.get("usage"):
             about["usage"] = payload["usage"]
-        if payload.get("choices") and payload["choices"][0].get("finish_reason"):
-            about["finishReason"] = payload["choices"][0]["finish_reason"]
+        if payload.get("choices") and (reason := payload["choices"][0].get("finish_reason")):
+            # A bad end stays one, whatever follows it.
+            if about.get("finishReason") in (None, *GOOD_ENDS):
+                about["finishReason"] = str(reason)[:40]
 
     if "text/event-stream" not in response.headers.get("content-type", ""):
         await response.aread()
         payload = response.json()
         note(payload)
+        about["ended"] = True
         yield payload["choices"][0]["message"]
         return
     async for line in response.aiter_lines():
@@ -710,6 +735,7 @@ async def read_chunks(response: httpx.Response, about: dict[str, Any]) -> AsyncI
             continue
         data = line[5:].strip()
         if data == "[DONE]":
+            about["ended"] = True
             return
         chunk = json.loads(data)
         if chunk.get("error"):
@@ -851,6 +877,35 @@ class Turn:
     reply: str = ""
     tagged_thinking: str = ""
     calls: dict[int, dict[str, str]] = field(default_factory=dict)
+    # Why the model stopped, the tokens and whether the reply came to its end (read_chunks).
+    about: dict[str, Any] = field(default_factory=dict)
+    # What the model said instead of an answer, when it refused.
+    refusal: str = ""
+
+    @property
+    def unreadable(self) -> set[int]:
+        """The positions of the calls that can't be run: without a name, or with arguments that are no JSON object."""
+        def readable(call: dict[str, str]) -> bool:
+            try:
+                return bool(call["name"]) and isinstance(json.loads(call["arguments"] or "{}"), dict)
+            except (ValueError, RecursionError):
+                return False
+
+        return {position for position, (_, call) in enumerate(sorted(self.calls.items())) if not readable(call)}
+
+    @property
+    def broken_off(self) -> str | None:
+        """Why this reply is not complete, or None. Nothing of an incomplete one may run or be saved."""
+        reason = self.about.get("finishReason")
+        if self.refusal:
+            return "refusal"
+        if reason is not None:
+            # Ollama says stop after tool calls too.
+            return reason if reason not in GOOD_ENDS else "no_calls" if reason == "tool_calls" and not self.calls else None
+        # Some servers leave the reason out: then the end and the reply itself must be whole.
+        if not self.about.get("ended"):
+            return "disconnected"
+        return "unreadable" if self.unreadable else None
 
     @property
     def message(self) -> dict[str, Any]:
@@ -902,7 +957,7 @@ async def stream_turn(
         body=without_images(body),
     )}
     started = monotonic()
-    about: dict[str, Any] = {}
+    about = turn.about
     raw = ""
     with connection_errors():
         async with client.stream(
@@ -930,6 +985,7 @@ async def stream_turn(
                         arguments = function.get("arguments") or ""
                         saved["arguments"] += arguments if isinstance(arguments, str) else json.dumps(arguments)
                     raw += part.get("content") or ""
+                    turn.refusal += part.get("refusal") or ""
                     thinking, text = split_thinking(raw)
                     if len(thinking) > len(turn.tagged_thinking):
                         yield {"thinking": thinking[len(turn.tagged_thinking):]}
@@ -946,16 +1002,19 @@ async def stream_turn(
 
 async def run_tool(
     toolbox: Toolbox, call: dict[str, Any], result: dict[str, str], images: list[dict[str, str]], sees_images: bool,
-    question: Question | None = None,
+    question: Question | None = None, problem: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
-    """Runs one tool call, passes on its events while it runs, and stores the answer for the model.
+    """Runs one tool call, passes on its events while it runs, and stores the answer for the model. problem: why it
+    does not run, which the model gets instead.
 
     An image that the tool gives, such as a picture of a document, goes to images for a model that can see images.
     Other models get a note instead.
     """
     identifier, function = call["id"], call["function"]
     events: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-    title, details = toolbox.describe(function["name"], function["arguments"])
+    # Nothing is looked up for a call that won't run.
+    runs = not problem and (question is None or question.may_call(function["name"]))
+    title, details = toolbox.describe(function["name"], function["arguments"]) if runs else (function["name"] or "Tool", "")
     yield {"tool": {
         "id": identifier, "name": function["name"], "title": title, "details": details,
         "arguments": function["arguments"],
@@ -963,6 +1022,8 @@ async def run_tool(
 
     async def work() -> tuple[str, str, bool, str | None]:
         try:
+            if problem:
+                return json.dumps({"error": problem}), problem, False, None
             with listening(lambda entry: events.put_nowait({"trace": entry})):
                 return await toolbox.run(function["name"], function["arguments"], events.put_nowait, question, identifier)
         finally:
@@ -1044,14 +1105,16 @@ async def chat(
 
     screen is what the user has open left of the chat (screen_context.py), such as {"v": 1, "view": "library",
     "mode": "document", "status": "ready", "document": "3f0c1a2b_v1"}. session and request_id come from the app: the
-    open session, and this question. The last event has the new messages, which belong in the next request.
+    open session, and this question. The last event has the new messages and a status: those of a complete answer belong in
+    the next request, those of an incomplete one don't.
     """
     global questions_asked
     conversation = check_messages(messages)
     server, model, level, tools, minutes = find_model(name, toolbox)
     most_steps = tool_steps(read_document()[1])
     questions_asked += 1
-    question = Question(name, session, request_id or str(uuid4()))
+    offered = frozenset(tool["function"]["name"] for tool in tools)
+    question = Question(name, session, request_id or str(uuid4()), offered=offered)
     if not tools:
         # The session may have used tools before, with another model.
         conversation = [
@@ -1077,7 +1140,10 @@ async def chat(
         yield {"trace": loaded}
         yield {"status": f"Waiting for {name}…"}
 
-    stopped = False
+    def new_messages() -> list[dict[str, Any]]:
+        return [{"role": "user", "content": shown[id(message)]} if id(message) in shown else message for message in history[start:]]
+
+    stopped, broken_off, ran = False, None, False
     for step in range(1, most_steps + 1):
         turn = Turn()
         if slots.counts(endpoint.key)[1]:
@@ -1087,6 +1153,9 @@ async def chat(
         async with slots.chat(endpoint):
             async for event in stream_turn(client, server, model, level, history, tools, step < most_steps, turn, step):
                 yield event
+        # Before any of its calls runs: what came may be only a part.
+        if broken_off := turn.broken_off:
+            break
         if step == most_steps and turn.calls:
             # The last request asks for no tools, but some models (in Ollama) call one anyway: it is not run, and
             # the user hears that the answer stopped, instead of an empty "Done.".
@@ -1097,10 +1166,16 @@ async def chat(
             break
         images: list[dict[str, str]] = []
         # All calls are looked at before the first one runs.
-        question.asked_for([call["function"]["name"] for call in turn.message["tool_calls"]])
-        for call in turn.message["tool_calls"]:
+        unreadable = turn.unreadable
+        if not unreadable:
+            question.asked_for([call["function"]["name"] for call in turn.message["tool_calls"]])
+        for position, call in enumerate(turn.message["tool_calls"]):
             result: dict[str, str] = {}
-            async for event in run_tool(toolbox, call, result, images, can_see, question):
+            # One call that can't be read keeps the others of the step from running: they may belong together.
+            problem = None if not unreadable else "The arguments must be a JSON object." if position in unreadable else \
+                "This call did not run, because another call of this step can't be read. Send all of them again."
+            async for event in run_tool(toolbox, call, result, images, can_see, question, problem):
+                ran = ran or bool(event.get("tool_result", {}).get("ok"))
                 yield event
             history.append(result)
         if images:
@@ -1115,6 +1190,18 @@ async def chat(
             shown[id(message)] = "The app showed " + "; ".join(image["label"] for image in images) + \
                 ". Use the tool again to see it again."
 
+    if broken_off:
+        # Nothing is saved, and the app doesn't send this answer with the next question.
+        text = "" if turn.reply.strip() else turn.refusal.strip()
+        note = incomplete_note(broken_off, len(turn.calls), bool(question.edits or question.refused), ran)
+        content = "\n\n".join(filter(None, (turn.reply.strip() or text, note)))
+        history.append({"role": "assistant", "content": content})
+        yield {"text": f"\n\n{note}" if turn.reply.strip() else content}
+        yield {"trace": trace_entry("incomplete", reason=broken_off, calls=len(turn.calls))}
+        if question.edits or question.refused:
+            yield {"trace": trace_entry("metadata", saved=0, not_saved=len(question.edits) + question.refused)}
+        yield {"messages": new_messages(), "status": "incomplete", "reason": broken_off}
+        return
     if stopped:
         note = stopped_note(most_steps)
         history[-1]["content"] = f"{history[-1]['content']}\n\n{note}".strip()
@@ -1142,9 +1229,7 @@ async def chat(
             yield {"text": f"\n\n{note}"}
         if len(done) > len(failed):
             yield {"library": {"changed": len(done) - len(failed)}}
-    yield {"messages": [
-        {"role": "user", "content": shown[id(message)]} if id(message) in shown else message for message in history[start:]
-    ]}
+    yield {"messages": new_messages(), "status": "complete"}
 
 
 async def json_lines(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[str]:

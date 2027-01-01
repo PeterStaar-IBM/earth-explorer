@@ -119,7 +119,8 @@ function registerHandlers(backend) {
           send({ service: { name: entry.service, waiting: entry.type === "api_request" } });
         }
       }, controller.signal, screen, { session: id, request_id: randomUUID() });
-      answer.finish("complete");
+      // An answer that broke off stays in the log, and is not what the model remembers (session-restore.js).
+      answer.finish(result.status ?? "complete", result.reason);
       return result;
     } catch (error) {
       answer.finish("failed", error.message);

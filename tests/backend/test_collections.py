@@ -218,6 +218,11 @@ class CollectionTest(unittest.TestCase):
             content, summary = ask(tools.identify, {"id": wanted})
             self.assertEqual(([item["kind"] for item in content["found"]], summary), ([kind], kind), wanted)
         self.assertEqual(content["found"][0]["asset_id"], reference(table, table["versions"][-1]))
+        # The tool that it names exists, and is one that the model has.
+        self.assertEqual(content["found"][0]["use"], "query_tables")
+        self.assertIn("query_tables", tools.TOOLS)
+        content, _ = asyncio.run(tools.identify(box, {"id": table["id"]}, None, tools.Question("m", None, "x", offered=frozenset({"identify"}))))
+        self.assertEqual((content["found"][0]["title"], "use" in content["found"][0]), ("Basins", False))
         self.collections.create("Oil & Gas", "", [])
         self.assertEqual(self.collections.read("oil &amp; gas")["name"], "Oil & Gas")
         nothing, summary = ask(tools.identify, {"id": "00000000-0000-4000-8000-000000000000"})

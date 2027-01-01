@@ -32,6 +32,7 @@ from earth_explorer.documents import (
 )
 from earth_explorer.editing import KINDS, checked_columns, checked_rows, edited
 from earth_explorer.geocoding import Geocoder, result_for
+from earth_explorer.jobs import STATES as JOB_STATES
 from earth_explorer.jobs import last_name
 from earth_explorer.settings import AppError
 from earth_explorer.tables import TableError, distance_km, run_query, with_tag_columns, write_table
@@ -94,9 +95,14 @@ class Question:
     edits: list[dict[str, Any]] = field(default_factory=list)
     # Changes that were refused because of the job. The model may still say that it made them.
     refused: int = 0
+    # The tools that this step of the answer may call: what the model was offered. None only outside the chat.
+    offered: frozenset[str] | None = None
+
+    def may_call(self, name: str) -> bool:
+        return self.offered is None or name in self.offered
 
     def asked_for(self, names: list[str]) -> None:
-        self.background = self.background or "prepare_analysis_job" in names
+        self.background = self.background or any(name == "prepare_analysis_job" and self.may_call(name) for name in names)
 
 
 @dataclass(frozen=True)
@@ -274,7 +280,8 @@ class Toolbox:
         """Returns the answer for the model, a summary for the user, whether it worked, and an image (a data URL)
         for a model that can see images, such as a picture of a document. The image is not in the answer."""
         try:
-            tool = self.available().get(name)
+            # A model can call what it was not offered. What was offered can be switched off since.
+            tool = self.available().get(name) if question is None or question.may_call(name) else None
             if not tool:
                 raise ToolError(f"The tool {name} is not available.")
             if question and question.background and name in DIRECT_CHANGES:
@@ -1859,14 +1866,14 @@ async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) ->
     if box.jobs is None:
         raise ToolError("Background jobs are not available.")
     kind, reference = arguments.get("kind"), arguments.get("job")
+    cursor = arguments.get("cursor")
+    if cursor is not None and not isinstance(cursor, str):
+        raise ToolError("cursor is the cursor from the note of the last answer.")
     if reference is not None:
         number = await asyncio.to_thread(found_job, box, reference)
         which = arguments.get("items") or "failed"
         if which not in ("failed", "all"):
             raise ToolError("items is failed or all.")
-        cursor = arguments.get("cursor")
-        if cursor is not None and not isinstance(cursor, str):
-            raise ToolError("cursor is the cursor from the note of the last answer.")
         job = await asyncio.to_thread(box.jobs.read, number)
         describe = getattr(box.jobs.kinds.get(job["kind"]), "describe_items", None)
         page = await asyncio.to_thread(box.jobs.items_page, number, "failed" if which == "failed" else None, cursor,
@@ -1879,10 +1886,12 @@ async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) ->
         return content, f"Job #{number}: {job['state'].replace('_', ' ')}"
     if kind is not None and not isinstance(kind, str):
         raise ToolError("kind is the kind of job, such as library_add.")
-    page = await asyncio.to_thread(box.jobs.list_page, kind or None, None, MAX_LISTED_JOBS)
+    state = arguments.get("state") or None
+    page = await asyncio.to_thread(box.jobs.list_page, kind or None, cursor, MAX_LISTED_JOBS, False, state)
     content = {"jobs": [job_for_model(job) for job in page["jobs"]]}
     if page["has_more"]:
-        content["note"] = f"These are the latest {len(page['jobs'])} jobs."
+        same = "".join(f", {name} {value}" for name, value in (("kind", kind), ("state", state)) if value)
+        content["note"] = (f"There are older jobs: call list_jobs with the same filters{same} and cursor {page['next_cursor']}.")
     return content, f"{len(page['jobs'])} {'job' if len(page['jobs']) == 1 else 'jobs'}"
 
 
@@ -1890,7 +1899,7 @@ async def list_jobs(box: Toolbox, arguments: dict[str, Any], _notify: Notify) ->
 ID_TEXT = re.compile(r"([0-9a-f]{8}(?:-[0-9a-f-]{0,28})?)(?:_v(\d+))?")
 
 
-def identified(box: Toolbox, wanted: str) -> list[dict[str, Any]]:
+def identified(box: Toolbox, wanted: str, question: Question | None = None) -> list[dict[str, Any]]:
     """Everything whose ID starts with wanted: jobs, collections, documents, tables and sessions."""
     text = wanted.strip().lower().lstrip("#")
     if text.isdigit() and len(text) <= 7 and box.jobs is not None:
@@ -1923,7 +1932,7 @@ def identified(box: Toolbox, wanted: str) -> list[dict[str, Any]]:
                           "use": "list_assets with collection_id for its members; propose_collection_change to add or "
                                  "remove members"})
     for asset_id in assets:
-        found.append(asset_found(box, asset_id, version))
+        found.append(asset_found(box, asset_id, version, question))
     found += [{"kind": "session", "session_id": row["session_id"], "title": row["title"], "started": row["created"]}
               for row in sessions]
     return found
@@ -1936,7 +1945,7 @@ def job_found(job: dict[str, Any]) -> dict[str, Any]:
                    "job to put them in a collection"}
 
 
-def asset_found(box: Toolbox, asset_id: str, version: int | None) -> dict[str, Any]:
+def asset_found(box: Toolbox, asset_id: str, version: int | None, question: Question | None = None) -> dict[str, Any]:
     with box.assets.catalogue.reading() as db:
         row = db.execute("SELECT kind, state, origin_type, current_number FROM assets WHERE asset_id = ?",
                          (asset_id,)).fetchone()
@@ -1951,19 +1960,20 @@ def asset_found(box: Toolbox, asset_id: str, version: int | None) -> dict[str, A
                 "use": "read_document"}
     if table:
         return {"kind": "table", "asset_id": reference_text, "title": asset["title"],
-                "use": "describe_table or query_table"}
+                **({"use": "query_tables"} if question is None or question.may_call("query_tables") else {})}
     return {"kind": "document", "document_id": reference_text, "title": asset["title"],
             **({"collections": [item["name"] for item in asset["collections"]]} if asset["collections"] else {}),
             **({"metadata": metadata_for_model(asset["metadata"])} if asset.get("metadata") else {}),
             "use": "read_document; edit_document_metadata to change its title or metadata"}
 
 
-async def identify(box: Toolbox, arguments: dict[str, Any], _notify: Notify) -> Outcome:
+async def identify(box: Toolbox, arguments: dict[str, Any], _notify: Notify, question: Question | None = None,
+                   _call_id: str | None = None) -> Outcome:
     """Read only: what an ID that the user gave stands for."""
     wanted = arguments.get("id")
     if not isinstance(wanted, str) or not wanted.strip():
         raise ToolError("Give the ID, such as c43bdddd-5e7a-4658-922d-10217bae6968.")
-    found = await asyncio.to_thread(identified, box, wanted)
+    found = await asyncio.to_thread(identified, box, wanted, question)
     if not found:
         return {"id": wanted, "found": [], "note": "No job, collection, document, table or session has this ID."}, \
             "Nothing has this ID"
@@ -2095,12 +2105,21 @@ async def propose_job_action(box: Toolbox, arguments: dict[str, Any], _notify: N
     }, f"{verb} job #{number}{f' ({detail})' if detail else ''}"
 
 
+# What a model may give for a job. The Jobs form can also choose models (analysis_operations.checked), which the chat
+# never does: the user chooses them in /model.
+JOB_ARGUMENTS = ("scope", "operation", "options", "parts", "dry_run")
+
+
 async def prepare_analysis_job(box: Toolbox, arguments: dict[str, Any], _notify: Notify, question: Question | None,
                                call_id: str | None) -> Outcome:
     """Makes a job that scans and then waits for Start. The app shows its overview in the chat."""
     if box.jobs is None or question is None:
         raise ToolError("Background jobs are not available.")
+    analysis_operations.only(arguments, "The request", JOB_ARGUMENTS)
     scope = arguments.get("scope")
+    if isinstance(scope, dict) and analysis_operations.RESULTS in scope:
+        # Its revision is for the form, which showed the results.
+        analysis_operations.only(scope[analysis_operations.RESULTS], "results", ("job",))
     if isinstance(scope, dict) and "on_screen" in scope:
         if scope != {"on_screen": True}:
             raise ToolError("on_screen is true, with nothing else in the scope.")
@@ -2143,9 +2162,14 @@ def analysis_properties(_box: Toolbox) -> dict[str, Any]:
     }
     for operation in offered:
         for name, option in operation.options.items():
-            about = f"{option.title} ({operation.name}; default {json.dumps(option.default)}){f': {option.hint}' if option.hint else ''}"
+            among = f"; one of {', '.join(option.choices)}" if option.kind == "choice" else ""
+            about = f"{option.title} ({operation.name}{among}; default {json.dumps(option.default)}){f': {option.hint}' if option.hint else ''}"
             if name in options:  # Two operations have it.
                 options[name]["description"] += f"; {about}"
+                # Each operation has its own choices: all are in the list, and the description says whose they are.
+                known = options[name].get("enum") or options[name].get("items", {}).get("enum")
+                if known is not None:
+                    known += [choice for choice in option.choices if choice not in known]
                 continue
             options[name] = {**kinds[option.kind], "description": about} if option.kind in kinds else {
                              "type": "array", "items": {"type": "string", "enum": list(option.choices)},
@@ -2555,6 +2579,8 @@ TOOLS = {tool.name: tool for tool in (
         "as 'is the conversion of my papers done?', or about the documents that a job added.",
         {
             "kind": {"type": "string", "description": "Only jobs of this kind, such as library_add"},
+            "state": {"type": "string", "enum": list(JOB_STATES),
+                      "description": "Only jobs in this state now. running doesn't include scanning and waiting_for_start"},
             "job": {"type": "string", "description": "One job: its number such as 3, its UUID, or the first 8 "
                                                      "characters of its UUID"},
             "items": {"type": "string", "enum": ["failed", "all"], "description": "With job: only the failed items "
@@ -2625,7 +2651,7 @@ TOOLS = {tool.name: tool for tool in (
         "3f0c1a2b_v1, or a job number such as #3, and returns each match with its kind, name and the tool to use "
         "next. Use it first whenever the user names something by an ID. It only reads.",
         {"id": {"type": "string", "description": "The ID as the user gave it"}},
-        ("id",), (), identify,
+        ("id",), (), identify, asks=True,
     ),
     Tool(
         "propose_collection_change", "Propose a collection change",

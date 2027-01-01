@@ -34,12 +34,13 @@ Each line is one JSON object with `time` (UTC, ISO 8601) and `type`:
 | `metadata` | At the end of an answer that changed titles or metadata: how many documents were `saved`, and how many `not_saved`, such as in an answer that also prepared a job |
 | `model_request` | A request to the model. The complete request is in `data` |
 | `thinking`, `answer` | What the model thought and wrote, as separate entries in the order they arrived |
-| `model_response` | The end of the model's reply: the reason, the duration and, if the server says so, the tokens used |
+| `model_response` | The end of the model's reply: the reason, whether its end arrived (`ended`), the duration and, if the server says so, the tokens used |
 | `tool_call` | A tool that the model used, with its parameters |
 | `api_request`, `api_response` | A request to a service such as Overpass, and the response exactly as it arrived, also for failed attempts |
 | `api_cached` | A place that was already looked up, so no request was needed |
 | `tool_result` | The result that the model got from the tool |
-| `finished` | The end of the answer: complete, stopped or failed, with the duration |
+| `finished` | The end of the answer in `status`: `complete`, `incomplete` (the reply broke off, with the reason in `error`), `stopped` or `failed`, with the duration. Only a complete answer is given to the model again |
+| `incomplete` | Why a reply broke off, in `reason`, and how many of its tool `calls` did not run |
 | `place` | A place shown on the globe, with its coordinates |
 | `asset` | A table or document that was created, updated, reused or shown, with its `id`, `version` and `action` |
 | `circle` | A circle drawn on the globe |

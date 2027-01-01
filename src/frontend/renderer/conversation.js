@@ -501,12 +501,13 @@ function createConversation({
     conversation.answering = true;
     setStatus(loading ? `Loading ${model} into memory…` : `Waiting for ${model}…`);
     try {
-      const { messages } = await call("chat", id, model, [...turns.flat(), question], screen(), (event) => {
+      const { messages, status = "complete" } = await call("chat", id, model, [...turns.flat(), question], screen(), (event) => {
         if (current === latestAnswer) {
           handle(event);
         }
       });
-      if (current === latestAnswer) {
+      // The model does not remember an answer that broke off: the chat says so below it.
+      if (current === latestAnswer && status === "complete") {
         turns = [...turns, [question, ...messages]].slice(-MAX_TURNS);
       }
     } catch (error) {

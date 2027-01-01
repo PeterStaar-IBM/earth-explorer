@@ -526,8 +526,8 @@ def job_number(request: Request, reference: Any) -> int:
 
 @app.get("/api/jobs")
 def list_jobs(request: Request, kind: str | None = None, cursor: str | None = None, limit: int | None = None,
-              hidden: bool = False) -> dict[str, Any]:
-    return {"result": request.app.state.jobs.list_page(kind, cursor, limit, hidden)}
+              hidden: bool = False, state: str | None = None) -> dict[str, Any]:
+    return {"result": request.app.state.jobs.list_page(kind, cursor, limit, hidden, state)}
 
 
 @app.get("/api/jobs/operations")

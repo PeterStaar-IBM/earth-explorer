@@ -177,7 +177,7 @@ function startBackend(root, home = dataHome(root)) {
     throw new Error("The reply ended early.");
   }
 
-  // The result has the new messages. screen: what is open left of the chat (docs/api.md), such as
+  // The result has the new messages and a status: complete, or incomplete for an answer that broke off. screen: what is open left of the chat (docs/api.md), such as
   // { v: 1, view: "library", mode: "document", status: "ready", document: "3f0c1a2b_v1" }, or null.
   // question: { session, request_id }, from the main process, which knows the session of the window. A job that the
   // model prepares belongs to them, so that the same question makes it once.
@@ -244,8 +244,8 @@ function startBackend(root, home = dataHome(root)) {
     editMetadata: (document, set, remove) => request("/api/library/metadata", { document, set, remove }),
     useModel: (name) => request("/api/models/use", { name }),
     // Background work (jobs.py): a page of jobs, one job, a page of its items, and a change.
-    jobs: (kind, cursor, hidden) => request(`/api/jobs?${new URLSearchParams({
-      ...(kind ? { kind } : {}), ...(cursor ? { cursor } : {}), ...(hidden ? { hidden: "true" } : {}),
+    jobs: (kind, cursor, hidden, state) => request(`/api/jobs?${new URLSearchParams({
+      ...(kind ? { kind } : {}), ...(cursor ? { cursor } : {}), ...(hidden ? { hidden: "true" } : {}), ...(state ? { state } : {}),
     })}`),
     job: (number) => request(`/api/jobs/${jobNumber(number)}`),
     jobItems: (number, state, cursor) => request(`/api/jobs/${jobNumber(number)}/items?${new URLSearchParams({
