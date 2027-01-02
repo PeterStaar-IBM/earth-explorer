@@ -10,8 +10,11 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-# Who calls a tool: an answer in the chat, or a job that looks around in documents by itself.
-CHAT, EXPLORE = "chat", "explore"
+# Who calls a tool: an answer in the chat, a job that looks around in documents by itself, or an agent that another
+# agent asks. A helper has what the chat has, without what is for the agent that the user asked (Tool.helps).
+CHAT, EXPLORE, HELPER = "chat", "explore", "helper"
+# The tool with which an agent asks another one. An agent has it when it has agents to ask, whatever its groups are.
+ASK_AGENT = "ask_agent"
 
 # What a tool does besides answering. The Tools view shows it.
 EFFECTS = {
@@ -20,6 +23,7 @@ EFFECTS = {
     "changes": "It changes what is saved, when the answer is complete.",
     "proposes": "It only proposes: you decide with a button.",
     "shows": "It changes what you see.",
+    "asks": "Another agent works on it, with its own tools and model.",
 }
 
 # What some arguments do, each with its own permission. A tool can be allowed without them.
@@ -56,6 +60,7 @@ GROUPS = {
     "jobs.read": Group("Read jobs", ("list_jobs",)),
     "jobs.manage": Group("Manage jobs", ("propose_job_action",)),
     "navigation": Group("Open views", ("show_view",)),
+    "agents": Group("Ask other agents", (ASK_AGENT,)),
 }
 
 
@@ -73,6 +78,8 @@ class Grant:
     grants: frozenset[str] = frozenset(GRANTS)
     # The operations of background jobs, or None for all.
     operations: frozenset[str] | None = None
+    # The IDs of the agents that it may ask.
+    agents: tuple[str, ...] = ()
 
     def tools(self, registry: Mapping[str, Any]) -> tuple[str, ...]:
         """The names of the tools, each once, in the order of the registry."""
@@ -80,6 +87,7 @@ class Grant:
             wanted = set(registry)
         else:
             wanted = {tool for group in self.groups for tool in GROUPS[group].tools} | set(self.include)
+        wanted = wanted | {ASK_AGENT} if self.agents else wanted - {ASK_AGENT}
         return tuple(name for name in registry if name in wanted and name not in self.exclude)
 
 
@@ -94,6 +102,8 @@ class Permissions:
     withheld: Mapping[str, frozenset[str]] = MappingProxyType({})
     # The operations of background jobs that it may prepare, or None for all.
     operations: frozenset[str] | None = None
+    # The agents that it may ask.
+    agents: tuple[str, ...] = ()
     # The versions that it may read, such as 3f0c1a2b_v1, or None for everything in the library.
     resources: frozenset[str] | None = None
     # Why a tool is not there, for the user.

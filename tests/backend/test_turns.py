@@ -107,7 +107,7 @@ class TurnsTest(unittest.TestCase):
     def test_general_answers_when_no_agent_is_named(self):
         events, turn = self.ask(reply("Hi."))
         self.assertEqual((turn["agent"], turn["model"], turn["destination"], turn["status"]), ("general", "Gateway", "gateway.test:443", "complete"))
-        self.assertEqual(len(self.requests[0]["tools"]), len(tools.TOOLS))
+        self.assertEqual(len(self.requests[0]["tools"]), len(tools.TOOLS) - 1)
         # Nobody else can do more.
         self.assertNotIn("/agents", self.requests[0]["messages"][0]["content"])
         with self.assertRaisesRegex(AppError, "no agent maps"):

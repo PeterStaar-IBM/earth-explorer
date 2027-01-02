@@ -32,7 +32,7 @@ class AgentsTest(unittest.TestCase):
         found = agents.read()
         self.assertEqual((found.default, list(found.agents)), ("general", ["general", "documents", "geo"]))
         self.assertEqual(found.find(None).id, "general")
-        self.assertEqual(found.agents["general"].grant.tools(tools.TOOLS), tuple(tools.TOOLS))
+        self.assertEqual(found.agents["general"].grant.tools(tools.TOOLS), tuple(name for name in tools.TOOLS if name != "ask_agent"))
         for empty in ("", "# Nothing yet\n", "agents:\n", "agents:\n  geo:\n"):
             self.assertEqual(self.read(empty), found)
 
@@ -60,7 +60,7 @@ class AgentsTest(unittest.TestCase):
         mixed = self.read("agents: {geo: {tool_groups: [wikidata], tools: [clear_map], exclude_tools: [query_wikidata]}}")
         self.assertEqual(mixed.agents["geo"].grant.tools(tools.TOOLS), ("search_wikidata", "clear_map"))
         star = self.read('agents: {general: {tool_groups: ["*"], exclude_tools: [search_web]}}').agents["general"]
-        self.assertEqual(set(tools.TOOLS) - set(star.grant.tools(tools.TOOLS)), {"search_web"})
+        self.assertEqual(set(tools.TOOLS) - set(star.grant.tools(tools.TOOLS)), {"search_web", "ask_agent"})
         some = self.read("agents: {documents: {operations: [summarize], grants: [tables.save]}}").agents["documents"]
         self.assertEqual((some.grant.operations, some.grant.grants), ({"summarize"}, {SAVE_TABLES}))
 
@@ -190,6 +190,30 @@ class AgentsTest(unittest.TestCase):
         self.file.write_text("agents: 3")
         self.assertEqual(agents.title_of("geo"), "Maps")
 
+    def test_the_agents_that_it_may_ask(self):
+        found = self.read("agents:\n  documents: {may_ask: [geo, wells]}\n  general: {may_ask: [geo]}\n  wells: {title: Wells, may_ask: [general]}\n")
+        self.assertEqual([found.agents[name].grant.agents for name in ("general", "documents", "geo", "wells")], [("geo",), ("geo", "wells"), (), ("general",)])
+        self.assertIn("ask_agent", found.agents["documents"].grant.tools(tools.TOOLS))
+        self.assertNotIn("ask_agent", found.agents["geo"].grant.tools(tools.TOOLS))
+        for text, expected in {
+            "agents: {geo: {may_ask: [geo]}}": "can't ask itself",
+            "agents: {geo: {may_ask: [atlas]}}": "geo.may_ask: there is no atlas. Choose from general, documents",
+            "agents: {geo: {may_ask: general}}": "geo.may_ask must be a list",
+        }.items():
+            with self.subTest(text), self.assertRaisesRegex(AppError, expected):
+                self.read(text)
+        # An agent that is removed can't be asked any more.
+        self.read("agents:\n  documents: {may_ask: [geo, wells]}\n  wells: {title: Wells}\n")
+        agents.remove("wells", self.revision())
+        self.assertEqual(agents.read().agents["documents"].grant.agents, ("geo",))
+
+    def test_a_description_can_have_lines(self):
+        changed = agents.change("geo", {"about": " For places.\nNot for documents. "}, self.revision())
+        self.assertEqual(changed.about, "For places.\nNot for documents.")
+        self.assertEqual(agents.read().agents["geo"].about, changed.about)
+        with self.assertRaisesRegex(AppError, "about must be text of at most 1,000 characters"):
+            agents.change("geo", {"about": "x" * 1001}, self.revision())
+
     def test_an_own_agent_is_added_changed_reset_and_removed(self):
         self.file.write_text("# Mine\nagents:\n  geo:\n    max_steps: 5  # few\n")
         before = self.file.read_text()
@@ -247,7 +271,7 @@ class AgentsTest(unittest.TestCase):
         self.assertIn("agent", reasons["show_markers"])
         self.assertEqual({tool["name"] for tool in documents["tools"] if tool["granted"]}, set(agents.BUILT_IN["documents"].grant.tools(tools.TOOLS)))
         # The card shows each tool in a group, and each choice with the tools that it is for.
-        self.assertEqual({name for group in found["groups"] for name in group["tools"]}, set(tools.TOOLS))
+        self.assertEqual({name for group in found["groups"] for name in group["tools"]}, set(tools.TOOLS) - {"ask_agent"})
         self.assertTrue(all(each["tools"] for each in found["grants"] + found["operations"]))
         [query] = [tool for tool in documents["tools"] if tool["name"] == "query_tables"]
         self.assertEqual(query["withheld"], ["replaces", "save_as"])

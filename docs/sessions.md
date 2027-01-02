@@ -39,6 +39,7 @@ Each line is one JSON object with `time` (UTC, ISO 8601) and `type`:
 | `api_request`, `api_response` | A request to a service such as Overpass, and the response exactly as it arrived, also for failed attempts |
 | `api_cached` | A place that was already looked up, so no request was needed |
 | `tool_result` | The result that the model got from the tool |
+| `agent_request`, `agent_response`, `agent_tool_call`, `agent_tool_result` | The steps of an `agent` that another agent asked, between the `tool_call` and the `tool_result` of `ask_agent`. A request has its `model` and `url`, and not its whole text. `agent_history`, `agent_stopped` and `agent_incomplete` say that it left out steps, reached its last one, or broke off |
 | `finished` | The end of the answer in `status`: `complete`, `incomplete` (the reply broke off, with the reason in `error`), `stopped` or `failed`, with the duration, the `agent` and its `model`. A whole answer also has its `destination`, the server that it came from, and in `references` the tables and documents that its tools worked with. Only a complete answer is given to the model again |
 | `agent` | Another agent was chosen for the next questions |
 | `incomplete` | Why a reply broke off, in `reason`, and how many of its tool `calls` did not run |

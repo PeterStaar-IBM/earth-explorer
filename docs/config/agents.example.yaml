@@ -16,6 +16,8 @@ agents:
     thinking: medium
     # The most steps with tools. tool_steps of models.yaml counts when it is smaller.
     max_steps: 50
+    # The agents that it can ask while it answers, by their ID. Without it: none.
+    may_ask: [geo, volcanoes]
     # Leave operations out for all: the background jobs that it may prepare.
     # operations: [summarize, extract_metadata]
   geo:
@@ -31,7 +33,7 @@ agents:
     grants: [tables.save]
   # An agent of your own (Add agent in /agents). Its ID has small letters, digits and -.
   volcanoes:
-    # Its name is needed, at most 40 characters. about is the line in the list.
+    # Its name is needed, at most 40 characters. about says what it is for and when to use it: the agents that may ask it read it.
     title: Volcanoes
     about: Finds volcanoes, and says when they last erupted.
     # The built-in agent that it starts from: general (the default), documents or geo.

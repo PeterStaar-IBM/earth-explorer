@@ -77,15 +77,15 @@ class PermissionsTest(unittest.TestCase):
 
     def test_the_default_is_every_tool(self):
         offered = [each["function"]["name"] for each in self.box.definitions()]
-        self.assertEqual(offered, list(tools.TOOLS))
-        self.assertEqual(self.box.permissions().excluded, {})
+        self.assertEqual(offered, [name for name in tools.TOOLS if name != "ask_agent"])
+        self.assertEqual(set(self.box.permissions().excluded), {"ask_agent"})
 
     def test_every_exclusion_has_its_reason(self):
         services.save_setting("tools", "make_chart", "enabled", False)
         services.save_setting("services", "overpass", "enabled", False)
         self.box.analysis = None
         excluded = self.box.permissions(Grant(exclude=("clear_map",))).excluded
-        self.assertEqual(set(excluded), {"make_chart", "find_features", "prepare_analysis_job", "clear_map"})
+        self.assertEqual(set(excluded), {"make_chart", "find_features", "prepare_analysis_job", "clear_map", "ask_agent"})
         self.assertIn("/tools", excluded["make_chart"])
         self.assertIn("Overpass", excluded["find_features"])
         self.assertIn("agent", excluded["clear_map"])

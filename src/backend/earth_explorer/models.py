@@ -22,7 +22,7 @@ from earth_explorer import agents, analysis_operations, paths, screen_context, s
 from earth_explorer.agents import CHAT_MODEL, Agent
 from earth_explorer.model_limits import OUTPUT_FIELDS, Budget, Limits, Loaded, Size, budget, meter, parse_tokens, size_of
 from earth_explorer.model_slots import Endpoint, slots
-from earth_explorer.permissions import GRANTS, GROUPS, Permissions, asking, rendered
+from earth_explorer.permissions import ASK_AGENT, CHAT, GRANTS, GROUPS, HELPER, Permissions, asking, rendered
 from earth_explorer.settings import AppError, parse_url, read_yaml, write_yaml
 from earth_explorer.tools import TOOLS, Question, Toolbox, save_edits
 from earth_explorer.trace import listening, trace_entry
@@ -61,12 +61,18 @@ WARM_UP_MESSAGES = ("Hi", "Are you ready?")
 # When an answer reaches it, the chat says so and offers to go on with as many again.
 TOOL_STEPS = 100
 MOST_TOOL_STEPS = 1000
+# The most of an agent that another agent asks.
+MOST_HELP_STEPS = 30
 
-def system_prompt(agent: Agent, allowed: Permissions, toolbox: Toolbox) -> str:
+def system_prompt(agent: Agent, allowed: Permissions, toolbox: Toolbox, asked_by: Agent | None = None) -> str:
     """What the model is told about its work: only of the tools that it has, and with today's date, so that "listed
-    today" or "last month" can be written down."""
+    today" or "last month" can be written down. asked_by: the agent that asks, when it is not the user."""
     parts = [rendered(agent.lines(), allowed, "\n")]
-    if allowed.tools:
+    if asked_by:
+        parts.append(f"Now the agent {asked_by.title} asks you, for its answer to the user. What you write goes to that agent, not to the user: give what it "
+                     "asked for, with the names, numbers and sources, and the references of tables and documents, such as 3f0c1a2b_v1. You don't see their "
+                     "conversation and can't ask back: when something is not clear, say what you took it to mean.")
+    elif allowed.tools:
         parts.append(other_agents(agent, allowed, toolbox))
     if agent.instructions:
         parts.append(f"The user's own instructions for you:\n{agent.instructions}")
@@ -78,7 +84,7 @@ def other_agents(agent: Agent, allowed: Permissions, toolbox: Toolbox) -> str:
     """Who can do what this agent can't, as far as it works now."""
     found = []
     for other in agents.read().agents.values():
-        if other.id == agent.id:
+        if other.id == agent.id or ASK_AGENT in allowed.tools and other.id in allowed.agents:
             continue
         theirs = toolbox.permissions(other.grant).tools
         more = [group.title for group in GROUPS.values() if set(group.tools) & theirs and not set(group.tools) & allowed.tools]
@@ -1226,7 +1232,7 @@ class Answerer:
         return endpoint_of(self.server, self.model)
 
 
-def find_answerer(toolbox: Toolbox, agent_id: Any, chat_model: str) -> Answerer:
+def find_answerer(toolbox: Toolbox, agent_id: Any, chat_model: str, mode: str = CHAT) -> Answerer:
     """The agent (or the one with this ID), with the model of the chat or its own. A model that is gone is an error: another one is
     never taken in its place."""
     agent = agent_id if isinstance(agent_id, Agent) else agents.read().find(agent_id)
@@ -1248,7 +1254,7 @@ def find_answerer(toolbox: Toolbox, agent_id: Any, chat_model: str) -> Answerer:
         else:
             problems = (f"{name} has no thinking level {agent.thinking}"
                         + (f": it has {', '.join(options)}." if options else ", as it can't think."),)
-    allowed = toolbox.permissions(agent.grant, can_call=not abilities or "tools" in abilities["modes"])
+    allowed = toolbox.permissions(agent.grant, mode, not abilities or "tools" in abilities["modes"])
     return Answerer(agent, name, server, model, level, allowed, keep_loaded_minutes(document),
                     min(tool_steps(document), agent.max_steps or MOST_TOOL_STEPS), problems, limits_of(document, server, model, name))
 
@@ -1269,22 +1275,27 @@ def describe_agent(toolbox: Toolbox, agent: Agent, chat_model: str | None) -> di
             "title": of.title, "about": of.about, "instructions": of.instructions, "model": of.model, "thinking": of.thinking, "max_steps": of.max_steps, "max_tokens": of.max_tokens,
             "tool_groups": list(of.grant.groups), "tools": list(of.grant.include), "exclude_tools": list(of.grant.exclude),
             "grants": sorted(of.grant.grants), "operations": None if of.grant.operations is None else sorted(of.grant.operations),
+            "may_ask": list(of.grant.agents),
         }
 
     try:
         answerer = find_answerer(toolbox, agent, chat_model or "")
         problems, now = list(answerer.problems), {"model": answerer.name, "thinking": answerer.level, "max_steps": answerer.steps,
                                                 "max_tokens": min(filter(None, (agent.max_tokens, answerer.limits.output)), default=None)}
-        allowed = answerer.allowed
+        allowed, endpoint = answerer.allowed, answerer.endpoint
     except ModelError as error:
+        endpoint = None
         problems, allowed = [str(error)], toolbox.permissions(agent.grant)
         now = {"model": None, "thinking": None, "max_steps": None, "max_tokens": None}
     return {
         "id": agent.id, "title": agent.title, "about": agent.about, "based_on": agent.based_on,
         "settings": settings(agent), "built_in": settings(built_in),
         "changed": sorted(agent.changed), "problems": problems, "now": now,
+        # Where its questions go, and why it can't ask the agents that it may ask.
+        "server": {"name": endpoint.name, "local": endpoint.local} if endpoint else None,
+        "cannot_ask": allowed.excluded.get(ASK_AGENT) if agent.grant.agents else None,
         "tools": [{"name": tool.name, "title": tool.title, "granted": tool.name in granted, "reason": allowed.excluded.get(tool.name),
-                   "withheld": sorted(allowed.withheld.get(tool.name, ()))} for tool in TOOLS.values()],
+                   "withheld": sorted(allowed.withheld.get(tool.name, ()))} for tool in TOOLS.values() if tool.name != ASK_AGENT],
     }
 
 
@@ -1294,7 +1305,7 @@ def agents_overview(toolbox: Toolbox, chat_model: str | None) -> dict[str, Any]:
         "file": str(paths.agents_file()), "default": known.default, "revision": revision,
         "agents": [describe_agent(toolbox, agent, chat_model) for agent in known.agents.values()],
         "most_instructions": agents.MOST_INSTRUCTIONS, "most_title": agents.MOST_TITLE, "most_about": agents.MOST_ABOUT, "most_steps": agents.MOST_STEPS, "thinking": list(EFFORTS),
-        "groups": [{"id": name, "title": group.title, "tools": list(group.tools)} for name, group in GROUPS.items()],
+        "groups": [{"id": name, "title": group.title, "tools": list(group.tools)} for name, group in GROUPS.items() if ASK_AGENT not in group.tools],
         "grants": [{"id": name, "title": about, "tools": [tool.name for tool in TOOLS.values() if name in tool.grants.values()]}
                    for name, about in GRANTS.items()],
         "operations": [{"id": name, "title": operation.title, "tools": ["prepare_analysis_job"]} for name, operation in analysis_operations.OPERATIONS.items()],
@@ -1371,6 +1382,7 @@ async def prepare(client: httpx.AsyncClient, toolbox: Toolbox, name: str, agent:
 async def chat(
     client: httpx.AsyncClient, toolbox: Toolbox, name: str, messages: Any, screen: Any = None,
     session: str | None = None, request_id: str | None = None, agent: Any = None, earlier: Any = None, forward: bool = False,
+    asked_by: Agent | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Yields events while the model thinks, writes and uses tools. Trace events are for the session log.
 
@@ -1381,17 +1393,24 @@ async def chat(
 
     The last event has the new messages, a status and the turn: a complete one belongs in earlier of the next question,
     an incomplete one doesn't.
+
+    asked_by: the agent that asks, when it is not the user (tools.ask_agent). It gets the answer, and the chat shows
+    only what it makes.
     """
     global questions_asked
     conversation = check_messages(messages)
     known = turns.checked(earlier)
-    answerer = find_answerer(toolbox, agent, name)
+    answerer = find_answerer(toolbox, agent, name, HELPER if asked_by else CHAT)
+    chat_model = name
     name, server, model, level = answerer.name, answerer.server, answerer.model, answerer.level
-    allowed, minutes, most_steps = answerer.allowed, answerer.minutes, answerer.steps
+    allowed, minutes, most_steps = answerer.allowed, answerer.minutes, min(answerer.steps, MOST_HELP_STEPS if asked_by else MOST_TOOL_STEPS)
     tools = toolbox.definitions(allowed)
     questions_asked += 1
     question = Question(name, session, request_id or str(uuid4()), permissions=allowed,
-                        agent={"id": answerer.agent.id, "title": answerer.agent.title})
+                        agent={"id": answerer.agent.id, "title": answerer.agent.title},
+                        # An agent without a model of its own uses the one of the chat, also when one that has its own asks.
+                        ask=lambda other, text: chat(client, toolbox, chat_model, [{"role": "user", "content": text}], session=session,
+                                                     agent=other, asked_by=answerer.agent))
     if not tools:
         # The session may have used tools before, with another model.
         conversation = [
@@ -1412,7 +1431,7 @@ async def chat(
     older = [(len(messages), size_of(messages)) for messages in past.parts]
     conversation = [*past.messages, *conversation]
     asked_text = conversation[-1]["content"]
-    prompt = "\n".join(filter(None, (system_prompt(answerer.agent, allowed, toolbox), past.note, screen_now.note)))
+    prompt = "\n".join(filter(None, (system_prompt(answerer.agent, allowed, toolbox, asked_by), past.note, screen_now.note)))
     history: list[dict[str, Any]] = [{"role": "system", "content": prompt}, *conversation]
     start = len(history)
     yield {"trace": trace_entry("screen", **screen_now.trace())}
@@ -1531,7 +1550,7 @@ async def chat(
         yield last_event("incomplete", reason=broken_off)
         return
     if stopped:
-        note = stopped_note(most_steps)
+        note = f"I stopped after {most_steps} steps with tools, before I was done." if asked_by else stopped_note(most_steps)
         history[-1]["content"] = f"{history[-1]['content']}\n\n{note}".strip()
         yield {"text": f"\n\n{note}" if history[-1]["content"] != note else note}
         yield {"trace": trace_entry("stopped", steps=most_steps)}

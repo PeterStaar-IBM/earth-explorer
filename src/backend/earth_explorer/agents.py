@@ -28,7 +28,7 @@ CHAT_MODEL = "chat"
 MOST_INSTRUCTIONS = 4_000
 MOST_STEPS = 1_000
 MOST_TITLE = 40
-MOST_ABOUT = 200
+MOST_ABOUT = 1_000
 # The ID of an agent of the user, as it is in agents.yaml and after /agents.
 OWN_ID = re.compile(r"[a-z][a-z0-9-]{0,49}")
 # One change of agents.yaml at a time.
@@ -109,7 +109,7 @@ def names(value: Any, where: str, known: Mapping[str, Any] | frozenset[str], sta
     return tuple(dict.fromkeys(value))
 
 
-FIELDS = ("title", "about", "instructions", "model", "thinking", "max_steps", "max_tokens", "tool_groups", "tools", "exclude_tools", "grants", "operations")
+FIELDS = ("title", "about", "instructions", "model", "thinking", "max_steps", "max_tokens", "tool_groups", "tools", "exclude_tools", "grants", "operations", "may_ask")
 # What an agent of the user keeps when it is reset. Only it has based_on.
 OWN_FIELDS = ("title", "about", "based_on")
 
@@ -119,6 +119,12 @@ def one_line(value: Any, where: str, most: int) -> str:
     if text is None or len(text) > most:
         raise AppError(f"{where} must be text of at most {most} characters.")
     return text
+
+
+def description(value: Any, where: str) -> str:
+    if not isinstance(value, str) or len(value.strip()) > MOST_ABOUT:
+        raise AppError(f"{where}.about must be text of at most {MOST_ABOUT:,} characters.")
+    return value.strip()
 
 
 def name_of(value: Any, where: str) -> str:
@@ -138,7 +144,7 @@ def own_agent(name: Any, settings: Any, where: str) -> Agent:
     if not isinstance(base, str) or base not in BUILT_IN:
         raise AppError(f"{where}.based_on must be one of {', '.join(BUILT_IN)}.")
     about = settings.get("about")
-    return replace(BUILT_IN[base], id=name, title=title, about=one_line("" if about is None else about, f"{where}.about", MOST_ABOUT), based_on=base)
+    return replace(BUILT_IN[base], id=name, title=title, about=description("" if about is None else about, where), based_on=base)
 
 
 def base_of(agent: Agent) -> Agent:
@@ -146,7 +152,7 @@ def base_of(agent: Agent) -> Agent:
     return replace(BUILT_IN[agent.based_on], id=agent.id, title=agent.title, about=agent.about, based_on=agent.based_on) if agent.based_on else BUILT_IN[agent.id]
 
 
-def changed_agent(base: Agent, settings: Any, where: str) -> Agent:
+def changed_agent(base: Agent, settings: Any, where: str, known: Mapping[str, Agent]) -> Agent:
     """An agent with the fields of agents.yaml over it. Only what is given changes: an empty list takes all away."""
     from earth_explorer.models import EFFORTS  # It needs this.
 
@@ -163,7 +169,7 @@ def changed_agent(base: Agent, settings: Any, where: str) -> Agent:
     if "title" in given:
         changes["title"] = name_of(given["title"], where)
     if "about" in given:
-        changes["about"] = one_line(given["about"], f"{where}.about", MOST_ABOUT)
+        changes["about"] = description(given["about"], where)
     if "instructions" in given:
         text = given["instructions"]
         if not isinstance(text, str) or len(text) > MOST_INSTRUCTIONS:
@@ -196,6 +202,10 @@ def changed_agent(base: Agent, settings: Any, where: str) -> Agent:
         grant["grants"] = frozenset(names(given["grants"], f"{where}.grants", GRANTS))
     if "operations" in given:
         grant["operations"] = frozenset(names(given["operations"], f"{where}.operations", analysis_operations.OPERATIONS))
+    if "may_ask" in given:
+        if isinstance(given["may_ask"], list) and base.id in given["may_ask"]:
+            raise AppError(f"{where}.may_ask: an agent can't ask itself.")
+        grant["agents"] = names(given["may_ask"], f"{where}.may_ask", {name: each for name, each in known.items() if name != base.id})
     both = [name for name in grant.get("include", ()) if name in grant.get("exclude", ())]
     if both:
         raise AppError(f"{where}: {both[0]} is in tools and in exclude_tools. Take it out of one of them.")
@@ -229,7 +239,7 @@ def parse(document: Mapping[str, Any]) -> Agents:
     default = document.get("default", GENERAL)
     if not isinstance(default, str) or default not in bases:
         raise AppError(f"{file}: default must be one of {', '.join(bases)}.")
-    found = {name: changed_agent(agent, settings.get(name), f"{file}: agents.{name}") for name, agent in bases.items()}
+    found = {name: changed_agent(agent, settings.get(name), f"{file}: agents.{name}", bases) for name, agent in bases.items()}
     # /agents takes an ID or a title, so that each must mean one agent.
     called: dict[str, str] = {}
     for name, agent in found.items():
@@ -312,6 +322,10 @@ def remove(wanted: Any, revision: Any) -> None:
             raise AppError("Only an agent of your own can be removed.")
         check_revision(revision, text)
         entries.pop(wanted)
+        # Nobody can ask it any more.
+        for entry in entries.values():
+            if isinstance(entry, dict) and isinstance(entry.get("may_ask"), list) and wanted in entry["may_ask"]:
+                entry["may_ask"].remove(wanted)
         if not entries:
             document.pop("agents")
         if document.get("default") == wanted:

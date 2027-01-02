@@ -9,7 +9,8 @@ import secrets
 import shutil
 import tempfile
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import timedelta
 from functools import partial
@@ -36,12 +37,12 @@ from earth_explorer.geocoding import Geocoder, result_for
 from earth_explorer.jobs import STATES as JOB_STATES
 from earth_explorer.jobs import last_name
 from earth_explorer.permissions import (
-    CHAT, EFFECTS, EVERYTHING, EXPLORE, EXPORT_TABLES, GRANTS, GROUPS, SAVE_TABLES, Grant, Permissions, Text, When, asking, groups_of,
+    ASK_AGENT, CHAT, EFFECTS, EVERYTHING, EXPLORE, HELPER, EXPORT_TABLES, GRANTS, GROUPS, SAVE_TABLES, Grant, Permissions, Text, When, asking, groups_of,
     rendered, told,
 )
 from earth_explorer.settings import AppError
 from earth_explorer.tables import TableError, distance_km, run_query, with_tag_columns, write_table
-from earth_explorer.trace import fetch, report
+from earth_explorer.trace import fetch, report, trace_entry
 from earth_explorer.workers import ConversionFailed, WorkerStopped
 
 MAX_FEATURES = 100_000
@@ -76,6 +77,11 @@ MAX_RETRY_DELAY = 60
 # Tools that change something without a button: when the answer ends (Question.edits). An answer that prepares a job
 # changes nothing with them, whichever of the two came first.
 DIRECT_CHANGES = ("edit_document_metadata",)
+# One answer asks other agents at most this often, each time with a question of so many characters.
+MOST_ASKED = 10
+MOST_QUESTION = 4_000
+# What the agent that asks gets of an answer.
+MOST_ANSWER = 20_000
 # Tools that make a job, which waits for Start.
 PREPARES = ("prepare_analysis_job", "prepare_agent_task")
 
@@ -106,6 +112,10 @@ class Question:
     permissions: Permissions | None = None
     # The agent that answers, by its id and title.
     agent: Mapping[str, str] | None = None
+    # Asks another agent, and gives the events of its answer (models.chat). None outside the chat.
+    ask: Callable[[str, str], AsyncIterator[dict[str, Any]]] | None = None
+    # How often it did.
+    asked: int = 0
 
     def may_call(self, name: str) -> bool:
         return self.permissions is None or self.permissions.allows(name)
@@ -142,6 +152,12 @@ class Tool:
     live_properties: Callable[["Toolbox", Permissions | None], dict[str, Any]] | None = None
     # Called with the question and the ID of the call too.
     asks: bool = False
+
+    @property
+    def helps(self) -> bool:
+        """Whether an agent can use it when another agent asks. What waits for the user, changes documents or opens a
+        view is for the agent that the user asked, and nobody asks on and on."""
+        return CHAT in self.modes and self.effect not in ("changes", "proposes", "asks") and self.name != "show_view"
 
     def properties_for(self, box: "Toolbox", allowed: Permissions | None) -> dict[str, Any]:
         """Its arguments, without those that this question may not give."""
@@ -229,8 +245,10 @@ class Toolbox:
         for name, tool in TOOLS.items():
             missing = self.missing_services(tool)
             if name not in granted:
-                excluded[name] = "This agent doesn't have it."
-            elif mode not in tool.modes:
+                excluded[name] = "This agent has no agents to ask. Choose them in /agents." if name == ASK_AGENT else "This agent doesn't have it."
+            elif mode == HELPER and not tool.helps:
+                excluded[name] = "It is only for the agent that the user asks."
+            elif mode != HELPER and mode not in tool.modes:
                 excluded[name] = "It is only for the chat."
             elif not can_call:
                 excluded[name] = "The model can't use tools."
@@ -247,7 +265,7 @@ class Toolbox:
             name: frozenset(argument for argument, needed in tool.grants.items() if needed not in grant.grants)
             for name, tool in TOOLS.items()
         }
-        return Permissions(frozenset(TOOLS) - set(excluded), MappingProxyType(withheld), grant.operations, resources,
+        return Permissions(frozenset(TOOLS) - set(excluded), MappingProxyType(withheld), grant.operations, grant.agents, resources,
                            MappingProxyType(excluded))
 
     def refusal(self, name: str, arguments: str, question: Question | None) -> str | None:
@@ -363,6 +381,8 @@ class Toolbox:
             details = str(values.get("save_as") or values.get("sql") or "")
         elif name == "search_wikidata":
             details = f"{values.get('kind')} in {area}"
+        elif name == ASK_AGENT:
+            details = f"{agent_title(values.get('agent'))}: {values.get('question') or ''}"
         elif name == "show_view":
             details = " ".join(str(value) for value in values.values() if isinstance(value, (str, int)))
         elif name == "show_markers":
@@ -2450,6 +2470,89 @@ async def show_view(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> 
                                         "them a button for it instead. You don't see what is in it."}, name
 
 
+def agent_title(wanted: Any) -> str:
+    from earth_explorer import agents  # It needs the tools.
+
+    found = agents.read().agents.get(wanted) if isinstance(wanted, str) else None
+    return found.title if found else str(wanted)[:80]
+
+
+def askable(allowed: Permissions | None) -> list[Any]:
+    """The agents that a question may ask, as they are now."""
+    from earth_explorer import agents
+
+    known = agents.read().agents
+    return [known[name] for name in (allowed.agents if allowed else ()) if name in known]
+
+
+def ask_properties(box: Toolbox, allowed: Permissions | None) -> dict[str, Any]:
+    there = askable(allowed)
+    return {
+        "agent": {"type": "string", **({"enum": [each.id for each in there]} if there else {}),
+                  "description": "Who to ask. " + " ".join(f"{each.id}: {each.title}. {each.about}".strip() for each in there)},
+        "question": {"type": "string", "description": "All that it needs to know: names, units, and references such as 3f0c1a2b_v1. It doesn't see this conversation"},
+    }
+
+
+# What an answer logs about itself. In the log of the agent that asks, these have another name, as its own steps are
+# what a session is restored from.
+OWN_TRACES = {
+    "model_request": "agent_request", "model_response": "agent_response", "screen": None, "history": "agent_history",
+    "stopped": "agent_stopped", "incomplete": "agent_incomplete", "metadata": None,
+}
+
+
+async def ask_agent(box: Toolbox, arguments: dict[str, Any], notify: Notify, question: Question | None, call_id: str | None) -> Outcome:
+    """Another agent answers a question of this one, with its own tools and model. What it shows and saves is there for
+    the user at once; what it writes goes only to the agent that asks."""
+    there = askable(question.permissions if question else None)
+    found = next((each for each in there if each.id == arguments.get("agent")), None)
+    if not found:
+        raise ToolError(f"Choose the agent from {', '.join(each.id for each in there) or 'nobody: there is none to ask now'}.")
+    text = arguments.get("question")
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= MOST_QUESTION:
+        raise ToolError(f"question must be text of at most {MOST_QUESTION:,} characters.")
+    if not question or not question.ask:
+        raise ToolError("Agents can only be asked in the chat.")
+    if question.asked >= MOST_ASKED:
+        raise ToolError(f"One answer can ask other agents {MOST_ASKED} times. Answer with what you have.")
+    question.asked += 1
+    notify({"status": f"{found.title} is working on it…"})
+    used: list[str] = []
+    running: dict[str, str] = {}
+    last: dict[str, Any] = {}
+    async with aclosing(question.ask(found.id, text.strip())) as events:
+        async for event in events:
+            if "turn" in event:
+                last = event
+            elif trace := event.get("trace"):
+                kind = OWN_TRACES.get(trace["type"], trace["type"])
+                if kind == trace["type"]:
+                    notify(event)
+                elif kind:
+                    # The whole request would repeat the prompt with each step: the log of the steps has what is new.
+                    notify({"trace": {**{name: value for name, value in trace.items() if name != "body"}, "type": kind, "agent": found.id}})
+            elif tool := event.get("tool"):
+                running[tool["id"]] = ": ".join(filter(None, (tool["title"], tool["details"])))
+                notify({"status": f"{found.title}: {running[tool['id']]}"[:200] + "…"})
+                notify({"trace": trace_entry("agent_tool_call", agent=found.id, **tool)})
+            elif done := event.get("tool_result"):
+                used.append(running.pop(done["id"], "") + ("" if done["ok"] else f" (failed: {done['summary']})"))
+                notify({"trace": trace_entry("agent_tool_result", agent=found.id, id=done["id"], ok=done["ok"], summary=done["summary"], output=done["content"])})
+            elif status := event.get("status"):
+                notify({"status": f"{found.title}: {status}"})
+            elif {"place", "markers", "circle", "clear", "chart"} & set(event):
+                notify(event)
+    turn = last.get("turn") or {}
+    answer = str(turn.get("answer") or "")
+    complete = last.get("status") == "complete"
+    return {
+        "agent": found.title, "answer": answer[:MOST_ANSWER], **({"cut_off": True} if len(answer) > MOST_ANSWER else {}),
+        **({} if complete else {"note": "This answer is not complete."}),
+        "used": used, "tables_and_documents": turn.get("references") or [],
+    }, f"{found.title} {'answered' if complete else 'could not finish its answer'}{f', with {len(used)} tool' + ('s' if len(used) > 1 else '') if used else ''}"
+
+
 PLACE_SEARCH = ("nominatim", "open_meteo")
 AREA = {
     "type": "string",
@@ -2906,5 +3009,13 @@ TOOLS = {tool.name: tool for tool in (
         "changes nothing.",
         {}, ("view",), (), show_view,
         live_properties=navigation.properties, effect="shows", resources=("document", "asset"),
+    ),
+    Tool(
+        ASK_AGENT, "Ask another agent", "Gives a question to another agent, and gets its answer.",
+        "Ask another agent of the app, when a part of the work needs what you can't do yourself, or what it is made for. It works with its own "
+        "tools, and answers you, not the user: use what it found in your answer, and say which agent it came from. Ask for one clear thing at a "
+        "time. Don't ask it for what you can do yourself.",
+        {}, ("agent", "question"), (), ask_agent,
+        live_properties=ask_properties, effect="asks", asks=True,
     ),
 )}
