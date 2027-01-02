@@ -431,6 +431,17 @@ The steps of a document, with their answers. A step with an answer is not asked 
 | `code`, `reason` | Why it failed |
 | `updated` | When it changed |
 
+### `analysis_talks`
+
+What a step said that is an agent of its own, such as for one map, so that a job that was stopped goes on where it was. It is written after each answer. The images are left out.
+
+| Column | Meaning |
+| --- | --- |
+| `job_no`, `ordinal`, `position` | Primary key: the step |
+| `run_revision` | The run in which it was written |
+| `talk` | JSON: the messages after the first two, what the agent wants to save, and what it said at the end |
+| `updated` | When it changed |
+
 ### `analysis_runs`
 
 What was approved: one row for Start, and one for each Retry.

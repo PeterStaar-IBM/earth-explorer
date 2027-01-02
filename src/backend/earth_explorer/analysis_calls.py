@@ -44,6 +44,9 @@ MAX_ANSWER_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_CHARACTERS = 6_000_000
 # Of an answer that could not be used, when it is asked for again.
 SHOWN_ANSWER = 4_000
+# Of the requests of an agent: those after its last answer. The others say nothing of how the server is now.
+SINCE = (" AND call_no > (SELECT coalesce(max(call_no), 0) FROM analysis_calls WHERE job_no = ?1 AND ordinal = ?2 AND position = ?3 "
+         "AND run_revision = ?4 AND outcome IN ('answered', 'invalid'))")
 
 
 class Unusable(Exception):
@@ -132,7 +135,7 @@ class Step:
     session: JobSession | None = None
     # The images of its requests, by their data, with what the session says in their place.
     images: dict[str, str] = field(default_factory=dict)
-    # The tools that the model may call, as in chat completions. Only for a task of an agent (agent_task_jobs.py).
+    # The tools that the model may call, as in chat completions. Only for an agent (agent_task_jobs.py, picture_agents.py).
     tools: list[dict[str, Any]] | None = None
     # The tokens that its next request can take in all, as estimated before it is sent.
     tokens: int = 0
@@ -213,7 +216,7 @@ class Caller:
             "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
             "AND repair = ? AND outcome IS NOT 'limited'",
             (step.job_no, step.ordinal, step.position, step.run_revision, repair)).fetchone()[0]
-        if sent >= (step.stage.repairs if repair else step.stage.tries):
+        if sent >= (step.stage.repairs if repair else step.stage.turns or step.stage.tries):
             raise StepFailed(f"It was asked for {sent} {'time' if sent == 1 else 'times'}, without an answer to use.", "tries")
         if not db.execute("UPDATE analysis_runs SET calls = calls + 1 WHERE job_no = ? AND run_revision = ? "
                           "AND calls < max_calls", (step.job_no, step.run_revision)).rowcount:
@@ -248,17 +251,24 @@ class Caller:
                    (now(),))
 
     def tried(self, db: sqlite3.Connection, step: Step) -> int:
-        """How often this run asked for a step, without corrections."""
+        """How often this run asked for a step, without corrections. For an agent: since its last answer."""
+        return db.execute(
+            "SELECT count(*) FROM analysis_calls WHERE job_no = ?1 AND ordinal = ?2 AND position = ?3 AND run_revision = ?4 "
+            f"AND repair = 0 AND outcome IS NOT 'limited'{SINCE if step.stage.turns else ''}",
+            (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
+
+    @staticmethod
+    def used(db: sqlite3.Connection, step: Step) -> int:
+        """How many requests of its conversation an agent has used in this run."""
         return db.execute(
             "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
-            "AND repair = 0 AND outcome IS NOT 'limited'",
-            (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
+            "AND outcome IS NOT 'limited'", (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
 
     def refused(self, db: sqlite3.Connection, step: Step) -> int:
         """How often its server asked to wait."""
         return db.execute(
-            "SELECT count(*) FROM analysis_calls WHERE job_no = ? AND ordinal = ? AND position = ? AND run_revision = ? "
-            "AND outcome = 'limited'", (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
+            "SELECT count(*) FROM analysis_calls WHERE job_no = ?1 AND ordinal = ?2 AND position = ?3 AND run_revision = ?4 "
+            f"AND outcome = 'limited'{SINCE if step.stage.turns else ''}", (step.job_no, step.ordinal, step.position, step.run_revision)).fetchone()[0]
 
     # Asking
 
@@ -295,6 +305,24 @@ class Caller:
             await jobs.record(jobs.catalogue.write, lambda db: self.settle(db, answer.call_no, "answered", answer=answer))
             await self.note(jobs, step, "check", call=answer.call_no, usable=True)
             return value
+
+    async def converse(self, jobs: Jobs, step: Step, messages: list[dict[str, Any]]) -> Answer:
+        """The next answer in the conversation of an agent, which settled then ends. A server that is busy or fails is asked again here, after a
+        while: else the document would begin again, and with it the agents of its other pictures."""
+        if characters(messages) > step.stage.input_characters or sum(map(len, images_of(messages))) > MAX_IMAGE_CHARACTERS:
+            raise StepFailed("Its conversation is longer than one request may be.", "too_large")
+        while True:
+            try:
+                return await self.send(jobs, step, messages, False)
+            except ItemFailed as failure:
+                if failure.after is None:
+                    raise
+                await asyncio.sleep(failure.after)
+
+    async def settled(self, jobs: Jobs, step: Step, answer: Answer, problem: str | None) -> None:
+        await jobs.record(jobs.catalogue.write, lambda db: self.settle(
+            db, answer.call_no, "invalid" if problem else "answered", "invalid" if problem else None, answer=answer))
+        await self.note(jobs, step, "check", call=answer.call_no, usable=not problem, **({"reason": problem} if problem else {}))
 
     async def send(self, jobs: Jobs, step: Step, messages: list[dict[str, Any]], repair: bool) -> Answer:
         def find() -> tuple[models.Server, str, Endpoint, dict[str, str]]:

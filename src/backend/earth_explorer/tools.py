@@ -118,6 +118,8 @@ class Question:
     asked: int = 0
     # Whether its model can see images. Without that, one could make up what is in a picture.
     sees: bool = True
+    # In a job with an agent for each picture (picture_agents.py): takes the columns and rows that would be saved in the document.
+    hold: Callable[[list[tuple[str, str]], list[list[Any]]], None] | None = None
 
     def may_call(self, name: str) -> bool:
         return self.permissions is None or self.permissions.allows(name)
@@ -381,6 +383,8 @@ class Toolbox:
             details = next((str(values[given]) for given in ("name", "smiles", "inchikey", "formula", "cid") if values.get(given)), "")
         elif name == "search_crystals":
             details = str(values.get("formula") or "-".join(text_list(values.get("elements"))))
+        elif name == "show_picture_places" and values.get("picture") is None:
+            details = f"job #{values['job']}" if values.get("job") else self.document_title(str(values.get("document") or ""))
         elif name in ("locate_map", "show_picture_places", "read_chart"):
             details = f"picture {values.get('picture')} of {self.document_title(str(values.get('document') or ''))}"
         elif name == "edit_table":
@@ -2387,7 +2391,7 @@ def analysis_properties(_box: Toolbox, allowed: Permissions | None) -> dict[str,
                 continue
             options[name] = {**kinds[option.kind], "description": about} if option.kind in kinds else {
                              "type": "array", "items": {"type": "string", "enum": list(option.choices)},
-                             "description": f"{about}: leave it out for all"} if option.kind == "names" else {
+                             "description": f"{about}: leave it out for all" if option.default == "all" else about} if option.kind == "names" else {
                              "type": "boolean" if option.kind == "flag" else "string", "description": about,
                              **({"enum": list(option.choices)} if option.kind == "choice" else {})}
     return {
@@ -3079,10 +3083,12 @@ TOOLS = {tool.name: tool for tool in (
     Tool(
         "show_picture_places", "Show places of a picture", "Shows the locations of a map or a section in a document on the globe.",
         ("Show on the globe what was placed on a map or a section in a document: its areas, lines and points, from the data of its picture, which a [Data of "
-         "picture N] line in the text names. It replaces what was shown of other maps.",
+         "picture N] line in the text names. It replaces what was shown of other maps. Without picture, it shows all that were placed in the document, and with "
+         "job instead of a document all that a job of locate_maps saved.",
          When("locate_map", "A picture without such data is placed with locate_map.")),
-        {**OF_PICTURE, "keep_existing": {"type": "boolean", "description": "True to keep the features of other maps that are shown"}},
-        ("document", "picture"), (), show_picture_places,
+        {**OF_PICTURE, "job": {"type": "string", "description": "Instead of document and picture: a job of locate_maps, by its number, such as 12"},
+         "keep_existing": {"type": "boolean", "description": "True to keep the features of other maps that are shown"}},
+        (), (), show_picture_places,
         effect="shows",
     ),
     Tool(
@@ -3320,9 +3326,11 @@ TOOLS = {tool.name: tool for tool in (
     ),
     Tool(
         ASK_AGENT, "Ask another agent", "Gives a question to another agent, and gets its answer.",
-        "Ask another agent of the app, when a part of the work needs what you can't do yourself, or what it is made for. It works with its own "
+        ("Ask another agent of the app, when a part of the work needs what you can't do yourself, or what it is made for. It works with its own "
         "tools, and answers you, not the user: use what it found in your answer, and say which agent it came from. Ask for one clear thing at a "
-        "time. Don't ask it for what you can do yourself.",
+         "time. Don't ask it for what you can do yourself.",
+         When("prepare_analysis_job", "For more than three pictures, or for the pictures of a whole document or collection, don't ask it one by one: prepare_analysis_job has "
+                                      "locate_maps for maps and read_charts for charts, which give every picture an agent of its own in the background.")),
         {}, ("agent", "question"), (), ask_agent,
         live_properties=ask_properties, effect="asks", asks=True,
     ),

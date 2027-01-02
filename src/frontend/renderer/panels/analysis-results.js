@@ -21,8 +21,16 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
     return node;
   }
 
-  // "picture:4" and "table:2" are descriptions, and "class:4" is the class of a picture. They are in the file of the document.
-  const describedPart = (field) => /^(picture|table|class):(\d+)$/.exec(field);
+  // "picture:4" and "table:2" are descriptions, "class:4" is the class of a picture, and "data:4" what was measured in it. They
+  // are in the file of the document.
+  const describedPart = (field) => /^(picture|table|class|data):(\d+)$/.exec(field);
+  const NOTHING = { class: "Not classified", data: "No data" };
+
+  // What was measured in a picture, in short: how many rows, and their columns.
+  function dataLine(text) {
+    const [header, ...rows] = JSON.parse(text);
+    return `${rows.length.toLocaleString("en")} row${rows.length === 1 ? "" : "s"}: ${header.join(", ")}`;
+  }
   const fieldName = (field) => {
     const part = describedPart(field);
     return part ? `${part[1] === "table" ? "Table" : "Picture"} ${part[2]}` : METADATA_FIELDS.find(([name]) => name === field)?.[1] ?? field;
@@ -41,6 +49,9 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
     }
     if (field.startsWith("class:")) {
       return value.replaceAll("_", " ");
+    }
+    if (field.startsWith("data:")) {
+      return dataLine(value);
     }
     if (Array.isArray(value)) {
       const more = (count ?? value.length) - value.length;
@@ -79,7 +90,7 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
   function leftOut(notes) {
     const left = [
       [notes.missing_images, "picture", "without an image in the file"], [notes.unreadable_images, "picture", "with an image that can't be read"],
-      [notes.small_images, "picture", "too small to recognise"], [notes.empty_tables, "table", "without any text"],
+      [notes.small_images, "picture", "too small to recognise"], [notes.no_class, "picture", "without a class"], [notes.empty_tables, "table", "without any text"],
       [notes.long_tables, "table", "too long to read"],
     ].flatMap(([numbers, kind, why]) => (numbers?.length ? [`${kind}${numbers.length === 1 ? "" : "s"} ${numbers.join(", ")}, ${why}`] : []));
     return left.length ? `Left out: ${left.join("; ")}.` : "";
@@ -256,7 +267,7 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
       return create("div", `result-change ${change.state}`,
         create("div", "result-field", ...(reviewable ? [mark, " "] : []), name, ...(part && part[1] !== "table" && document_.available ? [thumbnail(document_, Number(part[2]))] : [])),
         create("div", "", ...(before ? [before] : []), after, ...(change.reason ? [create("p", "model-detail", change.reason)] : []), under),
-        create("div", "result-side", create("span", "model-detail", change.state === "saved" && change.before !== null ? "Replaced" : part && change.state === "none_found" ? (part[1] === "class" ? "Not classified" : "Not described")
+        create("div", "result-side", create("span", "model-detail", change.state === "saved" && change.before !== null ? "Replaced" : part && change.state === "none_found" ? NOTHING[part[1]] ?? "Not described"
           : part && change.state === "unsavable" ? "Not saved" : STATES[change.state]), places, ...(all ? [all] : []),
           ...(change.state === "kept" && ended ? [button("Use this instead", "text-button", () => decide("accept", [change.id]))] : []),
           ...change.actions.filter((action) => ACTIONS[action] && ended).map((action) =>
@@ -277,6 +288,7 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
       const left = leftOut(notes);
       const described = notes.described_before?.length ?? 0;
       const classified = notes.classified_before?.length ?? 0;
+      const measured = notes.measured_before?.length ?? 0;
       return [
         ...(notes.saved_version ? [create("p", "model-detail", "Saved in ",
           available ? button(`version ${notes.saved_version}`, "text-button", () => onOpenDocument(asset.replace(/_v\d+$/, `_v${notes.saved_version}`), { exact: true }))
@@ -284,6 +296,7 @@ const { createAnalysisResults, createStatements, resultValue, resultsLine, revie
         ...(left ? [create("p", "model-detail", left)] : []),
         ...(described ? [create("p", "model-detail", `${described.toLocaleString("en")} had a description already, which stays.`)] : []),
         ...(classified ? [create("p", "model-detail", `${classified.toLocaleString("en")} had a class already, which stays.`)] : []),
+        ...(measured ? [create("p", "model-detail", `${measured.toLocaleString("en")} had data already, which stay.`)] : []),
       ];
     }
 

@@ -22,7 +22,7 @@ except ImportError:
 
 from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, classify_pictures, classify_types
 from earth_explorer import agents, document_edits, document_metadata, extract_metadata
-from earth_explorer import describe_pictures, describe_tables, extract_rows, gather_metrics, job_names, job_sessions, models, paths, picture_tools, repair_headings, services, speed, summarize, tools
+from earth_explorer import describe_pictures, describe_tables, extract_rows, gather_metrics, job_names, job_sessions, models, paths, picture_agents, picture_tools, repair_headings, services, speed, summarize, tools
 from earth_explorer import agent_task_jobs, agent_tasks
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
@@ -87,7 +87,10 @@ async def lifespan(app: FastAPI):
         for each in (extract_metadata, classify_types, classify_documents, extract_rows, gather_metrics, summarize, classify_pictures, describe_pictures,
                      describe_tables, repair_headings):
             analysis_operations.install(each.OPERATION)
+        for each in picture_agents.OPERATIONS:
+            analysis_operations.install(each)
         app.state.analysis = AnalysisJobs(app.state.assets, app.state.toolbox.library)
+        app.state.analysis.box = picture_agents.APP["box"] = app.state.toolbox
         # With the places and the pace of the chat: Nominatim gets one request a second from both together.
         app.state.tasks = agent_task_jobs.install(app.state.assets, app.state.toolbox, pace=app.state.geocoder.pace,
                                                   headers={name: headers[name] for name in ("Accept", "User-Agent")})

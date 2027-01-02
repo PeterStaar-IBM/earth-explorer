@@ -26,6 +26,8 @@ from earth_explorer.permissions import When, told
 
 MOST_FEATURES, MOST_VERTICES = 100, 900
 MOST_SHOWN_ROWS = 60
+# Of a job or a document at once: more would be slow to draw.
+MOST_SHOWN_MAPS = 100
 MOST_SERIES, MOST_CATEGORIES = 30, 200
 SHAPES = ("point", "line", "polygon")
 # The rows of a map that are not its features: the places that it was placed with, and its edge.
@@ -145,10 +147,10 @@ def plain(value: Any) -> str:
     return "" if value is None else f"{value:.10g}" if isinstance(value, (int, float)) else " ".join(str(value).split())
 
 
-def saving(box: Any, picture: Picture, arguments: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], str | None] | None:
+def saving(box: Any, picture: Picture, arguments: dict[str, Any], question: Any = None) -> tuple[dict[str, Any], dict[str, Any], str | None] | None:
     """The version that gets the data, and the data that its picture has now. None: nothing is to be saved in the
     document. Checked before anything is measured."""
-    if arguments.get("save_in_document") is not True:
+    if arguments.get("save_in_document") is not True or question and question.hold:
         return None
     asset = picture.asset
     latest = asset["versions"][-1]
@@ -183,6 +185,11 @@ async def keep(box: Any, picture: Picture, arguments: dict[str, Any], target: An
     from earth_explorer.tools import describe_table_for_model, report_dataset, text_argument
 
     found: dict[str, Any] = {}
+    if question and question.hold:
+        if arguments.get("save_in_document") is True:
+            question.hold(columns, rows)
+            found["saved"] = "Kept. The app saves it in the document when the other pictures are done. Another one with save_in_document takes its place."
+        return found
     title = text_argument(arguments, "save_as") if arguments.get("save_as") else None
     if target:
         # The same call makes no second version.
@@ -395,7 +402,7 @@ async def locate_map(box: Any, arguments: dict[str, Any], notify: Callable[[dict
     if kind not in ("map", "section"):
         raise problem("kind must be map or section.")
     picture = await asyncio.to_thread(Picture, box, arguments)
-    target = await asyncio.to_thread(saving, box, picture, arguments)
+    target = await asyncio.to_thread(saving, box, picture, arguments, question)
     features = features_of(picture, arguments)
     vertical = None
     if kind == "map":
@@ -420,7 +427,44 @@ async def locate_map(box: Any, arguments: dict[str, Any], notify: Callable[[dict
     }, f"Picture {picture.number} placed{' and saved in the document' if target else ''}, {about['status']}"
 
 
+def placed_by(box: Any, job: Any) -> list[tuple[str, int]]:
+    """The pictures whose places a job saved: the document, as it is now, and the number."""
+    from earth_explorer.tools import found_job
+
+    number = found_job(box, job)
+    with box.assets.catalogue.reading() as db:
+        rows = db.execute("SELECT DISTINCT c.asset_id, a.current_number, c.field FROM analysis_changes c JOIN assets a USING (asset_id) WHERE c.job_no = ? "
+                          "AND c.field LIKE 'data:%' AND c.state IN ('saved', 'accepted', 'unchanged') AND a.state = 'live' ORDER BY c.ordinal", (number,)).fetchall()
+    return [(f"{row['asset_id'][:8]}_v{row['current_number']}", int(row["field"].partition(":")[2])) for row in rows]
+
+
+async def show_all_places(box: Any, arguments: dict[str, Any], notify: Callable[[dict[str, Any]], None]) -> tuple[dict[str, Any], str]:
+    """The maps of a job, or of a document, together on the globe."""
+    if arguments.get("job"):
+        wanted = await asyncio.to_thread(placed_by, box, arguments["job"])
+    else:
+        found = box.assets.resolve(arguments.get("document"), "unstructured")
+        if not found:
+            raise problem(told("Give a document_id, or a job.", When("list_assets", "list_assets shows the documents.")))
+        data = await asyncio.to_thread(box.library.data, box.assets.document_path(*found))
+        wanted = [(reference(*found), number) for number in sorted(data)]
+    shown, keep = [], arguments.get("keep_existing") is True
+    for document, number in wanted[:MOST_SHOWN_MAPS]:
+        picture = await asyncio.to_thread(Picture, box, {"document": document, "picture": number})
+        data = picture.about.get("data")
+        if not data or not shapes_of(data[0], data[1:]):
+            continue  # The numbers of a chart, or undone since.
+        count = show(picture, data[0], data[1:], {"keep_existing": keep or bool(shown)}, notify)
+        shown.append({"document_id": document, "picture": number, "features": count})
+    if not shown:
+        raise problem("There is nothing to show on the globe: no picture of it has data with places.")
+    more = {"note": f"Only the first {MOST_SHOWN_MAPS} of {len(wanted)} were looked at."} if len(wanted) > MOST_SHOWN_MAPS else {}
+    return {"shown_on_the_globe": shown, **more}, f"{len(shown)} {'map' if len(shown) == 1 else 'maps'} on the globe"
+
+
 async def show_picture_places(box: Any, arguments: dict[str, Any], notify: Callable[[dict[str, Any]], None]) -> tuple[dict[str, Any], str]:
+    if arguments.get("picture") is None or arguments.get("job"):
+        return await show_all_places(box, arguments, notify)
     picture = await asyncio.to_thread(Picture, box, arguments)
     data = picture.about.get("data")
     if not data:
@@ -663,7 +707,7 @@ async def read_chart(box: Any, arguments: dict[str, Any], notify: Callable[[dict
         if isinstance(each.get("color"), str) and not HEX.fullmatch(each["color"].strip()):
             raise problem("A color is written such as #1f77b4.")
     picture = await asyncio.to_thread(Picture, box, arguments)
-    target = await asyncio.to_thread(saving, box, picture, arguments)
+    target = await asyncio.to_thread(saving, box, picture, arguments, question)
     chart = await asyncio.to_thread(chart_of, picture, arguments, kind)
     columns, rows, found, notes = await asyncio.to_thread(measured, picture, chart, arguments, kind)
     colors = await asyncio.to_thread(chart.palette)

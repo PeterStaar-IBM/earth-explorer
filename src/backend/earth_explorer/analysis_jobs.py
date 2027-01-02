@@ -99,6 +99,8 @@ class Context:
     step: Step | None = None
     # The results of the steps of this item before this one.
     results: list[Any] = field(default_factory=list)
+    # The tools of the app, for a step that is an agent (picture_agents.py).
+    box: Any = None
 
     async def ask(self, messages: list[dict[str, Any]], read: Any) -> Any:
         """Asks the model of this step: messages as in chat completions, and read, which checks the answer and returns
@@ -141,6 +143,8 @@ class AnalysisJobs:
         self.caller = Caller(self.routes, analysis_steps.check)
         # The jobs (jobs.py), set by the backend when it starts, as they need the kind first.
         self.jobs: Any = None
+        # The tools of the app (tools.Toolbox), set by the backend when it starts.
+        self.box: Any = None
         self.active: dict[tuple[int, int], Active] = {}
         # The progress of jobs that have ended, which doesn't change: by job, when it ended and its run.
         self.settled: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -173,24 +177,27 @@ class AnalysisJobs:
         return operation
 
     def choose_routes(self, operation: Operation, request: dict[str, Any]) -> dict[str, Route]:
-        """The model of each part: named in the request, chosen in /model, or the one of the chat."""
+        """The model of each part: named in the request, the own one of the agent that does it, chosen in /model, or the one of the chat."""
         document = models.read_document()[1]
+        agent = agents.read().find(operation.specialization) if operation.by_agent else None
         servers, routes = models.parse_document(document)[0], {}
         several = len(operation.roles) > 1
         for role in operation.roles:
-            name = request["models"].get(role)
+            name, why = request["models"].get(role), "request"
+            if not name and agent and agent.model != agents.CHAT_MODEL:
+                name, why = agent.model, "agent"
             if name:
                 found = models.resolve(servers, name)
                 if not found:
                     raise AppError(f"There is no model {name}. /model shows them.")
-                chosen = models.TaskModel(*found, name, models.saved_levels(document).get(name), "request")
+                chosen = models.TaskModel(*found, name, models.saved_levels(document).get(name), why)
             else:
                 chosen = models.resolve_task(document, operation.name, role if several else None, request.get("chat"))
                 if not chosen:
                     raise AppError(f"Choose a model for {operation.title} in /model first.")
             if role in operation.seeing_roles and models.sees_images(chosen.server, chosen.model) is False:
                 raise AppError(f"{chosen.name} doesn't see images, which {operation.title} needs. Choose a model that does in /model, or name one.")
-            routes[role] = route_of(role, chosen)
+            routes[role] = route_of(role, replace(chosen, level=agent.thinking) if agent and agent.thinking else chosen)
         return routes
 
     def prepare(self, jobs: Jobs, request: Any, origin: str, request_id: Any, session: str | None = None,
@@ -840,7 +847,7 @@ class AnalysisJobs:
         now_doing = self.active[key] = Active(work.source["title"])
         index = await jobs.local(self.index_of, work.path, work.source["sha256"]) if work.path else None
         context = Context(jobs, self.caller, item, work.operation, work.request, work.source, work.path, index,
-                          work.routes, work.run_revision, work.complete, self.assets, self.library, work.part)
+                          work.routes, work.run_revision, work.complete, self.assets, self.library, work.part, box=self.box)
         steps = [unit for unit in work.units if unit["stage"] != FINISH.name]
         last = next((unit for unit in work.units if unit["stage"] == FINISH.name), None)
         # By position, as steps that run at the same time end in any order.
@@ -1133,7 +1140,7 @@ class AnalysisJobs:
         if request["parts"]:
             numbers = request["parts"].get("numbers")
             lines.append(f"Only {request['parts']['kind']} {', '.join(map(str, numbers))}" if numbers else f"Every {request['parts']['kind']}")
-        why = {"request": "asked for", "task": "chosen for this task", "default": "chosen for all tasks", "chat": "the model of the chat"}
+        why = {"request": "asked for", "agent": "the model of this agent", "task": "chosen for this task", "default": "chosen for all tasks", "chat": "the model of the chat"}
         for role, route in routes.items():
             part = f"Model to {role}" if len(routes) > 1 else "Model"
             lines.append(f"{part}: {route.name}, {why[route.reason]}. " + (
@@ -1144,7 +1151,7 @@ class AnalysisJobs:
         least = sum(steps[stage.name] for stage in asking)
         most = sum(steps[stage.name] * stage.most_calls for stage in asking)
         if asking:
-            lines.append(f"{plural(least, 'request')} when all goes well, and at most {most:,}. Each sends at most "
+            lines.append(f"{f'At least {plural(least, 'request')}' if operation.by_agent else f'{plural(least, 'request')} when all goes well'}, and at most {most:,}. Each sends at most "
                          f"{max(stage.input_characters for stage in asking):,} characters{' and an image' if any(stage.images for stage in asking) else ''}, and gets at most "
                          f"{max(stage.output_tokens for stage in asking):,} tokens.")
         lines += analysis_plan.lines(operation, plan, names)

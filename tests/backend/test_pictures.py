@@ -127,6 +127,10 @@ class ChatTest(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         self.addCleanup(models.known_abilities.pop, (self.URL, "m"), None)
+        self.addCleanup(models.known_sight.pop, (self.URL, "m"), None)
+        # How the server answers an image when nobody says whether the model sees it: as one that takes none.
+        self.look = lambda body: httpx.Response(400, json={"error": "no images"})
+        self.tests = []
 
     def write_models(self, settings):
         self.models_file.write_text(f'models:\n  - {{ name: Test, url: "{self.URL}", model: m{settings} }}\n')
@@ -142,6 +146,9 @@ class ChatTest(unittest.TestCase):
 
         def answer(request):
             body = json.loads(request.content)
+            if not body["stream"]:
+                self.tests.append(body)
+                return self.look(body)
             requests.append(body)
             delta = ({"tool_calls": [{"index": 0, "id": "call_1", "function": {
                 "name": "read_document", "arguments": '{"document": "3f0c1a2b_v1", "picture": 1}'}}]}
@@ -196,6 +203,26 @@ class ChatTest(unittest.TestCase):
         self.write_models(", vision: [other]")
         requests, _, _ = self.ask(None)
         self.assertEqual(requests[1]["messages"][-1]["role"], "tool")
+
+    def test_a_model_that_nobody_knows_reads_a_number_first(self):
+        says = lambda text: httpx.Response(200, json={"choices": [{"message": {"content": text}}]})  # noqa: E731
+        with mock.patch("earth_explorer.describe_pictures.test_image", lambda digits: {"image": f"data:image/png;base64,{digits}"}):
+            self.look = lambda body: says(f"It is {body['messages'][0]['content'][1]['image_url']['url'][-4:]}.")
+            for _ in range(2):  # Once is enough.
+                requests, _, _ = self.ask(None)
+                self.assertEqual(requests[1]["messages"][-1]["content"][1]["type"], "image_url")
+            self.assertEqual(len(self.tests), 1)
+            # Nothing of the user is in it.
+            self.assertNotIn("figure", json.dumps(self.tests))
+            models.known_sight.clear()
+            self.look = lambda body: says("I see a cat.")
+            requests, _, _ = self.ask(None)
+            self.assertIn("can't see images", requests[1]["messages"][-1]["content"])
+            # A server that is gone says nothing of the model: it is asked again.
+            models.known_sight.clear()
+            self.look = lambda body: httpx.Response(429)
+            self.ask(None)
+            self.assertEqual(models.known_sight, {})
 
     def test_the_models_panel_shows_vision_from_the_setting(self):
         def answer(request):

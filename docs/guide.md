@@ -20,7 +20,7 @@ Good to know:
 - **A faster first answer with Ollama:** when the app starts or you choose a model, it loads the model and lets it read the system prompt. You can already ask questions while the chat says "getting ready". The model stays in memory for 30 minutes after its last use. To free memory sooner, add for example `keep_loaded_minutes: 10` to `.local/config/models.yaml`.
 - **Limits of a model:** **Limits** in `/model` sets how many tokens a question with its answer may have (its context), and how many one answer. For Ollama and LM Studio the app also reads how the model is loaded now, which is often much less than the model could do; the smallest counts. When a conversation no longer fits, the oldest questions stay out of the next request, each with all its steps. They stay in the chat. What can't fit at all is not sent, and the chat says which limit it met. The app estimates tokens, and corrects that with what the server counts.
 - **Long answers:** one answer can use tools in up to 100 steps, for example to read a long document part by part. If it reaches that before it is done, it says so, with **Continue**: click it to let it go on, with up to 100 steps more. For more steps in every answer, add for example `tool_steps: 200` to `.local/config/models.yaml` (at most 1000).
-- Ollama and LM Studio report what their models can do. For other servers, the panel says that this isn't known. A model of such a server gets no images until you add `vision: true` to its server in `models.yaml`, or a list of the models that can see images, such as `vision: [gpt-4o]`. The panel then shows **Vision**.
+- Ollama and LM Studio report what their models can do. For other servers, the panel says that this isn't known. When such a model first needs to look at a picture, the app has it read a number from a small test image, and shows it your pictures only when it can. This is once for each start of the app. To skip the test, add `vision: true` to its server in `models.yaml`, or a list of the models that can see images, such as `vision: [gpt-4o]`. The panel then shows **Vision**.
 - While a model is in use, plain text goes to the model. `/go <place>` still searches directly.
 - **An answer that breaks off** says so and why, such as when the model reached the most tokens that it may write, or the connection ended. Its last tool calls do not run, changes of titles and metadata are not saved, and the model does not remember it. What earlier steps did stays.
 - **A model reads a document as text,** in parts of 6,000 characters, or the passages around a word. Each figure is a line such as `[Picture 1, page 2: Figure 1: Location map …]`. A model that can see images (**Vision** in `/model`) can look at a figure: the app sends it the image, at most 1,600 pixels wide or high, during that answer only. The chat shows the picture under the step, with its page and caption; click it to open the document. Other models get the caption.
@@ -318,6 +318,17 @@ Ask "classify the pictures of this collection, as a job", or choose **Classify p
 - **Each document gets one new version** with its classes, which the Library shows under **Classified as**. **Undo** takes one back, unless somebody changed it since. A class that was there already, such as from another job, is **Unchanged**, and has no Undo.
 - **It needs a model that sees images,** as descriptions do. The same image in one document, such as a logo on every page, is asked about once.
 - **Nothing can check a class.** Look at the picture where it counts.
+
+### An agent for each map or chart
+
+Ask "locate all maps of this collection on the globe, as a job", or choose **Locate maps** or **Read charts** in the form. Every picture gets an agent of its own: the [geographic mapper or the chart mapper](#maps-and-charts-in-documents). Several work at the same time, as many as `/speed` allows, also on one document.
+
+- **The pictures need their classes first,** with **Classify pictures**. Locate maps takes geographical maps, topographical maps and stratigraphic charts, and Read charts takes line, scatter, bar and pie charts. **Kinds of pictures** chooses others. A picture that you name by its number needs no class.
+- **Each document gets one new version,** when all its pictures are done. Pictures that have data are skipped, unless you ask to do them again. **Undo** takes back the data of one picture.
+- **Not every picture has a place.** A column of rock units without a location has none: the agent then saves nothing, and its result says why.
+- **To see them together on the globe,** ask "show the maps of job 12 on the globe".
+- **An agent has at most 24 requests,** and the overview shows the most for the whole job. It uses your instructions and your model for that agent in `/agents`, and only the tools that look something up or measure. What it looks up is not saved as tables. After Stop, Resume goes on with each picture where it was.
+- **Each agent looks at its own result** before it saves it, but nobody else checks it. Look at the places where they count.
 
 ### Describe pictures and tables
 

@@ -73,6 +73,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/classify_pictures.py` | The analysis that gives pictures their class, and skips those that have one |
 | `src/backend/earth_explorer/gather_metrics.py` | The analysis that gathers every value that documents report for one thing, in one new table |
 | `src/backend/earth_explorer/summarize.py` | The analysis that writes one new document about many: notes, combining, writing and checking each sentence |
+| `src/backend/earth_explorer/picture_agents.py` | The analyses in which every picture gets an agent of its own, with tools: the geographic mapper for maps, and the chart mapper for charts |
 | `src/backend/earth_explorer/describe_pictures.py` | The analysis that describes pictures with a model that sees images, after a test that it does |
 | `src/backend/earth_explorer/describe_tables.py` | The analysis that describes tables, long ones in parts, and leaves out numbers that the table doesn't print |
 | `src/backend/earth_explorer/repair_headings.py` | The analysis that gives headings the level that they have in the contents, with the rules that a tree must follow |
@@ -144,6 +145,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0028_agent_tasks.sql` | The tasks that an agent does by itself, and everything that it did |
 | `src/backend/earth_explorer/store/migrations/0029_picture_data.sql` | The data of pictures, as a change of a document |
 | `src/backend/earth_explorer/store/migrations/0030_annotations.sql` | Annotations, such as materials, as a change of a document |
+| `src/backend/earth_explorer/store/migrations/0031_analysis_talks.sql` | The conversations of agents that are steps of a job |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`

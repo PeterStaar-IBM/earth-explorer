@@ -175,11 +175,14 @@ class Stage:
     # For a stage that reads windows (Operation.windows): the least tokens that the answer about a small one may need, also
     # with thinking. The answer about half a window needs half of output_tokens, and never less than this.
     least_output: int | None = None
+    # For a step that is an agent of its own, with tools (picture_agents.py): the most requests of its whole conversation, with
+    # those that failed.
+    turns: int = 0
 
     @property
     def most_calls(self) -> int:
         """The most requests for one step in one run."""
-        return self.tries + self.repairs if self.role else 0
+        return self.turns or self.tries + self.repairs if self.role else 0
 
 
 # The last step of a document with several steps: its result is put together and saved.
@@ -252,8 +255,10 @@ class Operation:
     # How many characters a window of the text has, from the usual size to the smallest. The scan takes the largest with which
     # every request fits in the model, and gives it to units as window in the request. Empty: it has no windows to make smaller.
     windows: tuple[int, ...] = ()
-    # The agent (agents.py) whose kind of work it is, for people. It adds no request, and the prompt of that agent is not used.
+    # The agent (agents.py) whose kind of work it is, for people. Without by_agent it adds no request, and its prompt is not used.
     specialization: str = "documents"
+    # Whether its steps are that agent at work, with its prompt, its tools and its own model (picture_agents.py).
+    by_agent: bool = False
     # The metadata that it may change: a change of one of them before Start asks for another look.
     fields: tuple[str, ...] = ()
 

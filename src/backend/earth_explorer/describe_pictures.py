@@ -12,7 +12,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from earth_explorer import evidence, extract_metadata
+from earth_explorer import evidence, extract_metadata, models
 from earth_explorer.analysis_calls import Halt, StepFailed, Unusable, json_of
 from earth_explorer.analysis_operations import Operation, Option, Skip, Stage, Unit
 from earth_explorer.analysis_results import Found
@@ -23,6 +23,7 @@ from earth_explorer.documents import DocumentError, picture_data
 
 NAME = "describe_pictures"
 CHECK = "check"
+WHICH_NUMBER = "Which number is in this image? Answer with the number only."
 # Smaller ones are lines, bullets and icons. One that is named by its number is described anyway.
 SMALLEST = 32
 SHORTEST, LONGEST = 15, 1_600
@@ -145,6 +146,11 @@ def units(index: DocumentIndex, request: dict[str, Any], source: dict[str, Any])
             *(Unit(f"picture:{element.number}", "picture", f"picture {element.number}", {"path": element.path}) for element in chosen)]
 
 
+def reads(digits: str, text: str) -> bool:
+    """Whether an answer has the number of a test image, also as 4 821 or 4,821."""
+    return digits in re.findall(r"\d+", re.sub(r"(?<=\d)[\s,.](?=\d)", "", text))
+
+
 def test_image(digits: str) -> dict[str, Any]:
     from PIL import Image, ImageDraw, ImageFont
 
@@ -169,17 +175,18 @@ async def check_eyes(context: Any) -> dict[str, Any]:
     digits = str(1000 + int(item.operation_id.replace("-", "")[:8], 16) % 9000)
 
     def read(text: str) -> bool:
-        if digits not in re.findall(r"\d+", re.sub(r"(?<=\d)[\s,.](?=\d)", "", text)):
+        if not reads(digits, text):
             raise Unusable("That is not the number in the image. Look at the image again, and answer with its number only.")
         return True
 
     try:
         await context.ask([{"role": "user", "content": [
-            {"type": "text", "text": "Which number is in this image? Answer with the number only."},
+            {"type": "text", "text": WHICH_NUMBER},
             context.image(await context.local(test_image, digits), "a made image with a number")]}], read)
     except StepFailed as failure:
         raise Halt(f"{context.step.route.name} doesn't see images: it could not read a number from one. No picture was looked at. "
                    f"Choose another model for {context.operation.title} in /model, and ask for a new job.") from failure
+    await context.local(models.remember_sight, *context.caller.routes.find(context.step.route))  # So the chat knows it too.
     return {"stage": CHECK}
 
 

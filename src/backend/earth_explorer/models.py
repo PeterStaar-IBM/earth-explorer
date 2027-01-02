@@ -61,6 +61,10 @@ WARM_UP_MESSAGES = ("Hi", "Are you ready?")
 # When an answer reaches it, the chat says so and offers to go on with as many again.
 TOOL_STEPS = 100
 MOST_TOOL_STEPS = 1000
+# For the test whether a model sees images: the most tokens, as some think first, and seconds.
+SIGHT_TOKENS, SIGHT_SECONDS = 4_000, 120.0
+# Tools that are of no use without seeing the picture.
+LOOKING = frozenset({"read_document", "locate_map", "read_chart", "check_molecule"})
 # The most of an agent that another agent asks.
 MOST_HELP_STEPS = 30
 
@@ -261,7 +265,35 @@ def sees_images(server: Server, model: str) -> bool | None:
     if server.sees_images(model):
         return True
     abilities = known_abilities.get((server.url, model))
-    return "vision" in abilities["modes"] if abilities else None
+    return "vision" in abilities["modes"] if abilities else known_sight.get((server.url, model))
+
+
+def remember_sight(server: Server, model: str, sees: bool = True) -> None:
+    known_sight[server.url, model] = sees
+
+
+async def test_sight(client: httpx.AsyncClient, server: Server, model: str, limits: Limits) -> bool:
+    """Has a model that nobody knows this of read a number from an image that the app made, once for each run of the app. Nothing
+    of the user is sent. A server that doesn't answer is asked again the next time."""
+    from earth_explorer.describe_pictures import WHICH_NUMBER, reads, test_image  # They need this.
+
+    digits = str(1000 + uuid4().int % 9000)
+    image = await asyncio.to_thread(test_image, digits)
+    body = {"model": model, "stream": False, limits.field: min(SIGHT_TOKENS, limits.output or SIGHT_TOKENS), "messages": [{"role": "user", "content": [
+        {"type": "text", "text": WHICH_NUMBER}, {"type": "image_url", "image_url": {"url": image["image"]}}]}]}
+    try:
+        async with slots.chat(endpoint_of(server, model)):
+            response = await client.post(f"{server.url}/chat/completions", headers=server.headers, json=body, timeout=SIGHT_SECONDS, follow_redirects=False)
+        if response.status_code in (400, 404, 415, 422, 500, 501):  # How servers refuse an image.
+            remember_sight(server, model, False)
+            return False
+        if not response.is_success:
+            return False
+        said = split_thinking(response.json()["choices"][0]["message"].get("content") or "")[1]
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return False
+    remember_sight(server, model, reads(digits, said))
+    return known_sight[server.url, model]
 
 
 def parse_vision(value: Any, where: str) -> bool | tuple[str, ...]:
@@ -924,6 +956,8 @@ def model_facts(parameters: Any, quantization: Any, runner: Any, context: Any, t
 
 # What the servers last said about their models, by (url, model).
 known_abilities: dict[tuple[str, str], dict[str, Any]] = {}
+# Whether a model saw a test image, where neither models.yaml nor the server says it: by address and model.
+known_sight: dict[tuple[str, str], bool] = {}
 # The URLs of servers that are known to be Ollama.
 ollama_servers: set[str] = set()
 studio_servers: set[str] = set()
@@ -1155,6 +1189,12 @@ async def stream_turn(
     yield {"trace": trace_entry(
         "model_response", step=step, seconds=round(monotonic() - started, 1), toolCalls=len(turn.calls), **about
     )}
+
+
+def looks(call: dict[str, Any]) -> bool:
+    """Whether a tool call is about the image of a picture."""
+    name = call["function"]["name"]
+    return name in LOOKING and (name != "read_document" or json.loads(call["function"]["arguments"] or "{}").get("picture") is not None)
 
 
 async def run_tool(
@@ -1417,7 +1457,8 @@ async def chat(
             {"role": message["role"], "content": message["content"]} for message in conversation
             if message["role"] != "tool" and (message["content"] or not message.get("tool_calls"))
         ]
-    can_see = question.sees = bool(sees_images(server, model))
+    can_see = sees_images(server, model)
+    question.sees = bool(can_see)
     # The messages with images, and the text that replaces each in the conversation that the app keeps.
     shown: dict[int, str] = {}
     # Resolved once: every step of this answer has the same screen, and later navigation is for the next question.
@@ -1509,6 +1550,10 @@ async def chat(
         images: list[dict[str, str]] = []
         # All calls are looked at before the first one runs.
         unreadable = turn.unreadable
+        if can_see is None and not unreadable and any(looks(call) for call in turn.message["tool_calls"]):
+            yield {"status": f"Checking whether {name} sees images…"}
+            can_see = question.sees = await test_sight(client, server, model, limits)
+            yield {"trace": trace_entry("sight", model=name, sees=can_see)}
         if not unreadable:
             question.asked_for([call["function"]["name"] for call in turn.message["tool_calls"]])
         for position, call in enumerate(turn.message["tool_calls"]):
@@ -1517,7 +1562,7 @@ async def chat(
             # One call that can't be read keeps the others of the step from running: they may belong together.
             problem = None if not unreadable else "The arguments must be a JSON object." if position in unreadable else \
                 "This call did not run, because another call of this step can't be read. Send all of them again."
-            async for event in run_tool(toolbox, call, result, images, can_see, question, problem):
+            async for event in run_tool(toolbox, call, result, images, bool(can_see), question, problem):
                 if event.get("trace", {}).get("type") == "asset":
                     reported.append(event["trace"])
                 if event.get("tool_result", {}).get("ok"):

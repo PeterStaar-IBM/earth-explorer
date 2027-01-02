@@ -108,7 +108,8 @@ def edit(source: Path, target: Path, index: DocumentIndex, edits: Sequence[Edit]
             wanted[element.path] = each
             continue
         if each.kind == DATA:
-            checked_data(each.after)
+            if each.after is not None or each.before is None:  # None takes out the data that are there.
+                checked_data(each.after)
             wanted[element.path] = each
             continue
         text = (each.after or "").strip() or None
@@ -185,7 +186,7 @@ def write(source: Path, target: Path, wanted: dict[str, Edit]) -> tuple[str, ...
             if each.kind == DATA:
                 # This also gives the picture the class chart, as DocLang wants of each picture with numbers, also of a map.
                 # Its label, such as geographical_map, stays.
-                dclx.set_picture_tabular(canonical_path(path), table_node(checked_data(each.after)))
+                dclx.set_picture_tabular(canonical_path(path), None if each.after is None else table_node(checked_data(each.after)))
         if generated is not None:
             dclx.create_toc(**generated, force=True)
         annotated(dclx, wanted)

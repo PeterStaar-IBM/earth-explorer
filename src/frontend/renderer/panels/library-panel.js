@@ -101,7 +101,7 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
   // How a version was made (plan of Docling's models, §3.6): the pipeline, the model and engine, and Docling's version.
   // The model's repository and revision go in the tooltip.
   // Of a version that a job or a decision made from an earlier one (document_edits.py): what is new in it.
-  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", classify_pictures: "classes of pictures", locate_map: "places of a map", read_chart: "numbers of a chart", save_materials: "materials", repair_headings: "other levels of headings",
+  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", classify_pictures: "classes of pictures", locate_map: "places of a map", locate_maps: "places of maps", read_charts: "numbers of charts", read_chart: "numbers of a chart", save_materials: "materials", repair_headings: "other levels of headings",
     undo: "changes undone", accept: "accepted changes" };
   function editedLine({ edited }) {
     return edited ? `Version ${edited.from_version} with ${EDITS[edited.by] ?? "changes"}${edited.job ? `, job #${edited.job}` : ""}` : null;

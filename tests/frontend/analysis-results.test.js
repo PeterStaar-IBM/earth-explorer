@@ -9,6 +9,7 @@ const { endText } = require("../../src/frontend/renderer/job-card.js");
 test("values are shown in words, and a list says how long it is", () => {
   assert.equal(resultValue("year", 2006), "2006");
   assert.equal(resultValue("journal", null), "nothing");
+  assert.equal(resultValue("data:3", JSON.stringify([["name", "latitude"], ["Well 1", "18.0"]])), "1 row: name, latitude");
   assert.equal(resultValue("keywords", ["chalk", "marl"]), "chalk; marl");
   assert.equal(resultValue("authors", [{ last_name: "Müller", first_name: "Anna", affiliations: ["ETH Zurich"], corresponding: true }, { last_name: "Smith" }]),
     "Anna Müller (ETH Zurich; corresponding), Smith");
