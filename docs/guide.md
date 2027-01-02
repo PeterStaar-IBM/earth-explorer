@@ -35,9 +35,11 @@ Good to know:
 
 An agent is who answers in a session, with its own instructions and tools:
 
-- **General** can use everything. It answers in new sessions.
+- **General** can use nearly everything, and asks the two mappers for the rest. It answers in new sessions.
 - **Documents** reads, compares and analyzes your documents, and cites them. It has no web and no maps.
 - **Maps** finds places and things on the map, measures, and shows results on the globe.
+- **Geographic mapper** finds out where a map or a cross-section in a document is on Earth, adds a table with the locations to that picture, and shows them on the globe.
+- **Chart mapper** turns a line, scatter, bar or pie chart in a document into a table with its numbers, and adds it to that picture.
 
 Type `/agents` to see them, or `/agents maps`, a part of a name or a number to use one in this session, from your next question. An answer that is being written goes on with its own agent. Each session keeps its agent, also after a restart. The line below the name of the session says who answers, and with which model; click the agent to open the list.
 
@@ -48,19 +50,28 @@ Open an agent to see its instructions, model, limits and tools on one card. **âœ
 - **Edit** changes its name, description, instructions, model, thinking, steps and tools, in all sessions. **Check** shows what it would have, without saving. **Reset** goes back to what is built in, also its name. An agent with another name keeps its ID: `/agents geo` still finds Maps. The choices are saved in `.local/config/agents.yaml`; see [`config/agents.example.yaml`](config/agents.example.yaml).
 - **Use for new sessions** makes it the agent of new sessions. The open ones keep theirs.
 
-**An agent of your own:** click **Add agent** in `/agents`. Give it a name, such as Volcanoes, and a description of what it is for, and choose which agent it starts from: it gets the built-in instructions and tools of General, Documents or Maps, without your changes to them. Then write your own instructions for it, and choose its model and tools. Use it as the others, for example with `/agents volcanoes`. **Reset** keeps its name and where it started from. **Remove** takes it away; a session that used it asks for another agent. It answers in the chat: [comparing regions in the background](#compare-regions-in-the-background) is still done by General or Maps.
+**An agent of your own:** click **Add agent** in `/agents`. Give it a name, such as Volcanoes, and a description of what it is for, and choose which agent it starts from: it gets the built-in instructions and tools of a built-in agent, without your changes to them. Then write your own instructions for it, and choose its model and tools. Use it as the others, for example with `/agents volcanoes`. **Reset** keeps its name and where it started from. **Remove** takes it away; a session that used it asks for another agent. It answers in the chat: [comparing regions in the background](#compare-regions-in-the-background) is still done by General or Maps.
 
 #### Agents that ask each other
 
-An agent can ask other agents while it answers. Open it in `/agents`, click **Edit**, and choose them in **May ask these agents**. Several agents can ask the same one, and one agent can ask several. At first no agent may ask another.
+An agent can ask other agents while it answers. Open it in `/agents`, click **Edit**, and choose them in **May ask these agents**. Several agents can ask the same one, and one agent can ask several. At first only General and Documents may ask others: the two mappers.
 
 For example, let Documents ask Maps. Then ask Documents "which of the fields in this report are within 50 km of Bergen?": it reads the report, asks Maps about the distances, and answers you. The chat shows each question to another agent as a step, with what that agent used and answered. The **description** of an agent tells the others when to ask it, so write there what it is for.
 
 - **The other agent works with its own instructions, tools and model.** So an agent can do more through it than by itself: Documents has no web, but it can get something from the web when it may ask an agent that has it.
 - **It gets only the question,** not your conversation. When its model runs on another server, the question goes there, with whatever the first agent writes in it, such as words from a document. The form and the card say so: "Questions to it go to â€¦". The chat doesn't ask first.
 - **What it finds is there at once:** tables that it saves are in `/assets`, and what it shows is on the globe.
-- **It can't** prepare or change jobs, propose changes, change documents or open views, and it can't ask other agents in turn.
+- **It can't** prepare or change jobs, propose changes, change metadata or open views, and it can't ask other agents in turn.
 - One answer asks at most 10 times, and the other agent takes at most 30 steps each time.
+
+#### Maps and charts in documents
+
+Ask General or Documents, such as "where are Areas 1 and 2 of the location map in this paper? Show them on the globe" or "make a table of the chart in Figure 4". It asks the mapper, or you use one yourself with `/agents geographic-mapper` or `/agents chart-mapper`.
+
+- **The model must see images** (Vision in `/model`): the one of the chat, or one that you choose for the mapper in `/agents`.
+- **The table is saved in the picture,** in a new version of the document, without a button. Open the picture in the Library to see it, with **Show on the globe** for places. The earlier version stays.
+- **It is measured, and not certain.** Places come with an uncertainty in km, and `approximate` means that nothing was left to check them with. The numbers of a chart are as exact as its pixels. How it works is in [tools.md](tools.md#maps-and-charts-in-documents).
+- Without numbers at the edges, two known places, or one with a scale and north, a map can't be placed. Then you hear what is missing. You can help: "the dot at the top left is Hail".
 
 **Earlier questions stay where they were answered until you say otherwise.** When the next answer comes from another server, because you chose another model or the agent has its own, the chat asks once if your earlier questions may go there. To a model on this computer they may always go.
 

@@ -19,7 +19,7 @@ VIEWS: dict[str, tuple[str, tuple[str, ...], tuple[str, ...]]] = {
     "library": ("the documents, or one with document, and then maybe one picture or table of it",
                 ("document", "picture", "table"), ("read_document",)),
     "assets": ("the saved tables, or one with asset", ("asset",), ("query_tables",)),
-    "globe": ("the globe as it is", (), ("show_place", "show_markers", "draw_circle", "clear_map")),
+    "globe": ("the globe as it is", (), ("show_place", "show_markers", "draw_circle", "show_picture_places", "clear_map")),
 }
 ARGUMENTS: dict[str, dict[str, Any]] = {
     "collection_id": {"type": "string", "description": "The full UUID of a collection"},

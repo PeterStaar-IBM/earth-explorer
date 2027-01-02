@@ -78,7 +78,7 @@ class AskAgentTest(unittest.TestCase):
         self.assertEqual([json.loads(self.result(events, number)["content"])["answer"] for number in (0, 1)], ["From Maps.", "From Documents."])
 
     def test_only_who_may_ask_is_offered_the_tool_and_only_for_those_agents(self):
-        self.link("agents: {documents: {may_ask: [geo]}}")
+        self.link("agents: {documents: {may_ask: [geo]}, general: {may_ask: []}}")
         events, _ = self.ask(reply("", ask("general")), reply("No."), agent="documents")
         [tool] = [each["function"] for each in self.requests[0]["tools"] if each["function"]["name"] == "ask_agent"]
         self.assertEqual(tool["parameters"]["properties"]["agent"]["enum"], ["geo"])
@@ -86,7 +86,7 @@ class AskAgentTest(unittest.TestCase):
         self.assertIn("Choose the agent from geo", self.result(events)["summary"])
         self.assertEqual(len(self.requests), 2)
         # It doesn't send the user to an agent that it can ask itself.
-        self.assertNotIn("/agents geo", self.requests[0]["messages"][0]["content"])
+        self.assertNotIn("/agents geo (", self.requests[0]["messages"][0]["content"])
         self.requests.clear()
         events, _ = self.ask(reply("", ask("documents")), reply("No."), agent="general")
         self.assertNotIn("ask_agent", self.offered(0))

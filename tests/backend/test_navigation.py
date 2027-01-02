@@ -83,6 +83,10 @@ class NavigationTest(unittest.TestCase):
         views = {}
         for name, agent in agents.BUILT_IN.items():
             allowed = box.permissions(agent.grant)
+            if name in agents.MAPPERS:
+                # They work on a picture, and open nothing.
+                self.assertNotIn("show_view", allowed.tools)
+                continue
             [about] = [each["function"]["parameters"] for each in box.definitions(allowed) if each["function"]["name"] == "show_view"]
             views[name] = about["properties"]["view"]["enum"]
             arguments = {argument for view in views[name] for argument in navigation.VIEWS[view][1]}

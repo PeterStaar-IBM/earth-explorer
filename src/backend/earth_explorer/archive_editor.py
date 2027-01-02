@@ -1,11 +1,13 @@
-"""Changes the descriptions of pictures and tables, the classes of pictures, and the levels of headings, in a DCLX file
-(plan of the analysis jobs, §8.1). The result is a new file; the one that it comes from is only read.
+"""Changes the descriptions of pictures and tables, the classes and the data of pictures, and the levels of headings, in a
+DCLX file (plan of the analysis jobs, §8.1). The result is a new file; the one that it comes from is only read.
 
-DocLang writes it: only the bytes of a description, a class or a level change in document.xml, and every other file of the
-archive, such as the images and the original, is copied as it is packed. The new file is then read again, and not by what
+DocLang writes it: only the bytes of a description, a class or a level change in document.xml. For the data of a picture,
+which is a table in its <tabular>, it writes document.xml again. Every other file of the archive, such as the images and
+the original, is copied as it is packed. The new file is then read again, and not by what
 DocLang says that it did: apart from these, it must say the same as before, and it must be as valid as it was.
 """
 
+import json
 import re
 from collections import Counter
 from collections.abc import Sequence
@@ -14,7 +16,7 @@ from itertools import product
 from pathlib import Path
 from typing import Any
 
-from doclang import Description, DoclangXDocument, DocLangXDocumentRole, HeadingLevel, Label, canonical_path
+from doclang import Description, DoclangNode, DoclangXDocument, DocLangXDocumentRole, HeadingLevel, Label, canonical_path
 
 from earth_explorer import document_index
 from earth_explorer.doclang_io import MARKUP, Unreadable, read_dclx
@@ -25,10 +27,13 @@ DESCRIBED = ("picture", "table")
 HEADING = "heading"
 # The class of a picture, such as flow_chart.
 CLASS = "class"
-KINDS = (*DESCRIBED, HEADING, CLASS)
+# The numbers that were measured in a picture, as document_index.rows_text has them.
+DATA = "data"
+KINDS = (*DESCRIBED, HEADING, CLASS, DATA)
 # What an edit of a kind changes, and the kind of element that it is in.
-CALLED = {HEADING: "level", CLASS: "class"}
-OF = {CLASS: "picture"}
+CALLED = {HEADING: "level", CLASS: "class", DATA: "data"}
+OF = {CLASS: "picture", DATA: "picture"}
+MOST_ROWS, MOST_COLUMNS, LONGEST_CELL = 1_001, 50, 500
 # The deepest level that a heading can get.
 DEEPEST = 9
 LONGEST = 4_000
@@ -45,8 +50,8 @@ class NotEdited(AppError):
 
 @dataclass(frozen=True)
 class Edit:
-    """The description of a picture or a table, the class of a picture, or the level of a heading, by its number in the
-    document. before: what must be there now. None: no description, or no class."""
+    """The description of a picture or a table, the class or the data of a picture, or the level of a heading, by its
+    number in the document. before: what must be there now. None: no description, no class, or no data."""
     kind: str
     number: int
     before: str | int | None
@@ -68,7 +73,7 @@ def element_of(index: DocumentIndex, kind: str, number: int) -> Element | None:
 
 def said(element: Element, kind: str) -> str | int | None:
     """What an edit of this kind changes of an element, as it is now."""
-    return (element.level or 1) if kind == HEADING else element.label if kind == CLASS else element.description
+    return (element.level or 1) if kind == HEADING else element.label if kind == CLASS else element.data if kind == DATA else element.description
 
 
 def fixed(element: Element, kind: str) -> str | None:
@@ -99,12 +104,42 @@ def edit(source: Path, target: Path, index: DocumentIndex, edits: Sequence[Edit]
                 raise NotEdited("The class of a picture is a short name, such as flow_chart.")
             wanted[element.path] = each
             continue
+        if each.kind == DATA:
+            checked_data(each.after)
+            wanted[element.path] = each
+            continue
         text = (each.after or "").strip() or None
         if text and (len(text) > LONGEST or FORBIDDEN.search(text)):
             raise NotEdited(f"A description is text of at most {LONGEST:,} characters.")
         wanted[element.path] = replace(each, after=text)
     renewed = write(source, target, wanted)
     check(source, target, index, wanted, renewed)
+
+
+def checked_data(said: Any) -> list[list[str]]:
+    """The rows of the data of a picture, which all have the same columns."""
+    try:
+        rows = json.loads(said)
+    except (TypeError, ValueError):
+        rows = None
+    if not isinstance(rows, list) or not 2 <= len(rows) <= MOST_ROWS or not all(isinstance(row, list) and all(isinstance(cell, str) for cell in row) for row in rows) or \
+            not 1 <= len(rows[0]) <= MOST_COLUMNS or any(len(row) != len(rows[0]) for row in rows):
+        raise NotEdited(f"The data of a picture is a header and 1 to {MOST_ROWS - 1:,} rows, each with the same columns, at most {MOST_COLUMNS}.")
+    if any(len(cell) > LONGEST_CELL or FORBIDDEN.search(cell) or cell != " ".join(cell.split()) for row in rows for cell in row):
+        raise NotEdited(f"A cell is one line of at most {LONGEST_CELL} characters.")
+    return rows
+
+
+def table_node(rows: Sequence[Sequence[str]]) -> DoclangNode:
+    """The rows as DocLang's table, the first one as its header."""
+    table = DoclangNode.element("table")
+    for number, row in enumerate(rows):
+        for cell in row:
+            table.append_child(DoclangNode.element("ched" if not number else "fcel" if cell else "ecel"))
+            if cell:
+                table.append_text(cell)
+        table.append_child(DoclangNode.element("nl"))
+    return table
 
 
 # How DocLang is told of an edit of each kind.
@@ -116,7 +151,12 @@ def write(source: Path, target: Path, wanted: dict[str, Edit]) -> tuple[str, ...
     try:
         dclx = read_dclx(source)
         generated = contents_options(source, dclx) if HEADING in {each.kind for each in wanted.values()} else None
-        dclx.apply_edits([CHANGES[each.kind](canonical_path(path), each.after) for path, each in wanted.items()], expected_revision=dclx.revision())
+        dclx.apply_edits([CHANGES[each.kind](canonical_path(path), each.after) for path, each in wanted.items() if each.kind != DATA], expected_revision=dclx.revision())
+        for path, each in wanted.items():
+            if each.kind == DATA:
+                # This also gives the picture the class chart, as DocLang wants of each picture with numbers, also of a map.
+                # Its label, such as geographical_map, stays.
+                dclx.set_picture_tabular(canonical_path(path), table_node(checked_data(each.after)))
         if generated is not None:
             dclx.create_toc(**generated, force=True)
         annotated(dclx, wanted)
@@ -153,10 +193,10 @@ def contents_options(source: Path, dclx: DoclangXDocument) -> dict[str, bool] | 
 
 
 def annotated(dclx: DoclangXDocument, wanted: dict[str, Edit]) -> None:
-    """Raises NotEdited when a note in the archive is about the words of a description that changes."""
-    changed = tuple(f"{canonical_path(path)}/description[" for path, each in wanted.items() if each.kind in DESCRIBED)
+    """Raises NotEdited when a note in the archive is about the words of a description, or the data, that changes."""
+    changed = tuple(f"{canonical_path(path)}/{'tabular' if each.kind == DATA else 'description'}[" for path, each in wanted.items() if each.kind in (*DESCRIBED, DATA))
     if changed and any(row["xpath"].startswith(changed) for row in [*dclx.properties(), *dclx.instances()]):
-        raise NotEdited("This document has annotations about the words of this description.")
+        raise NotEdited("This document has annotations about the words of this description or this data.")
 
 
 def expected_elements(index: DocumentIndex, wanted: dict[str, Edit]) -> list[Element]:
@@ -166,7 +206,7 @@ def expected_elements(index: DocumentIndex, wanted: dict[str, Edit]) -> list[Ele
     found, open_ones = [], []
     for element in index.elements:
         if each := wanted.get(element.path):
-            element = replace(element, **{{HEADING: "level", CLASS: "label"}.get(each.kind, "description"): each.after})
+            element = replace(element, **{{HEADING: "level", CLASS: "label", DATA: "data"}.get(each.kind, "description"): each.after})
         if levels:
             top = element.kind == HEADING and element.inside is None
             if top:
@@ -176,6 +216,15 @@ def expected_elements(index: DocumentIndex, wanted: dict[str, Edit]) -> list[Ele
                 open_ones.append(element)
         found.append(element)
     return found
+
+
+def without_data(elements: Sequence[Element], pictures: set[str]) -> list[Element]:
+    """The elements without the tables of the data of these pictures, numbered as if these were not there."""
+    tables = tuple(f"{path}/d:tabular" for path in pictures)
+    kept = [element for element in elements if not (tables and element.path.startswith(tables))]
+    orders = {element.order: number for number, element in enumerate(kept, 1)}
+    return [replace(element, order=orders[element.order], section=tuple(orders[each] for each in element.section),
+                    inside=None if element.inside is None else orders[element.inside]) for element in kept]
 
 
 def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, Edit], renewed: Sequence[str] = (MARKUP,)) -> None:
@@ -194,8 +243,9 @@ def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, Ed
     if lost:
         raise NotEdited("The new file of this document lost something.")
     after = document_index.build(target)
-    expected = expected_elements(index, wanted)
-    if [(replace(element, description=None), (element.description or "").split()) for element in after.elements] != \
+    pictures = {path for path, each in wanted.items() if each.kind == DATA}
+    expected = without_data(expected_elements(index, wanted), pictures)
+    if [(replace(element, description=None), (element.description or "").split()) for element in without_data(after.elements, pictures)] != \
             [(replace(element, description=None), (element.description or "").split()) for element in expected] or \
             (after.pages, after.doclang, after.unread) != (index.pages, index.doclang, index.unread):
         raise NotEdited("The new file of this document would say something else.")
@@ -223,8 +273,8 @@ def check(source: Path, target: Path, index: DocumentIndex, wanted: dict[str, Ed
 
 
 def read_by_docling(markup: str) -> tuple[dict[str, Any], dict[tuple[str, str], str | int]]:
-    """What Docling reads: the document without the descriptions of its pictures and tables, the classes of its pictures
-    and the levels of its headings, and these alone, by the item and what it is."""
+    """What Docling reads: the document without the descriptions of its pictures and tables, the classes and the data of its
+    pictures and the levels of its headings, and these alone, by the item and what it is."""
     from docling_core.transforms.deserializer.doclang import DocLangDocDeserializer
 
     document, found = DocLangDocDeserializer().deserialize_str(markup).export_to_dict(), {}
@@ -234,6 +284,9 @@ def read_by_docling(markup: str) -> tuple[dict[str, Any], dict[tuple[str, str], 
             found[item["self_ref"], "description"] = about.get("text", "")
         if about := meta.pop("classification", None):
             found[item["self_ref"], "class"] = about["predictions"][0]["class_name"]
+        if about := meta.pop("tabular_chart", None):
+            found[item["self_ref"], "data"] = document_index.rows_text(
+                [[" ".join(cell["text"].split()) for cell in row] for row in about["chart_data"]["grid"]])
         if not meta:
             item.pop("meta", None)
     # Level 1 of DocLang is the title in Docling, and level 2 is a section header of level 1.

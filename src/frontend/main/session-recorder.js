@@ -116,6 +116,8 @@ function createSessionRecorder(log) {
           write({ type: "chart", id: [...tools.keys()].at(-1), title: event.chart.title, asset: event.chart.asset, chart: event.chart });
         } else if (event.circle) {
           write({ type: "circle", ...event.circle });
+        } else if (event.shapes) {
+          write({ type: "shapes", ...event.shapes });
         } else if (event.navigation) {
           // What was asked for. The window adds what became of it, with the same ID.
           const { id, ...destination } = event.navigation;

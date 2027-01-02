@@ -22,7 +22,7 @@ except ImportError:
 
 from earth_explorer import analysis_operations, analysis_outputs, analysis_results, analysis_tables, classify_documents, classify_pictures, classify_types
 from earth_explorer import agents, document_edits, document_metadata, extract_metadata
-from earth_explorer import describe_pictures, describe_tables, extract_rows, gather_metrics, job_names, job_sessions, models, paths, repair_headings, services, speed, summarize, tools
+from earth_explorer import describe_pictures, describe_tables, extract_rows, gather_metrics, job_names, job_sessions, models, paths, picture_tools, repair_headings, services, speed, summarize, tools
 from earth_explorer import agent_task_jobs, agent_tasks
 from earth_explorer.analysis_jobs import AnalysisJobs
 from earth_explorer.assets import AssetStore
@@ -447,6 +447,14 @@ async def document_picture(request: Request, payload: dict[str, Any]) -> dict[st
         raise AppError("Give the number of a picture.")
     path = request.app.state.assets.document_path(asset, version)
     return {"result": await asyncio.to_thread(request.app.state.toolbox.library.picture, path, number)}
+
+
+@app.post("/api/library/picture-places")
+async def document_picture_places(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """What was placed on a map or a section in a document (picture_tools.py), to show on the globe."""
+    shown: dict[str, Any] = {}
+    await picture_tools.show_picture_places(request.app.state.toolbox, {"document": payload.get("reference"), "picture": payload.get("number")}, shown.update)
+    return {"result": shown}
 
 
 @app.post("/api/library/table-rows")

@@ -116,6 +116,8 @@ class Question:
     ask: Callable[[str, str], AsyncIterator[dict[str, Any]]] | None = None
     # How often it did.
     asked: int = 0
+    # Whether its model can see images. Without that, one could make up what is in a picture.
+    sees: bool = True
 
     def may_call(self, name: str) -> bool:
         return self.permissions is None or self.permissions.allows(name)
@@ -155,7 +157,7 @@ class Tool:
 
     @property
     def helps(self) -> bool:
-        """Whether an agent can use it when another agent asks. What waits for the user, changes documents or opens a
+        """Whether an agent can use it when another agent asks. What waits for the user, changes metadata or opens a
         view is for the agent that the user asked, and nobody asks on and on."""
         return CHAT in self.modes and self.effect not in ("changes", "proposes", "asks") and self.name != "show_view"
 
@@ -371,6 +373,8 @@ class Toolbox:
                     else f"picture {values['picture']}" if values.get("picture") is not None
                     else f"“{values['find']}”" if values.get("find") else f"part {values.get('part') or 1}")
             details = f"{what} of {self.document_title(str(values.get('document') or ''))}"
+        elif name in ("locate_map", "show_picture_places", "read_chart"):
+            details = f"picture {values.get('picture')} of {self.document_title(str(values.get('document') or ''))}"
         elif name == "edit_table":
             details = self.dataset_title(str(values.get("asset") or ""))
         elif name == "create_table":
@@ -1593,8 +1597,15 @@ async def save_document_table(
     rows = await asyncio.to_thread(box.library.table, box.assets.document_path(asset, version), number)
     if len(rows) < 2:
         raise ToolError(f"Table {number} has no rows below its header.")
+    return await save_rows(box, asset, version, rows, title, {"table": number})
+
+
+async def save_rows(
+    box: Toolbox, asset: dict[str, Any], version: dict[str, Any], rows: list[list[str]], title: str, about: Mapping[str, Any] = MappingProxyType({}),
+) -> tuple[dict[str, Any], dict[str, Any], list[list[Any]]]:
+    """Saves rows of a document, the first one being their header. about: the table that they are, if they are one."""
     columns, values = table_columns(rows)
-    recipe = {"type": "extracted", "table": number, "inputs": [{"id": asset["id"], "version": version["number"], "title": asset["title"]}]}
+    recipe = {"type": "extracted", **about, "inputs": [{"id": asset["id"], "version": version["number"], "title": asset["title"]}]}
     saved, saved_version = await asyncio.to_thread(
         box.assets.add_table, title, columns, checked_rows(columns, values), recipe,
         f"From {asset['origin'].get('url') or asset['title']}",
@@ -1716,6 +1727,15 @@ async def read_document(box: Toolbox, arguments: dict[str, Any], _notify: Notify
             if type(number) is not int:
                 raise ToolError("picture must be the number of a picture, such as 2, from a [Picture 2] line of the text.")
             found_picture = await asyncio.to_thread(box.library.picture, path, number)
+            if data := found_picture.pop("data", None):
+                found_picture["data"] = {"header": data[0], "rows": data[1:MAX_TABLE_PREVIEW_ROWS + 1], "total_rows": len(data) - 1,
+                                         "note": "A model measured these in the image: they are not printed in the document."}
+                if arguments.get("save_as"):
+                    saved, saved_version, _ = await save_rows(box, asset, version, data, text_argument(arguments, "save_as"))
+                    report_dataset("created", saved, saved_version)
+                    found_picture["table"] = describe_table_for_model(saved, saved_version)
+            elif arguments.get("save_as"):
+                raise ToolError(f"Picture {number} has no data to save.")
             return {"document_id": reference(asset, version), "picture": number, **found_picture}, f"Picture {number}"
         if arguments.get("table") is not None:
             number = arguments["table"]
@@ -2541,7 +2561,7 @@ async def ask_agent(box: Toolbox, arguments: dict[str, Any], notify: Notify, que
                 notify({"trace": trace_entry("agent_tool_result", agent=found.id, id=done["id"], ok=done["ok"], summary=done["summary"], output=done["content"])})
             elif status := event.get("status"):
                 notify({"status": f"{found.title}: {status}"})
-            elif {"place", "markers", "circle", "clear", "chart"} & set(event):
+            elif {"place", "markers", "circle", "shapes", "clear", "chart", "library"} & set(event):
                 notify(event)
     turn = last.get("turn") or {}
     answer = str(turn.get("answer") or "")
@@ -2551,6 +2571,59 @@ async def ask_agent(box: Toolbox, arguments: dict[str, Any], notify: Notify, que
         **({} if complete else {"note": "This answer is not complete."}),
         "used": used, "tables_and_documents": turn.get("references") or [],
     }, f"{found.title} {'answered' if complete else 'could not finish its answer'}{f', with {len(used)} tool' + ('s' if len(used) > 1 else '') if used else ''}"
+
+
+async def locate_map(box: Toolbox, arguments: dict[str, Any], notify: Notify, question: Question | None, call_id: str | None) -> Outcome:
+    from earth_explorer import picture_tools  # It needs the tools.
+
+    return await picture_tools.locate_map(box, arguments, notify, question, call_id)
+
+
+async def show_picture_places(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    from earth_explorer import picture_tools
+
+    return await picture_tools.show_picture_places(box, arguments, notify)
+
+
+async def read_chart(box: Toolbox, arguments: dict[str, Any], notify: Notify, question: Question | None, call_id: str | None) -> Outcome:
+    from earth_explorer import picture_tools
+
+    return await picture_tools.read_chart(box, arguments, notify, question, call_id)
+
+
+PIXEL = {"type": "array", "items": {"type": "number"}, "description": "[x, y] from the top left corner of the image, y down"}
+BOX = {"type": "array", "items": {"type": "number"}}
+
+
+def objects_of(description: str, required: tuple[str, ...], properties: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "array", "description": description, "items": {"type": "object", "required": list(required), "properties": properties}}
+
+
+# What the tools that measure a picture have in common.
+OF_PICTURE = {
+    "document": {"type": "string", "description": "The document_id"},
+    "picture": {"type": "integer", "description": "The number of the picture, from its [Picture N] line"},
+}
+MEASURED_PICTURE = {
+    **OF_PICTURE,
+    "image_size": {**BOX, "description": ("[width, height] that your pixels are counted in, such as [1000, 1000]. Without it, those of the image that you got.",
+                                          When("read_document", "read_document gives them as width and height."))},
+}
+SAVE_MEASURED = {
+    "save_in_document": {"type": "boolean", "description": "True to add the table to this picture in the document, as a new version. First check the result without it"},
+    "replace": {"type": "boolean", "description": "With save_in_document: true to put it in the place of the data that the picture has already"},
+    "save_as": {"type": "string", "description": "A name, to save the result as a table of its own too, when the user asks for one"},
+}
+AXIS = {
+    "type": "object", "required": ["numbers"],
+    "properties": {
+        "label": {"type": "string", "description": "What it shows, with its unit, as printed, such as 'Depth (m)'"},
+        "log": {"type": "boolean", "description": "True when it is logarithmic"},
+        "numbers": objects_of("Two or more numbers printed at the axis, far from each other", ("value", "pixel"), {
+            "value": {"type": "number"}, "pixel": {"type": "number", "description": "Of its tick: the x for a horizontal axis, and the y for a vertical one"},
+        }),
+    },
+}
 
 
 PLACE_SEARCH = ("nominatim", "open_meteo")
@@ -2814,8 +2887,9 @@ TOOLS = {tool.name: tool for tool in (
         ("Read a document from the library: a part of its text, the passages with a word, one of its tables, or one of "
         "its pictures. A picture is a line such as [Picture 2, page 3: caption] in the text; with picture, a model that "
         "can see images gets the image. [Description of picture 2: …] and [Description of table 1: …] were written by a "
-        "model that looked at it, and are not the words of the document: say so when you use them.",
-         When("read_document.save_as", "With table and save_as, the table becomes a saved table with an asset_id."),
+        "model that looked at it, and are not the words of the document: say so when you use them. [Data of picture 2, …] says that "
+        "its numbers or places were measured: picture 2 gives them too.",
+         When("read_document.save_as", "With table and save_as, the table becomes a saved table with an asset_id. So does the data of a picture with picture and save_as."),
         "places says where the text comes from, such as e12 p3 (element 12, page "
         "3); with place, you get that element exactly as the document has it. contents gives all headings with their places, "
         "pages and levels, and section the text below one of them."),
@@ -2826,7 +2900,7 @@ TOOLS = {tool.name: tool for tool in (
             "part": {"type": "integer", "description": "Which part of the text, from 1"},
             "find": {"type": "string", "description": "A word or name to find in the text"},
             "table": {"type": "integer", "description": "The number of a table, from the list of tables"},
-            "save_as": {"type": "string", "description": "With table: a name, to save the table"},
+            "save_as": {"type": "string", "description": "With table, or with a picture that has data: a name, to save it as a table"},
             "picture": {"type": "integer", "description": "The number of a picture, from its [Picture N] line, to look at it"},
             "place": {"type": "string", "description": "A place from places, such as e12, or a cell of a table, such as e40:r3c2"},
         },
@@ -2898,6 +2972,89 @@ TOOLS = {tool.name: tool for tool in (
         },
         (), (), list_jobs,
         effect="reads",
+    ),
+    Tool(
+        "locate_map", "Place a map", "Finds where a map or a cross-section in a document is on Earth, and adds the locations to its picture.",
+        ("Calculate where a map, or a vertical section, in a picture of a document is on Earth, and the latitude and longitude of what is drawn on it. You read "
+         "the picture, and give what is where in pixels. A map needs one of these: two numbers on each edge (edge_numbers), two places that are far from each "
+         "other, or one place with scale_bar and north or north_up. Give all that you can read: the rest checks it. A section needs two places on it, such as "
+         "its ends or wells, or one with scale_bar and bearing. Returns the positions with their uncertainty, or what is missing or contradicts, and the "
+         "picture with all of it drawn over it.",
+         When("search_places", "Look up the position of a place with search_places first."), "Never give a position from memory."),
+        {
+            **MEASURED_PICTURE,
+            "kind": {"type": "string", "enum": ["map", "section"], "description": "section for a cut through the ground, with depth or time down. Without it, map"},
+            "places": objects_of("Places on the picture whose position is known", ("name", "pixel", "latitude", "longitude"), {
+                "name": {"type": "string"}, "pixel": PIXEL, "latitude": {"type": "number"}, "longitude": {"type": "number"},
+            }),
+            "edge_numbers": objects_of("Longitudes and latitudes printed at the edges or on the grid of a map, each with the pixel of its tick", ("axis", "degrees", "pixel"), {
+                "axis": {"type": "string", "enum": ["longitude", "latitude"]},
+                "degrees": {"type": "number", "description": "As a decimal number, below 0 for west and south: 24°30′S is -24.5"}, "pixel": PIXEL,
+            }),
+            "scale_bar": {
+                "type": "object", "required": ["from", "to", "length", "unit"], "description": "The two ends of the scale bar, and the length between them",
+                "properties": {"from": PIXEL, "to": PIXEL, "length": {"type": "number"}, "unit": {"type": "string", "enum": ["m", "km", "mi", "ft", "nmi"]}},
+            },
+            "north": {"type": "object", "required": ["tail", "tip"], "description": "The north arrow", "properties": {"tail": PIXEL, "tip": PIXEL}},
+            "north_up": {"type": "boolean", "description": "True to assume that north is up, when a map has no arrow. Tell the user"},
+            "map_area": {**BOX, "description": "[left, top, right, bottom] of the map or the section itself, without its margin and legend, to place its edge too"},
+            "features": objects_of("What to place: areas, wells, profiles, faults", ("name", "type", "pixels"), {
+                "name": {"type": "string", "description": "As on the picture"}, "type": {"type": "string", "enum": ["point", "line", "polygon"]},
+                "pixels": {"type": "array", "items": PIXEL, "description": "One for a point. For a line, its bends in order. For a polygon, its corners in order"},
+            }),
+            "bearing": {"type": "number", "description": "For a section with one place: the direction on Earth in which it goes to the right, in degrees clockwise from north"},
+            "vertical_numbers": objects_of("For a section: two or more numbers of its vertical axis", ("value", "pixel"), {
+                "value": {"type": "number"}, "pixel": {"type": "number", "description": "The y of its tick"},
+            }),
+            "vertical_name": {"type": "string", "description": "For a section: what its vertical axis shows, with its unit, such as 'depth (km)' or 'time (ms)'"},
+            **SAVE_MEASURED,
+            "show": {"type": "boolean", "description": "True to show the features on the globe"},
+            "keep_existing": {"type": "boolean", "description": "With show: true to keep the features of other maps that are shown"},
+        },
+        ("document", "picture"), (), locate_map,
+        effect="saves", grants={"save_as": SAVE_TABLES}, asks=True,
+    ),
+    Tool(
+        "show_picture_places", "Show places of a picture", "Shows the locations of a map or a section in a document on the globe.",
+        ("Show on the globe what was placed on a map or a section in a document: its areas, lines and points, from the data of its picture, which a [Data of "
+         "picture N] line in the text names. It replaces what was shown of other maps.",
+         When("locate_map", "A picture without such data is placed with locate_map.")),
+        {**OF_PICTURE, "keep_existing": {"type": "boolean", "description": "True to keep the features of other maps that are shown"}},
+        ("document", "picture"), (), show_picture_places,
+        effect="shows",
+    ),
+    Tool(
+        "read_chart", "Read chart", "Turns a line, scatter, bar or pie chart in a document into a table, and adds it to its picture.",
+        "Measure the numbers of a chart in a picture of a document. You say what is where in pixels: plot_area, numbers of each axis, and the color of each series "
+        "or a pixel on it. The lines, dots, bars or slices of that color are then measured. Numbers that are printed on bars or slices go in values, and count "
+        "more than what is measured. Returns the table, and the picture with what was measured drawn over it.",
+        {
+            **MEASURED_PICTURE,
+            "type": {"type": "string", "enum": ["line", "scatter", "bar", "pie"]},
+            "plot_area": {**BOX, "description": "[left, top, right, bottom] of the area inside the axes. Not for a pie"},
+            "leave_out": {"type": "array", "items": BOX, "description": "Parts of it that are no data, such as a legend, each [left, top, right, bottom]"},
+            "x_axis": {**AXIS, "description": "The horizontal axis. For bars only when they are horizontal. For years or dates, use numbers such as 1998.5"},
+            "y_axis": {**AXIS, "description": "The vertical axis. Not for horizontal bars"},
+            "right_axis": {**AXIS, "description": "A second vertical axis, for the series with axis right"},
+            "categories": objects_of("For bars: each category or interval in order", ("name", "pixel"), {
+                "name": {"type": "string"}, "pixel": {"type": "number", "description": "The middle of its bars: the x, or the y when they are horizontal"},
+            }),
+            "horizontal": {"type": "boolean", "description": "True for bars that lie"},
+            "stacked": {"type": "boolean", "description": "True for bars that are on top of each other: each then gets its own length"},
+            "series": objects_of("The lines, the groups of dots or bars, or the slices of a pie", ("name",), {
+                "name": {"type": "string", "description": "As in the legend"},
+                "color": {"type": "string", "description": "Such as #1f77b4"}, "at": {**PIXEL, "description": "A pixel [x, y] on it, which is better than a color"},
+                "points": {"type": "array", "items": PIXEL, "description": "For a line or dots whose color is not its own: the pixel of each point"},
+                "values": {"type": "array", "items": {"type": ["number", "null"]}, "description": "The numbers printed on its bars, one for each category, or the percentage printed on a slice"},
+                "axis": {"type": "string", "enum": ["left", "right"]},
+            }),
+            "at_x": {"type": "array", "items": {"type": "number"}, "description": "For lines: the values of x to read, such as each year. Without it, 41 evenly spaced ones"},
+            "pie": {"type": "object", "required": ["center", "radius"], "properties": {"center": PIXEL, "radius": {"type": "number", "description": "In pixels"}}},
+            "total": {"type": "number", "description": "For a pie: what 100% is, if the chart says so"},
+            **SAVE_MEASURED,
+        },
+        ("document", "picture", "type", "series"), (), read_chart,
+        effect="saves", grants={"save_as": SAVE_TABLES}, asks=True,
     ),
     Tool(
         "edit_document_metadata", "Edit document metadata",
@@ -2998,8 +3155,8 @@ TOOLS = {tool.name: tool for tool in (
         effect="proposes",
     ),
     Tool(
-        "clear_map", "Clear map", "Removes the markers, circles and the highlighted place.",
-        "Remove all markers, circles and the highlighted place from the globe.", {}, (), (), clear_map,
+        "clear_map", "Clear map", "Removes the markers, circles, the features of maps and the highlighted place.",
+        "Remove all markers, circles, features of maps and the highlighted place from the globe.", {}, (), (), clear_map,
         effect="shows",
     ),
     Tool(

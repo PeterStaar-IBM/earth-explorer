@@ -562,7 +562,7 @@ function createConversation({
         onNavigate?.(conversation, destination, { asked: moves, isCurrent }).then((result) => {
           record({ type: "navigation_result", id: request, ...result });
         });
-      } else if (event.place || event.markers || event.circle || event.clear) {
+      } else if (event.place || event.markers || event.circle || event.shapes || event.clear) {
         // The main process saves this in the session log.
         changeMap(event, moves);
       }

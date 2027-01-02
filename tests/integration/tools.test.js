@@ -467,8 +467,9 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   assert.deepEqual(endless.events.filter((event) => event.stopped), [{ stopped: { steps: 10 } }]);
   writeFileSync(modelsFile, models);
 
-  // Switches decide which tools a model gets: General gets each one that can be used.
-  const all = (await backend.tools()).tools.filter(({ reason }) => !reason).map(({ name }) => name);
+  // Switches decide which tools a model gets: General gets each one that can be used, but for
+  // what the two mappers do, which it asks instead.
+  const all = (await backend.tools()).tools.filter(({ name, reason }) => !reason && !["locate_map", "read_chart"].includes(name)).map(({ name }) => name).concat("ask_agent");
   const names = async () => {
     await ask([]);
     return (chats.at(-1).tools ?? []).map((tool) => tool.function.name);

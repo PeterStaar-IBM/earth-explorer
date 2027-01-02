@@ -9,6 +9,7 @@ import base64
 import hashlib
 import html
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -289,7 +290,7 @@ class Library:
         with self.lock:
             cached = self.texts.get(path)
         if cached is None:
-            cached = read_text(self.document(path), self.headings(path), self.descriptions(path))
+            cached = read_text(self.document(path), self.headings(path), self.descriptions(path), self.data(path))
             with self.lock:
                 self.texts[path] = cached
                 while len(self.texts) > MAX_LOADED:
@@ -386,8 +387,24 @@ class Library:
         except Unreadable:
             return {}
 
-    def picture(self, path: Path, number: int) -> dict[str, Any]:
-        """Picture number (from 1, as in the [Picture N] lines of the text) as a data URL, with its page and caption."""
+    def data(self, path: Path) -> dict[int, list[list[str]]]:
+        """What was measured in pictures, such as the numbers of a chart or the places on a map (picture_tools.py), by the
+        number of the picture: rows of text, the header first. Most files have none, and are not indexed for it."""
+        try:
+            with self.lock:
+                known = path in self.indexes
+            if not known and b"<tabular" not in read_dclx(path).xml_bytes():
+                return {}
+            return {element.number: json.loads(element.data) for element in self.index(path).elements
+                    if element.kind == "picture" and element.number and element.data}
+        except Unreadable:
+            return {}
+
+    def image(self, path: Path, number: int) -> Any:
+        """The image of a picture as it is in the file, with all its pixels."""
+        return self.with_image(path, number)[1].get_image(self.document(path))
+
+    def with_image(self, path: Path, number: int) -> tuple[Any, Any]:
         document = self.document(path)
         count = len(document.pictures)
         if not 1 <= number <= count:
@@ -395,7 +412,15 @@ class Library:
         picture = document.pictures[number - 1]
         if not has_image(picture):
             raise DocumentError(f"Picture {number} has no image in this document.")
+        return document, picture
+
+    def picture(self, path: Path, number: int) -> dict[str, Any]:
+        """Picture number (from 1, as in the [Picture N] lines of the text) as a data URL, with its page and caption, and
+        what was measured in it."""
+        document, picture = self.with_image(path, number)
+        data = self.data(path).get(number)
         return {
+            **({"data": data} if data else {}),
             "page": page_of(picture), "caption": clean(picture.caption_text(document) or ""),
             **said_of(self.descriptions(path), "picture", number),
             **picture_data(picture.get_image(document)),
@@ -549,6 +574,11 @@ def picture_line(document: Any, number: int, picture: Any) -> str:
     return f"[Picture {number}{f', page {page}' if page else ''}{f': {caption}' if caption else ''}]"
 
 
+def data_line(number: int, rows: list[list[str]]) -> str:
+    """That a picture has data: which, and not all of it, as a chart can have a thousand rows."""
+    return f"[Data of picture {number}, measured in the image: {len(rows) - 1:,} {'row' if len(rows) == 2 else 'rows'} with {', '.join(rows[0])[:300]}]"
+
+
 @dataclass(frozen=True)
 class Mark:
     """Where in the text of read_text items of the document are, by their references, such as #/texts/12."""
@@ -561,10 +591,11 @@ def plain_text(document: Any, known: list[str] = ()) -> str:
     return read_text(document, known)[0]
 
 
-def read_text(document: Any, known: list[str] = (), described: dict[tuple[str, int], str] | None = None) -> tuple[str, list[Mark]]:
+def read_text(document: Any, known: list[str] = (), described: dict[tuple[str, int], str] | None = None,
+              measured: dict[int, list[list[str]]] | None = None) -> tuple[str, list[Mark]]:
     """The text of a document for a model to read: headings as #, lists as -, and tables as rows with |. And where
-    each item is in it. described: what the file says about its pictures and tables (Library.descriptions), in lines of
-    their own that say so: they are no words of the document.
+    each item is in it. described: what the file says about its pictures and tables (Library.descriptions), and measured: the
+    data of its pictures (Library.data), in lines of their own that say so: they are no words of the document.
 
     Docling's Markdown pads each table cell with spaces, which makes a page with large tables ten times longer.
     """
@@ -622,6 +653,7 @@ def read_text(document: Any, known: list[str] = (), described: dict[tuple[str, i
             if item.self_ref in numbers:
                 about = described.get(("picture", numbers[item.self_ref]))
                 add(["", picture_line(document, numbers[item.self_ref], item), *([f"[Description of picture {numbers[item.self_ref]}: {about}]"] if about else []),
+                     *([data_line(numbers[item.self_ref], measured[numbers[item.self_ref]])] if measured and numbers[item.self_ref] in measured else []),
                      ""], item)
             continue
         if is_loose:

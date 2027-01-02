@@ -29,7 +29,7 @@ EFFECTS = {
 # What some arguments do, each with its own permission. A tool can be allowed without them.
 SAVE_TABLES, EXPORT_TABLES = "tables.save", "documents.export"
 GRANTS = {
-    SAVE_TABLES: "Save the result of a query as a table",
+    SAVE_TABLES: "Save results as a table: of a query, a map or a chart",
     EXPORT_TABLES: "Save a table of a document as a table",
 }
 
@@ -44,6 +44,8 @@ class Group:
 GROUPS = {
     "catalogue": Group("Catalogue", ("identify", "list_assets")),
     "documents.read": Group("Read documents", ("read_document",)),
+    "pictures.maps": Group("Place maps of documents", ("locate_map", "show_picture_places")),
+    "pictures.charts": Group("Read charts of documents", ("read_chart",)),
     "documents.edit": Group("Edit documents", ("edit_document_metadata",)),
     "documents.analyze": Group("Analyze documents", ("prepare_analysis_job",)),
     "collections.read": Group("Read collections", ("list_collections",)),
@@ -55,7 +57,7 @@ GROUPS = {
     "geo.calculate": Group("Distances", ("measure_distance",)),
     "wikidata": Group("Wikidata", ("search_wikidata", "query_wikidata")),
     "web": Group("Web", ("search_web", "read_webpage")),
-    "globe": Group("Globe", ("show_place", "show_markers", "draw_circle", "clear_map")),
+    "globe": Group("Globe", ("show_place", "show_markers", "draw_circle", "show_picture_places", "clear_map")),
     "geo.background": Group("Compare places in the background", ("prepare_agent_task",)),
     "jobs.read": Group("Read jobs", ("list_jobs",)),
     "jobs.manage": Group("Manage jobs", ("propose_job_action",)),

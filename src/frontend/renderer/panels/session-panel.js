@@ -28,6 +28,7 @@ function describeEntry(entry) {
     asset: () => [entry.action, entry.title, `version ${entry.version}`,
       entry.document ? "document" : `${entry.rows.toLocaleString("en")} rows`],
     circle: () => [entry.label],
+    shapes: () => [entry.label, entry.features.map(({ name }) => name).join(", ")],
     chart: () => [entry.title],
     finished: () => [entry.status, seconds, entry.error],
     tool: () => [entry.title, entry.details, entry.result],

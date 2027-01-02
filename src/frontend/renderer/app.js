@@ -166,6 +166,42 @@ async function boot() {
     }
   }
 
+  // What was placed on maps of documents: their areas, lines and points, and dashed the edge of the map.
+  const shapeEntities = [];
+
+  function drawShapes(shapes) {
+    shapeEntities.splice(0).forEach((entity) => viewer.entities.remove(entity));
+    for (const { type, name, edge, positions } of shapes.flatMap(({ features }) => features)) {
+      const color = CesiumLib.Color.fromCssColorString(edge ? "#3d4451" : "#d6006c");
+      const places = positions.map(([lon, lat]) => CesiumLib.Cartesian3.fromDegrees(lon, lat));
+      const label = {
+        text: name, font: "26px sans-serif", scale: 0.5, fillColor: CesiumLib.Color.WHITE, outlineColor: color, outlineWidth: 8,
+        style: CesiumLib.LabelStyle.FILL_AND_OUTLINE, pixelOffset: new CesiumLib.Cartesian2(0, -14), disableDepthTestDistance: 2_000_000,
+      };
+      if (type === "point") {
+        shapeEntities.push(viewer.entities.add({
+          position: places[0], label,
+          point: { pixelSize: 8, color, outlineColor: CesiumLib.Color.WHITE, outlineWidth: 2, disableDepthTestDistance: 2_000_000 },
+        }));
+        continue;
+      }
+      const ring = type === "polygon" ? [...places, places[0]] : places;
+      shapeEntities.push(viewer.entities.add({
+        ...(type === "polygon" && !edge ? { polygon: { hierarchy: places, material: color.withAlpha(0.15) } } : {}),
+        polyline: { positions: ring, width: edge ? 2 : 3, clampToGround: true,
+          material: edge ? new CesiumLib.PolylineDashMaterialProperty({ color }) : color },
+      }), viewer.entities.add({ position: places[0], label }));
+    }
+  }
+
+  const shapePositions = (shapes) => shapes.flatMap(({ features }) => features.flatMap(({ positions }) => positions));
+
+  // A single point has no size to fly to.
+  function flyToShapes(shapes) {
+    const sphere = sphereAround(shapePositions(shapes));
+    return sphere.radius > 100 ? mapView.fly(sphere) : mapView.fly(new CesiumLib.BoundingSphere(sphere.center, 1), { pitch: -60, range: 20_000 });
+  }
+
   const results = createResults({ element: resultList, viewer, Cesium: CesiumLib, fly: mapView.fly });
   let activeShapeDataSource = null;
   // Changes whenever the globe is asked to show something else.
@@ -337,6 +373,7 @@ async function boot() {
 
   function clearMap() {
     drawCircles([]);
+    drawShapes([]);
     clearActiveShape();
     marker.show = false;
     results.clear();
@@ -360,9 +397,12 @@ async function boot() {
     }
     const view = stopFlight();
     flyingUntil = performance.now() + 3000;
-    const { circles } = session.map;
+    const { circles, shapes } = session.map;
     drawCircles(circles);
-    if (event.circle) {
+    drawShapes(shapes);
+    if (event.shapes) {
+      flyToShapes(shapes);
+    } else if (event.circle) {
       mapView.fly(sphereAround(circles.flatMap((circle) => circlePositions(circle))));
     } else if (event.place) {
       showPlace(event.place, view).catch(reportMapError);
@@ -382,13 +422,16 @@ async function boot() {
     } else {
       flyingUntil = performance.now() + 3000;
     }
-    const { sets, place, circles } = map;
+    const { sets, place, circles, shapes } = map;
     drawCircles(circles);
+    drawShapes(shapes);
     if (sets.length && !place && !camera) {
       showResults({ sets }, circles, view).catch(reportMapError);
       return;
     }
-    if (circles.length && !sets.length && !place && !camera) {
+    if (shapes.length && !sets.length && !place && !camera) {
+      flyToShapes(shapes);
+    } else if (circles.length && !sets.length && !place && !camera) {
       mapView.fly(sphereAround(circles.flatMap((circle) => circlePositions(circle))));
     }
     if (sets.length) {
@@ -808,6 +851,19 @@ async function boot() {
     showRows(active, reference).catch(showError);
   }
 
+  // The places of a picture of a document, when somebody asks to see them in the Library.
+  async function showPicturePlaces(reference, number) {
+    const session = active;
+    const { shapes } = await call("picturePlaces", reference, number);
+    if (session !== active) {
+      return;
+    }
+    leftView.moved();
+    layout.showView("globe");
+    session.record({ type: "shapes", ...shapes });
+    session.changeMap({ shapes });
+  }
+
   // A bar of a chart in the chat was clicked: the globe shows its rows, or all rows again.
   function showChartRows(session, chart, selection, view) {
     leftView.moved();
@@ -829,6 +885,7 @@ async function boot() {
     call,
     onOpenCollection: (collection) => openCollection(collection.id),
     onOpenTable: (reference) => openTable(reference),
+    onShowPlaces: (reference, number) => showPicturePlaces(reference, number).catch(showError),
     onOpenSession: ({ id, file, summary }) => openSession({ id: id ?? file, file, title: summary }).catch(showError),
     onAddFiles: (request) => addToLibrary(request).catch(showError),
   });

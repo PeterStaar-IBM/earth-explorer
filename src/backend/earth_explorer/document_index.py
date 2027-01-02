@@ -100,6 +100,9 @@ class Element:
     description: str | None = None
     # What kind of picture it is, such as flow_chart: the class that a converter or a job gave it.
     label: str | None = None
+    # The numbers of a picture, such as those of a chart or the places on a map, as rows of text with the header first
+    # (JSON). A model measured them, so they are no text of the document either.
+    data: str | None = None
 
     @property
     def handle(self) -> str:
@@ -509,6 +512,8 @@ class Walk:
         element.image = self.image(node.source.head["source_uri"])
         for child in node.children:
             self.one(child, element)
+            if child.tag == "tabular":
+                element.data = rows_text(rows_of(next(each for each in reversed(self.elements) if each.path == child.path).cells))
         element.last_page = self.page
 
     def image(self, address: str | None) -> str | None:
@@ -534,6 +539,20 @@ class Walk:
             for element in known:
                 if not element.item and element.number in whole:
                     element.number = None
+
+
+def rows_of(cells: Iterable[Cell]) -> list[list[str]]:
+    """The cells of a table as rows, each with all columns. One that covers more is in the first of them only."""
+    there = {(cell.row, cell.column): " ".join(cell.text.split()) for cell in cells}
+    if not there:
+        return []
+    return [[there.get((row, column), "") for column in range(1, max(column for _, column in there) + 1)]
+            for row in range(1, max(row for row, _ in there) + 1)]
+
+
+def rows_text(rows: Sequence[Sequence[str]]) -> str | None:
+    """Rows as Element.data has them."""
+    return json.dumps([list(row) for row in rows], ensure_ascii=False) if rows else None
 
 
 @dataclass(frozen=True)

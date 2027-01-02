@@ -20,7 +20,10 @@ Type `/tools` to see what a model can do. The tools are in groups, such as **Glo
 | `query_wikidata` | Runs a SPARQL query on Wikidata and saves the rows as a table, or looks up ids of items and properties |
 | `search_web` | Searches the web |
 | `read_webpage` | Reads a web page or a PDF, converts it with Docling, and saves it in the library. A PDF needs Docling's models, and at most 100 pages and 50 MB, also when `/library add` saved the address before. It converts only in the app: a model never sends a file to Docling Serve. If `/library add` saved the address before, in any format, such as Markdown, it gives that document: you added it, so nothing is downloaded or converted, and `read_document` could read it too |
-| `read_document` | Reads more of a document, finds words in it, saves one of its tables as a table, or looks at one of its pictures. With the text come its `places`, such as `e12 p3 text: Porosity was…`: element 12 of this version, on page 3. With `place`, such as `e12`, or `e40:r3c2` for a cell of a table, the model gets that element exactly as the document has it, with its section and the headers of a cell. `contents` gives all headings with their places, pages and levels, 200 at a time, and `section` the text below one of them. A model that can see images (Vision in `/model`) gets the image; other models get the caption |
+| `read_document` | Reads more of a document, finds words in it, saves one of its tables as a table, or looks at one of its pictures, with what was measured in it. With the text come its `places`, such as `e12 p3 text: Porosity was…`: element 12 of this version, on page 3. With `place`, such as `e12`, or `e40:r3c2` for a cell of a table, the model gets that element exactly as the document has it, with its section and the headers of a cell. `contents` gives all headings with their places, pages and levels, 200 at a time, and `section` the text below one of them. A model that can see images (Vision in `/model`) gets the image; other models get the caption |
+| `locate_map` | Finds where a map or a cross-section in a document is on Earth, adds the locations to its picture, and can show them on the globe. See [Maps and charts in documents](#maps-and-charts-in-documents) |
+| `show_picture_places` | Shows the locations that a picture of a document has on the globe |
+| `read_chart` | Turns a line, scatter, bar or pie chart in a document into a table, and adds it to its picture |
 | `list_assets` | Finds tables and documents, also from other sessions, or those of a collection |
 | `list_jobs` | Shows the background jobs, the documents they made, and why items failed. It only reads |
 | `edit_document_metadata` | Sets or removes the title and metadata of documents, never their content |
@@ -52,7 +55,7 @@ Good to know:
 | `query_wikidata` | Wikidata | – |
 | `search_web` | Web search | – |
 | `read_webpage` | Web pages | – |
-| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `list_assets`, `list_jobs`, `edit_document_metadata`, `propose_job_action`, `prepare_analysis_job`, `prepare_agent_task` (what the agent needs is said before Start), `identify`, `list_collections`, `propose_collection_description`, `propose_collection_change`, `clear_map`, `show_view`, `ask_agent` (each agent needs what its own tools need) | – | – |
+| `show_markers`, `create_table`, `edit_table`, `query_tables`, `make_chart`, `read_document`, `locate_map`, `show_picture_places`, `read_chart` (to measure, the model needs Vision), `list_assets`, `list_jobs`, `edit_document_metadata`, `propose_job_action`, `prepare_analysis_job`, `prepare_agent_task` (what the agent needs is said before Start), `identify`, `list_collections`, `propose_collection_description`, `propose_collection_change`, `clear_map`, `show_view`, `ask_agent` (each agent needs what its own tools need) | – | – |
 
 ## Wikidata queries
 
@@ -63,6 +66,21 @@ A model can write SPARQL for anything in Wikidata, also things without a place, 
 `find_features`, `search_wikidata` and `query_wikidata` save their results as tables, and `create_table`, `edit_table`, `query_tables` and `read_document` can make new tables. A tool answers the model with a reference such as `3f0c1a2b_v1`, which other tools and the chat links use. The same search within a day uses the saved table; a new search makes a new version of it.
 
 `list_assets` shows the model the latest 40 tables and 40 documents, and the collections of each. When there are more, it gives the model a cursor for the next 40. With `collection_id` (the whole UUID, found exactly) or `collection` (a name), it shows only the members of that collection.
+
+## Maps and charts in documents
+
+A model is good at seeing what a picture shows, and bad at reading exact positions. So with `locate_map` and `read_chart` the model says what is where, in pixels, and the app calculates the rest (`georeference.py` and `chart_reading.py`). The model then gets the picture back with what was used drawn over it, to correct itself. A model that can't see images gets an error, and nothing is measured.
+
+**`locate_map`** needs one of these from a map: two numbers on each edge, two places far from each other, or one place with the scale bar and north. What is left over checks the rest. It takes the simplest fit, in which the map is only moved, turned and scaled, and another one only when that fits much better.
+
+- The answer is `checked` when there was something to check it with, and otherwise `approximate`. When something is missing or contradicts, there is no position, and the error says what.
+- `uncertainty_km` says how far a position can be off by how well pixels can be read. It doesn't know of a wrong place, or of a map that was drawn roughly.
+- Distances are on a sphere, which is at most 0.5% off. Printed grids in meters, such as UTM, can't be used: use known places instead.
+- **A section**, a cut through the ground, is placed along a line on the surface: between two places on it, or from one with the scale and the direction. Its vertical axis, such as the depth, becomes a column. The globe shows the line and the points on it.
+
+**`read_chart`** finds each line, dot, bar or slice by its color. Axes can be linear or logarithmic, with a second one at the right. Bars can stand, lie or be stacked. Numbers that are printed on bars or slices count more than what is measured. A number of an axis is put on its grid line when it is close to one. When colors don't tell the series apart, the model gives the points, and the table says `picked`. Dots that overlap count as one.
+
+**Where it is saved:** with `save_in_document`, the table goes into the picture in the document, in DocLang's `<tabular>`. This makes a new version; the earlier ones stay as they are. Data that is there already is only replaced with `replace`. DocLang gives every picture with such a table the class `chart`, also a map; its label, such as `geographical_map`, stays. The Library shows the table below the picture, with **Show on the globe** when it has positions. With `save_as`, it is saved as a table too.
 
 ## Document metadata
 

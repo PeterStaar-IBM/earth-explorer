@@ -1,7 +1,7 @@
 # The agents of the chat (/agents). To change them, copy this file to .local/config/agents.yaml.
 # Only what differs from the built-in agents is needed. A change is for the next question.
 
-# The agent of a new session: general, documents, geo, or one of your own.
+# The agent of a new session: general, documents, geo, geographic-mapper, chart-mapper, or one of your own.
 default: general
 
 agents:
@@ -16,8 +16,8 @@ agents:
     thinking: medium
     # The most steps with tools. tool_steps of models.yaml counts when it is smaller.
     max_steps: 50
-    # The agents that it can ask while it answers, by their ID. Without it: none.
-    may_ask: [geo, volcanoes]
+    # The agents that it can ask while it answers, by their ID. Without it: the two mappers for general and documents, and none for the others.
+    may_ask: [geo, volcanoes, geographic-mapper, chart-mapper]
     # Leave operations out for all: the background jobs that it may prepare.
     # operations: [summarize, extract_metadata]
   geo:
@@ -36,7 +36,7 @@ agents:
     # Its name is needed, at most 40 characters. about says what it is for and when to use it: the agents that may ask it read it.
     title: Volcanoes
     about: Finds volcanoes, and says when they last erupted.
-    # The built-in agent that it starts from: general (the default), documents or geo.
+    # The built-in agent that it starts from: general (the default), documents, geo, geographic-mapper or chart-mapper.
     based_on: geo
     # All settings above can be used here too.
     instructions: "Always give the year of the last known eruption, and its source."

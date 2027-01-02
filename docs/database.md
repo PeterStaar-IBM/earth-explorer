@@ -268,17 +268,17 @@ Versions that were made by changing an earlier version, and not by converting th
 | `asset_id`, `number` | Primary key |
 | `parent_number` | The version whose file was changed |
 | `origin_number` | The converted version that it goes back to |
-| `made_by` | The operation of the job, such as `describe_pictures`, or what the user decided about its results |
+| `made_by` | The operation of the job, such as `describe_pictures`, or what the user decided about its results. Or the tool that measured a picture: `locate_map` or `read_chart` |
 | `job_no` | The job, or empty |
 
 ### `document_edit_changes`
 
-The descriptions of pictures and tables, the classes of pictures, and the levels of headings, that differ from the parent.
+The descriptions of pictures and tables, the classes and the data of pictures, and the levels of headings, that differ from the parent.
 
 | Column | Meaning |
 | --- | --- |
-| `asset_id`, `number`, `kind`, `item_number` | Primary key: the version, `picture`, `table`, `class` (of a picture) or `heading`, and its number in the document. The headings are those of the running text |
-| `before`, `after` | The description or the class, or empty for none. For a heading its level, such as `3` |
+| `asset_id`, `number`, `kind`, `item_number` | Primary key: the version, `picture`, `table`, `class` or `data` (of a picture) or `heading`, and its number in the document. The headings are those of the running text |
+| `before`, `after` | The description or the class, or empty for none. For a heading its level, such as `3`. For the data of a picture its rows as JSON, the header first |
 
 ### `conversions`
 

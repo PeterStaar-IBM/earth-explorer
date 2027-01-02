@@ -30,9 +30,10 @@ class AgentsTest(unittest.TestCase):
 
     def test_without_a_file_the_built_in_agents_are_there(self):
         found = agents.read()
-        self.assertEqual((found.default, list(found.agents)), ("general", ["general", "documents", "geo"]))
+        self.assertEqual((found.default, list(found.agents)), ("general", ["general", "documents", "geo", *agents.MAPPERS]))
         self.assertEqual(found.find(None).id, "general")
-        self.assertEqual(found.agents["general"].grant.tools(tools.TOOLS), tuple(name for name in tools.TOOLS if name != "ask_agent"))
+        self.assertEqual(found.agents["general"].grant.tools(tools.TOOLS), tuple(name for name in tools.TOOLS if name not in ("locate_map", "read_chart")))
+        self.assertEqual([agent.grant.agents for agent in found.agents.values()], [agents.MAPPERS, agents.MAPPERS, (), (), ()])
         for empty in ("", "# Nothing yet\n", "agents:\n", "agents:\n  geo:\n"):
             self.assertEqual(self.read(empty), found)
 
@@ -60,7 +61,7 @@ class AgentsTest(unittest.TestCase):
         mixed = self.read("agents: {geo: {tool_groups: [wikidata], tools: [clear_map], exclude_tools: [query_wikidata]}}")
         self.assertEqual(mixed.agents["geo"].grant.tools(tools.TOOLS), ("search_wikidata", "clear_map"))
         star = self.read('agents: {general: {tool_groups: ["*"], exclude_tools: [search_web]}}').agents["general"]
-        self.assertEqual(set(tools.TOOLS) - set(star.grant.tools(tools.TOOLS)), {"search_web", "ask_agent"})
+        self.assertEqual(set(tools.TOOLS) - set(star.grant.tools(tools.TOOLS)), {"search_web"})
         some = self.read("agents: {documents: {operations: [summarize], grants: [tables.save]}}").agents["documents"]
         self.assertEqual((some.grant.operations, some.grant.grants), ({"summarize"}, {SAVE_TABLES}))
 
@@ -149,7 +150,7 @@ class AgentsTest(unittest.TestCase):
     def test_an_own_agent_starts_from_a_built_in_one(self):
         found = self.read("default: atlas\nagents:\n  atlas: {title: My maps, based_on: geo, max_steps: 5, tools: [search_web]}\n  plain: {title: Plain}\n")
         mine, geo = found.agents["atlas"], agents.BUILT_IN["geo"]
-        self.assertEqual((found.default, list(found.agents)), ("atlas", ["general", "documents", "geo", "atlas", "plain"]))
+        self.assertEqual((found.default, list(found.agents)), ("atlas", ["general", "documents", "geo", *agents.MAPPERS, "atlas", "plain"]))
         self.assertEqual((mine.title, mine.about, mine.prompt, mine.based_on, mine.max_steps), ("My maps", "", geo.prompt, "geo", 5))
         self.assertEqual(mine.changed, {"max_steps", "tools"})
         self.assertEqual(set(mine.grant.tools(tools.TOOLS)) - set(geo.grant.tools(tools.TOOLS)), {"search_web"})
@@ -263,13 +264,13 @@ class AgentsTest(unittest.TestCase):
         box.analysis = mock.Mock()
         box.tasks = mock.Mock()
         found = models.agents_overview(box, "Gateway")
-        general, documents, _ = found["agents"]
+        general, documents, *_ = found["agents"]
         self.assertEqual((found["default"], general["now"]["model"], general["problems"]), ("general", "Gateway", []))
-        self.assertTrue(all(tool["reason"] is None for tool in general["tools"]))
+        self.assertEqual([tool["name"] for tool in general["tools"] if tool["reason"]], ["locate_map", "read_chart"])
         reasons = {tool["name"]: tool["reason"] for tool in documents["tools"]}
         self.assertIsNone(reasons["read_document"])
         self.assertIn("agent", reasons["show_markers"])
-        self.assertEqual({tool["name"] for tool in documents["tools"] if tool["granted"]}, set(agents.BUILT_IN["documents"].grant.tools(tools.TOOLS)))
+        self.assertEqual({tool["name"] for tool in documents["tools"] if tool["granted"]}, set(agents.BUILT_IN["documents"].grant.tools(tools.TOOLS)) - {"ask_agent"})
         # The card shows each tool in a group, and each choice with the tools that it is for.
         self.assertEqual({name for group in found["groups"] for name in group["tools"]}, set(tools.TOOLS) - {"ask_agent"})
         self.assertTrue(all(each["tools"] for each in found["grants"] + found["operations"]))

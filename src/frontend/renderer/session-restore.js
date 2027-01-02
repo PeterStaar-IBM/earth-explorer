@@ -60,11 +60,14 @@ function restoreTurns(entries) {
   return turns.slice(-MAX_TURNS);
 }
 
-const EMPTY_MAP = { sets: [], place: null, circles: [], assets: [] };
+// What is drawn over the map, and stays when other results are shown.
+const DRAWN = ["circle", "shapes"];
+const EMPTY_MAP = { sets: [], place: null, circles: [], shapes: [], assets: [] };
 
-// What is on the map after an event: the results, the highlighted place, the circles, and the references of the
+// What is on the map after an event: the results, the highlighted place, the circles, the features of
+// maps in documents, and the references of the
 // tables whose results are shown (for the chat, screen-context.js).
-function changedMap(map, { place, markers, circle }) {
+function changedMap(map, { place, markers, circle, shapes }) {
   if (place) {
     return { ...map, place };
   }
@@ -75,12 +78,16 @@ function changedMap(map, { place, markers, circle }) {
     return {
       sets: markers.keep ? [...map.sets, ...markers.sets] : markers.sets,
       place: markers.place ?? null,
+      shapes: map.shapes ?? [],
       circles: own.length && !markers.keep ? own : [...map.circles, ...own],
       assets: markers.keep ? [...(map.assets ?? []), ...assets] : assets,
     };
   }
   if (circle) {
     return { ...map, circles: circle.keep ? [...map.circles, circle] : [circle] };
+  }
+  if (shapes) {
+    return { ...map, shapes: shapes.keep ? [...(map.shapes ?? []), shapes] : [shapes] };
   }
   return EMPTY_MAP;
 }
@@ -93,15 +100,15 @@ async function restoreMap(entries, load) {
     if (entry.type === "clear") {
       needed = [];
     } else if (entry.type === "markers" && !entry.keep) {
-      needed = needed.filter(({ type }) => type === "circle");
+      needed = needed.filter(({ type }) => DRAWN.includes(type));
     }
-    if (["markers", "place", "circle"].includes(entry.type)) {
+    if (["markers", "place", ...DRAWN].includes(entry.type)) {
       needed.push(entry);
     }
   }
   let map = EMPTY_MAP;
   let complete = true;
-  const last = needed.findLast(({ type }) => type !== "circle");
+  const last = needed.findLast(({ type }) => !DRAWN.includes(type));
   for (const entry of needed) {
     if (entry.type === "markers") {
       const markers = entry.data || entry.assets ? await load(entry).catch(() => null) : null;
@@ -111,6 +118,8 @@ async function restoreMap(entries, load) {
       }
     } else if (entry.type === "circle") {
       map = changedMap(map, { circle: entry });
+    } else if (entry.type === "shapes") {
+      map = changedMap(map, { shapes: entry });
     } else if (entry === last) {
       // A later place or result replaces an earlier place, so only the last one is needed.
       const place = entry.data ? await load(entry)

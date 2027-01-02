@@ -107,7 +107,7 @@ class TurnsTest(unittest.TestCase):
     def test_general_answers_when_no_agent_is_named(self):
         events, turn = self.ask(reply("Hi."))
         self.assertEqual((turn["agent"], turn["model"], turn["destination"], turn["status"]), ("general", "Gateway", "gateway.test:443", "complete"))
-        self.assertEqual(len(self.requests[0]["tools"]), len(tools.TOOLS) - 1)
+        self.assertEqual(len(self.requests[0]["tools"]), len(tools.TOOLS) - 2)
         # Nobody else can do more.
         self.assertNotIn("/agents", self.requests[0]["messages"][0]["content"])
         with self.assertRaisesRegex(AppError, "no agent maps"):
@@ -115,7 +115,7 @@ class TurnsTest(unittest.TestCase):
 
     def test_a_switch_is_only_suggested_to_an_agent_that_can(self):
         services.save_setting("services", "nominatim", "enabled", False)
-        for name in ("show_markers", "clear_map", "draw_circle", "show_place"):
+        for name in ("show_markers", "clear_map", "draw_circle", "show_place", "show_picture_places"):
             services.save_setting("tools", name, "enabled", False)
         self.ask(reply("Hi."), agent="documents")
         self.assertNotIn("Globe", self.requests[0]["messages"][0]["content"])
@@ -137,7 +137,7 @@ class TurnsTest(unittest.TestCase):
         self.assertEqual(self.requests[0]["tools"], self.requests[1]["tools"])
         self.assertNotIn("New words.", self.requests[1]["messages"][0]["content"])
         self.ask(reply("Done."), agent="documents")
-        self.assertEqual([tool["function"]["name"] for tool in self.requests[2]["tools"]], ["read_document"])
+        self.assertEqual([tool["function"]["name"] for tool in self.requests[2]["tools"]], ["read_document", "ask_agent"])
         self.assertIn("New words.", self.requests[2]["messages"][0]["content"])
 
     def test_the_model_and_the_thinking_of_an_agent(self):

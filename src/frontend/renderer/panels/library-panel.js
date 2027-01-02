@@ -101,7 +101,7 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
   // How a version was made (plan of Docling's models, §3.6): the pipeline, the model and engine, and Docling's version.
   // The model's repository and revision go in the tooltip.
   // Of a version that a job or a decision made from an earlier one (document_edits.py): what is new in it.
-  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", classify_pictures: "classes of pictures", repair_headings: "other levels of headings",
+  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", classify_pictures: "classes of pictures", locate_map: "places of a map", read_chart: "numbers of a chart", repair_headings: "other levels of headings",
     undo: "changes undone", accept: "accepted changes" };
   function editedLine({ edited }) {
     return edited ? `Version ${edited.from_version} with ${EDITS[edited.by] ?? "changes"}${edited.job ? `, job #${edited.job}` : ""}` : null;
@@ -262,7 +262,7 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
     return { set, remove };
   }
 
-  function createLibraryPanel({ element, call, onOpenCollection, onOpenTable, onOpenSession, onAddFiles }) {
+  function createLibraryPanel({ element, call, onOpenCollection, onOpenTable, onShowPlaces, onOpenSession, onAddFiles }) {
     const list = element.querySelector("#document-list");
     const cards = element.querySelector(".card-list");
     const details = element.querySelector("#document-details");
@@ -629,6 +629,7 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
           body.replaceChildren(
             create("figure", "part-picture", image, ...(shown.caption ? [create("figcaption", "", shown.caption)] : [])),
             ...descriptionOf(shown.description),
+            ...dataOf(shown.data, reference, number),
             ...((about.labels ?? []).length ? [create("p", "", "Classified as ",
               ...about.labels.map((label) => create("span", "picture-label", label.replaceAll("_", " "))))] : []),
           );
@@ -644,10 +645,7 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
           body.replaceChildren(
             ...(shown.caption ? [create("p", "part-caption", shown.caption)] : []),
             ...descriptionOf(shown.description),
-            create("div", "part-table",
-              create("table", "fold-table data-rows",
-                create("thead", "", create("tr", "", ...header.map((cell) => create("th", "", cell)))),
-                create("tbody", "", ...rows.map((row) => create("tr", "", ...row.map((cell) => create("td", "", cell))))))),
+            rowsTable(header, rows),
             ...(more > 0 ? [create("p", "model-detail", `${count(more, "more row")}: Save as table to see them all.`)] : []),
           );
         }
@@ -662,6 +660,27 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
     // What the file says about a picture or a table. It is no text of the document: often a model wrote it.
     function descriptionOf(text) {
       return text ? [create("p", "part-description", create("span", "model-detail", "Description: "), text)] : [];
+    }
+
+    function rowsTable(header, rows) {
+      return create("div", "part-table",
+        create("table", "fold-table data-rows",
+          create("thead", "", create("tr", "", ...header.map((cell) => create("th", "", cell)))),
+          create("tbody", "", ...rows.map((row) => create("tr", "", ...row.map((cell) => create("td", "", cell)))))));
+    }
+
+    // What an agent measured in a picture: the numbers of a chart, or the places on a map.
+    function dataOf(data, reference, number) {
+      if (!data) {
+        return [];
+      }
+      const [header, ...rows] = data;
+      const places = ["latitude", "longitude"].every((name) => header.includes(name));
+      return [
+        create("p", "part-data", create("span", "model-detail", `Data: ${count(rows.length, "row")}, measured in the image by an agent. `),
+          ...(places ? [button("Show on the globe", "text-button", () => onShowPlaces(reference, number))] : [])),
+        rowsTable(header, rows),
+      ];
     }
 
     // The contents of the open document: every heading below the one that it is under. A click goes to its page, or, in

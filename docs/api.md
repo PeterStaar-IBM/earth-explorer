@@ -78,7 +78,8 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | `POST /api/library/view` | `{"reference": …}` | The document for the DocLang viewer, its `tables` and `pictures`, and its `contents`: every heading with its number (`heading`), `place`, `text`, `level`, `page` and `parent`, the number of the heading above it |
 | `POST /api/library/section` | `{"reference": …, "heading": <number>}` | The text of a heading and of all below it, at most 60,000 characters, with its `title`, `level` and `page`. `characters` is the whole length |
 | `POST /api/library/thumbnail` | `{"reference": …}` | `{"image"}`: a WebP picture of the first page image, at most 96 × 128 pixels, as a `data:` address; `null` for a document without page images. It is kept in `thumbnails/<id>_v<n>.webp` (an empty file for none), as a version never changes |
-| `POST /api/library/picture` | `{"reference": …, "number": …}` | `{"page", "caption", "width", "height", "image"}`, with a `description` if there is one: a picture of the document as `read_document` gives it to a model, at most 1,600 pixels, as a `data:` address. The chat shows it when the model looked at it |
+| `POST /api/library/picture` | `{"reference": …, "number": …}` | `{"page", "caption", "width", "height", "image"}`, with a `description` if there is one, and `data`, the rows that were measured in it: a picture of the document as `read_document` gives it to a model, at most 1,600 pixels, as a `data:` address. The chat shows it when the model looked at it |
+| `POST /api/library/picture-places` | `{"reference": …, "number": …}` | `{"shapes"}`: what was placed on a map in a document, for the globe: a `label`, and `features` with a `name`, a `type` (`point`, `line` or `polygon`), `edge` (the edge of the map) and `positions` (`[longitude, latitude]`) |
 | `POST /api/library/table-rows` | `{"reference": …, "table": <number>}` | A table of the document to show: its rows (the first is the header, at most 2000 more), caption, description and page. Nothing is saved |
 | `POST /api/library/table` | `{"reference": …, "table": <number>, "title": …}` | Saves a table of the document as a table |
 | `POST /api/library/metadata` | `{"document": …, "set": {<field>: <value>}, "remove": [<field>]}` | Sets or removes the title and metadata of a document (`document_metadata.py`), as the user. Never its content. Answers with the document, as `GET /api/assets/by-reference/{reference}` |
@@ -226,6 +227,7 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:documentSection` | `documentSection(reference, heading)` | `POST /api/library/section` |
 | `backend:thumbnail` | `thumbnail(reference)` | `POST /api/library/thumbnail` |
 | `backend:picture` | `picture(reference, number)` | `POST /api/library/picture` |
+| `backend:picturePlaces` | `picturePlaces(reference, number)` | `POST /api/library/picture-places` |
 | `backend:tableRows` | `tableRows(reference, table)` | `POST /api/library/table-rows` |
 | `backend:documentTable` | `documentTable(reference, table, title)` | `POST /api/library/table` |
 | `assets:list` | `assets(cursor, collection)` | `GET /api/assets`, with the sessions that use each table |

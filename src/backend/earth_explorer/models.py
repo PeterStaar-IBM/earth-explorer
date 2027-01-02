@@ -1417,7 +1417,7 @@ async def chat(
             {"role": message["role"], "content": message["content"]} for message in conversation
             if message["role"] != "tool" and (message["content"] or not message.get("tool_calls"))
         ]
-    can_see = bool(sees_images(server, model))
+    can_see = question.sees = bool(sees_images(server, model))
     # The messages with images, and the text that replaces each in the conversation that the app keeps.
     shown: dict[int, str] = {}
     # Resolved once: every step of this answer has the same screen, and later navigation is for the next question.

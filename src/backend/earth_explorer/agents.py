@@ -1,4 +1,4 @@
-"""The agents of the chat: General, Documents and Maps, and those of the user, with the choices saved in agents.yaml.
+"""The agents of the chat: those that are built in, and those of the user, with the choices saved in agents.yaml.
 
 An agent is a prompt, what it may do (permissions.py), and maybe a model of its own."""
 
@@ -67,19 +67,36 @@ def prompt_lines(name: str) -> tuple[str | When, ...]:
     return advice((PROMPTS / f"{name}.md").read_text(encoding="utf-8"))
 
 
+# The agents that work on pictures of documents. General and Documents ask them, and can't do the same by themselves.
+MAPPERS = ("geographic-mapper", "chart-mapper")
 BUILT_IN = {agent.id: agent for agent in (
-    Agent(GENERAL, "General", "Answers about everything: places, documents, tables and the web.", "general.v1", Grant()),
+    Agent(GENERAL, "General", "Answers about everything: places, documents, tables and the web.", "general.v1",
+          Grant(exclude=("locate_map", "read_chart"), agents=MAPPERS)),
     Agent(
         "documents", "Documents", "Reads, compares and analyzes your documents, and cites them. It has no web and no maps.",
         "documents.v1", Grant(
             ("catalogue", "documents.read", "documents.edit", "documents.analyze", "collections.read", "collections.edit",
-             "tables.read", "jobs.read", "jobs.manage", "navigation"), grants=frozenset({EXPORT_TABLES})),
+             "tables.read", "jobs.read", "jobs.manage", "navigation"), grants=frozenset({EXPORT_TABLES}), agents=MAPPERS),
     ),
     Agent(
         "geo", "Maps", "Finds places and things on the map, measures, and shows results on the globe.", "geo.v1", Grant(
             ("catalogue", "geo.search", "geo.calculate", "wikidata", "tables.read", "tables.edit", "charts", "globe", "geo.background", "jobs.read",
              "navigation"),
             grants=frozenset({SAVE_TABLES})),
+    ),
+    Agent(
+        "geographic-mapper", "Geographic mapper",
+        "Finds out where a map or a cross-section in a document is on Earth. It reads the numbers at the edges, known places, the scale bar and the north "
+        "arrow, adds a table with the locations to the picture in the document, and shows them on the globe. Ask it with the document and the number or the "
+        "caption of the picture, and say what on it matters. Its model needs Vision.",
+        "geographic-mapper.v1", Grant(
+            ("catalogue", "documents.read", "pictures.maps", "geo.search", "geo.calculate", "wikidata", "tables.read", "globe"), grants=frozenset({SAVE_TABLES})),
+    ),
+    Agent(
+        "chart-mapper", "Chart mapper",
+        "Turns a line, scatter, bar or pie chart in a document into a table with its numbers, measured in the image, and adds it to the picture in the document. "
+        "Ask it with the document and the number or the caption of the picture. Its model needs Vision.",
+        "chart-mapper.v1", Grant(("catalogue", "documents.read", "pictures.charts", "tables.read", "charts"), grants=frozenset({SAVE_TABLES})),
     ),
 )}
 
