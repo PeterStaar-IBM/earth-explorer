@@ -1,4 +1,4 @@
-"""Asks General, Documents and Geo the same questions with a real model, and counts what each needs (plan of the agents, §9).
+"""Asks General, Documents and Maps the same questions with a real model, and counts what each needs (plan of the agents, §9).
 
     cd src/backend && PYTHONPATH=. uv run --no-sync python ../scripts/check-agent-profiles.py --url http://127.0.0.1:1234/v1 --model granite-4.1-3b
 

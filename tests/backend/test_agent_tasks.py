@@ -205,8 +205,8 @@ class ApprovalTest(TaskTest):
         job = self.jobs.read(number)
         overview, lines = job["overview"], "\n".join(job["overview"]["lines"])
         self.assertEqual(job["title"], "Compare regions · geothermal plants in Iceland and Italy")
-        self.assertEqual(overview["agent"], {"id": "geo", "title": "Geo", "chosen": "jobs"})
-        for said in ("the agent Geo: chosen by you", "General would do it in another way", "“My plants”, version 1, with 3 rows", "Nominatim (nominatim.openstreetmap.org)",
+        self.assertEqual(overview["agent"], {"id": "geo", "title": "Maps", "chosen": "jobs"})
+        for said in ("the agent Maps: chosen by you", "General would do it in another way", "“My plants”, version 1, with 3 rows", "Nominatim (nominatim.openstreetmap.org)",
                      "Overpass (overpass-api.de)", "It runs at models.example.org", "At most 16 requests", "24 lookups", "250,000 tokens", "30 minutes", "one new table"):
             self.assertIn(said, lines)
         self.assertNotIn("sk-secret", json.dumps(job) + json.dumps(self.rows("SELECT * FROM agent_tasks")))
@@ -237,8 +237,8 @@ class ApprovalTest(TaskTest):
 
         number = self.ready(table=table[:8], agent="geo")
         agents.change("geo", {"instructions": "Only large plants."}, agents.read_all()[2])
-        refused(number, "settings of Geo changed")
-        self.assertIn("settings of Geo changed", self.jobs.read(number)["overview"]["stale"])
+        refused(number, "settings of Maps changed")
+        self.assertIn("settings of Maps changed", self.jobs.read(number)["overview"]["stale"])
         self.jobs.look_again(number, self.jobs.read(number)["revision"])
         self.assertEqual(self.jobs.wait(number), "waiting_for_start")
         self.assertIsNone(self.jobs.read(number)["overview"]["stale"])
@@ -294,7 +294,7 @@ class RunTest(TaskTest):
     def test_the_session_tells_everything_but_the_key(self):
         number = self.done(WELL)
         item = self.jobs.items_page(number, describe=self.tasks.describe_items)["items"][0]
-        self.assertEqual((item["label"], item["detail"]), ("geothermal plants in Iceland and Italy", "Geo · 2 of 16 requests · 4 lookups"))
+        self.assertEqual((item["label"], item["detail"]), ("geothermal plants in Iceland and Italy", "Maps · 2 of 16 requests · 4 lookups"))
         with self.catalogue.reading() as db:
             session = job_sessions.read(db, item["session"])
         kinds = [each["type"] for each in session["entries"]]

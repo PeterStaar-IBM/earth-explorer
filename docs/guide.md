@@ -37,18 +37,18 @@ An agent is who answers in a session, with its own instructions and tools:
 
 - **General** can use everything. It answers in new sessions.
 - **Documents** reads, compares and analyzes your documents, and cites them. It has no web and no maps.
-- **Geo** finds places and things on the map, measures, and shows results on the globe.
+- **Maps** finds places and things on the map, measures, and shows results on the globe.
 
-Type `/agents` to see them, or `/agents geo`, a part of a name or a number to use one in this session, from your next question. An answer that is being written goes on with its own agent. Each session keeps its agent, also after a restart. The line below the name of the session says who answers, and with which model; click the agent to open the list.
+Type `/agents` to see them, or `/agents maps`, a part of a name or a number to use one in this session, from your next question. An answer that is being written goes on with its own agent. Each session keeps its agent, also after a restart. The line below the name of the session says who answers, and with which model; click the agent to open the list.
 
-Another agent goes on with the same session: it gets your earlier questions, their answers, and the tables and documents that they saved, but not the steps in between. So let Documents make a table, type `/agents geo`, and ask "show those on the globe".
+Another agent goes on with the same session: it gets your earlier questions, their answers, and the tables and documents that they saved, but not the steps in between. So let Documents make a table, type `/agents maps`, and ask "show those on the globe".
 
-Open an agent to see its tools and why it doesn't have the others:
+Open an agent to see its instructions, model, limits and tools on one card. **✓** is what it has, **–** what it doesn't have, and **!** what it has but can't use now, with the reason. **Single tools** lists each tool:
 
-- **Edit** changes its instructions, model, thinking, steps and tools, in all sessions. **Check** shows what it would have, without saving. **Reset** goes back to what is built in. The choices are saved in `.local/config/agents.yaml`; see [`config/agents.example.yaml`](config/agents.example.yaml).
+- **Edit** changes its name, description, instructions, model, thinking, steps and tools, in all sessions. **Check** shows what it would have, without saving. **Reset** goes back to what is built in, also its name. An agent with another name keeps its ID: `/agents geo` still finds Maps. The choices are saved in `.local/config/agents.yaml`; see [`config/agents.example.yaml`](config/agents.example.yaml).
 - **Use for new sessions** makes it the agent of new sessions. The open ones keep theirs.
 
-**An agent of your own:** click **Add agent** in `/agents`. Give it a name, such as Volcanoes, and choose which agent it starts from: it gets the built-in instructions and tools of General, Documents or Geo, without your changes to them. Then write your own instructions for it, and choose its model and tools. Use it as the others, for example with `/agents volcanoes`. **Reset** keeps its name and where it started from. **Remove** takes it away; a session that used it asks for another agent. It answers in the chat: [comparing regions in the background](#compare-regions-in-the-background) is still done by General or Geo.
+**An agent of your own:** click **Add agent** in `/agents`. Give it a name, such as Volcanoes, and choose which agent it starts from: it gets the built-in instructions and tools of General, Documents or Maps, without your changes to them. Then write your own instructions for it, and choose its model and tools. Use it as the others, for example with `/agents volcanoes`. **Reset** keeps its name and where it started from. **Remove** takes it away; a session that used it asks for another agent. It answers in the chat: [comparing regions in the background](#compare-regions-in-the-background) is still done by General or Maps.
 
 **Earlier questions stay where they were answered until you say otherwise.** When the next answer comes from another server, because you chose another model or the agent has its own, the chat asks once if your earlier questions may go there. To a model on this computer they may always go.
 
@@ -322,8 +322,8 @@ A job that makes one table or document writes nothing when a document fails, and
 Ask in the chat, such as "compare the geothermal power plants in Iceland and Italy in the background". An agent then works by itself: it chooses what to search for in each of 2 to 4 regions, and makes one table of all places with their region, position, link and source.
 
 - **You approve it first.** The overview says which agent does it, what it reads, where it looks things up, which model it asks and where that runs, and the most requests, lookups, tokens and minutes. Nothing goes out before **Start**.
-- **Without a table,** Geo does it, with OpenStreetMap.
-- **With a saved table** that has positions, two agents can do it. **General** works only with your table, and looks nothing up. **Geo** also checks which of your places are on the map within 1 km (`confirmed_by`), and adds those that the table misses. The chat chooses by what you ask, and the overview says which agent, and who chose it. When nobody chooses, it is General. Say "look nothing up", and Geo can't be chosen.
+- **Without a table,** Maps does it, with OpenStreetMap.
+- **With a saved table** that has positions, two agents can do it. **General** works only with your table, and looks nothing up. **Maps** also checks which of your places are on the map within 1 km (`confirmed_by`), and adds those that the table misses. The chat chooses by what you ask, and the overview says which agent, and who chose it. When nobody chooses, it is General. Say "look nothing up", and Maps can't be chosen.
 - **In Jobs,** **Compare regions** opens a form for the same, where you choose yourself.
 - **The model can't make up a place.** It only says which rows of a search or of your table are the result. The app copies them.
 - **It can't do anything else:** no other tables or documents, no web pages, no other jobs, and it never changes what you see. When it ends, click **Open table** or **Show on the globe**.

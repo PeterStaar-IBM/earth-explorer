@@ -1,5 +1,5 @@
 // The Agents view: who answers in this session, and the instructions, model and tools of each agent.
-const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
+const { createAgentPanel, agentLabel, choiceState, editedSettings, findAgent, toolState } = (() => {
   // The agent that a name or a number means: its number in the list, its ID or title, or else a part of one that
   // only it has. Returns { agent } or { problem }.
   function findAgent(agents, wanted) {
@@ -27,6 +27,42 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
     const same = (one, other) => JSON.stringify(one) === JSON.stringify(other);
     return Object.fromEntries(Object.entries(values).filter(([name, value]) => !same(value, settings[name]))
       .map(([name, value]) => [name, same(value, builtIn[name]) ? null : value]));
+  }
+
+  // The settings of agents.yaml, as the card names them.
+  const CHANGES = {
+    title: "name", about: "description", instructions: "instructions", model: "model", thinking: "thinking", max_steps: "steps", max_tokens: "tokens", tool_groups: "tools",
+    tools: "tools", exclude_tools: "tools", grants: "saving", operations: "background jobs",
+  };
+
+  // What an agent has of a group of tools: on, some, off, or blocked when it has them and none works now. The note says
+  // what is missing, and why something that it has doesn't work.
+  function toolState(names, tools) {
+    const all = tools.filter(({ name }) => names.includes(name));
+    const mine = all.filter(({ granted }) => granted);
+    if (!mine.length) {
+      return { state: "off", note: "" };
+    }
+    const working = mine.filter(({ reason }) => !reason);
+    const list = (some) => some.map(({ title }) => title).join(", ");
+    const without = all.filter(({ granted }) => !granted);
+    const reasons = [...new Set(mine.map(({ reason }) => reason).filter(Boolean))].map((reason) => {
+      const stopped = mine.filter((tool) => tool.reason === reason);
+      return stopped.length === all.length ? reason : `${list(stopped)}: ${reason}`;
+    });
+    return {
+      state: working.length === all.length ? "on" : working.length ? "some" : "blocked",
+      note: [...(without.length ? [`Without ${list(without)}.`] : []), ...reasons].join(" "),
+    };
+  }
+
+  // What an agent may save, or which job it may prepare: it is chosen, and a tool that does it works. chosen: null for all.
+  function choiceState({ id, tools: names }, chosen, tools) {
+    if (chosen && !chosen.includes(id)) {
+      return { state: "off", note: "" };
+    }
+    const { state, note } = toolState(names, tools);
+    return state === "some" ? { state: "on", note: "" } : { state, note };
   }
 
   // onUse: the user chose an agent for this session. getModels: the names of the models that can chat. onChange: the
@@ -141,7 +177,7 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
         return;
       }
       opened = null;
-      const draft = { id: null, title: "", about: "", based_on: basedOn, settings: { title: "", about: "", ...base.built_in }, built_in: base.built_in, tools: base.tools };
+      const draft = { id: null, title: "", about: "", based_on: basedOn, settings: { ...base.built_in, title: "", about: "" }, built_in: { ...base.built_in, title: "", about: "" }, tools: base.tools };
       const form = editor(draft);
       for (const [name, value] of Object.entries(typed)) {
         form.elements[name].value = value;
@@ -151,26 +187,75 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
       form.elements[Object.keys(typed).length ? "based_on" : "title"].focus();
     }
 
+    // One thing that an agent has or not. It is no checkbox, as nothing can be changed here.
+    function marked({ title, state, note }) {
+      const item = create("li", `agent-mark ${state}`);
+      const sign = create("span", "agent-sign", { on: "✓", some: "✓", blocked: "!", off: "–" }[state]);
+      sign.setAttribute("role", "img");
+      sign.setAttribute("aria-label", { on: "Yes", some: "In part", blocked: "Not now", off: "No" }[state]);
+      const text = create("span", "", title);
+      if (note) {
+        text.append(create("span", "agent-note", note));
+      }
+      item.append(sign, text);
+      return item;
+    }
+
+    // none: what it says instead of a list in which nothing is on.
+    function marks(title, items, none = "None.") {
+      const box = create("fieldset", "agent-checks");
+      if (items.every(({ state }) => state === "off")) {
+        box.append(create("legend", "", title), create("p", "agent-none", none));
+        return box;
+      }
+      const all = create("ul", "agent-marks");
+      all.append(...items.map(marked));
+      box.append(create("legend", "", title), all);
+      return box;
+    }
+
+    function fact(title, value, source) {
+      const box = create("div", "agent-fact");
+      box.append(create("dt", "", title), create("dd", "", value), create("dd", "model-detail", source));
+      return box;
+    }
+
+    // The card of an agent: in the order of its form, so that Edit changes what is at the same place.
     function drawAgent(agent) {
       const { settings, now } = agent;
-      const withheld = agent.tools.filter(({ reason, withheld: inputs }) => !reason && inputs.length);
-      return [
-        ...problems(agent).map((text) => create("p", "form-error", text)),
-        detailsBox({ open: true, rows: [
-          ["Session", agent.id === getActive() ? "answers in this session" : "not used in this session"],
-          ["Based on", agent.based_on ? titleOf(agent.based_on) : ""],
-          ["New sessions", data.default === agent.id ? "start with this agent" : ""],
-          ["Model", describedModel(agent)],
-          ["Thinking", settings.thinking ?? (now.thinking ? `${now.thinking} (of the model)` : "default of the model")],
-          ["Steps with tools", now.max_steps ? `at most ${now.max_steps}` : settings.max_steps ? `at most ${settings.max_steps}` : ""],
-          ["Most tokens of one reply", now.max_tokens ? now.max_tokens.toLocaleString("en-US") : ""],
-          ["Your instructions", settings.instructions || "none"],
-          ["Tools", usable(agent).map(({ title }) => title).join(", ") || "none"],
-          ["Without", withheld.map(({ title, withheld: inputs }) => `${title}: ${inputs.join(", ")}`)],
-          ["Not available", agent.tools.filter(({ reason }) => reason).map(({ title, reason }) => `${title}: ${reason}`)],
-          ["Changed", agent.changed.join(", ").replaceAll("_", " ")],
-        ] }),
-      ];
+      const card = create("div", "server-form agent-card");
+      const labels = create("p", "agent-labels");
+      labels.append(...[
+        agent.id === getActive() && "Answers in this session", data.default === agent.id && "Answers in new sessions",
+        agent.based_on && `Based on ${titleOf(agent.based_on)}`,
+        agent.changed.length && `Changed: ${[...new Set(agent.changed.map((name) => CHANGES[name] ?? name))].join(", ")}`,
+      ].filter(Boolean).map((text) => create("span", "agent-label", text)));
+      const instructions = create("section", "agent-instructions");
+      instructions.append(create("h4", "", "Your instructions"),
+        create("p", settings.instructions ? "" : "empty", settings.instructions || "None: it has only what is built in."));
+      const facts = create("dl", "agent-facts");
+      const own = settings.model !== "chat";
+      const steps = now.max_steps ?? settings.max_steps;
+      const tokens = now.max_tokens ?? settings.max_tokens;
+      facts.append(
+        fact("Model", modelOf(agent) ?? "none", own ? "its own" : "the model of the chat"),
+        fact("Thinking", settings.thinking ?? now.thinking ?? "default", settings.thinking ? "set for this agent" : "as the model is set"),
+        fact("Most steps with tools", steps?.toLocaleString("en-US") ?? "default", steps && steps === settings.max_steps ? "set for this agent" : "as in models.yaml"),
+        fact("Most tokens of one reply", tokens?.toLocaleString("en-US") ?? "no limit set", tokens && tokens === settings.max_tokens ? "set for this agent" : "as the model is set"),
+      );
+      const single = document.createElement("details");
+      single.append(create("summary", "", `Single tools: ${usable(agent).length} of ${agent.tools.length}`),
+        Object.assign(create("ul", "agent-marks"), { ariaLabel: "Single tools" }));
+      single.lastChild.append(...agent.tools.map((tool) => marked({ title: tool.title, ...toolState([tool.name], [tool]) })));
+      card.append(
+        ...problems(agent).map((text) => create("p", "form-error", text)), ...(labels.childElementCount ? [labels] : []), instructions, facts,
+        marks("Tools", data.groups.map(({ title, tools }) => ({ title, ...toolState(tools, agent.tools) }))),
+        marks("Saving", data.grants.map((grant) => ({ title: grant.title, ...choiceState(grant, settings.grants, agent.tools) }))),
+        marks("Background jobs it may prepare", data.operations.map((job) => ({ title: job.title, ...choiceState(job, settings.operations, agent.tools) })),
+          agent.tools.some(({ name, granted }) => name === "prepare_analysis_job" && granted) ? "None." : "None: that needs the tools to analyze documents."),
+        single,
+      );
+      return [card];
     }
 
     function checks(title, name, choices, chosen) {
@@ -252,20 +337,20 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
       actions.append(button("Cancel", "secondary", () => (adding ? back() : open(agent.id))), button("Check", "secondary", () => send(true)), save);
       const line = (name, most, placeholder) => Object.assign(document.createElement("input"),
         { name, type: "text", maxLength: most, placeholder, value: settings[name] });
-      const own = agent.based_on ? [
+      const names = [
         field("Name", Object.assign(line("title", data.most_title, "such as Volcanoes"), { required: true })),
         field("Description", line("about", data.most_about, "what it is for, for the list of agents")),
-      ] : [];
+      ];
       if (adding) {
         const start = select("based_on", data.agents.filter((each) => !each.based_on).map(({ id, title }) => [id, title]), agent.based_on);
         start.addEventListener("change", () => openNew(start.value, Object.fromEntries(
           ["title", "about", "instructions", "model", "thinking", "max_steps", "max_tokens"].map((name) => [name, form.elements[name].value]))));
-        own.push(field("Start from", start, "It gets the built-in instructions and tools of this agent. Another choice sets the tools below again."));
+        names.push(field("Start from", start, "It gets the built-in instructions and tools of this agent. Another choice sets the tools below again."));
       }
       form.append(
         create("p", "model-detail", adding ? "A new agent can be used in every session. Adding it doesn't change which agent a session uses."
           : `This changes ${agent.title} in all sessions, from the next question. It doesn't change which agent a session uses.`),
-        ...own, instructions,
+        ...names, instructions,
         field("Model", select("model", [["chat", "the model of the chat"], ...getModels().map((name) => [name, name])], settings.model)),
         field("Thinking", select("thinking", [["", "as the model is set"], ...data.thinking.map((level) => [level, level])], settings.thinking ?? "")),
         field("Most steps with tools", steps), field("Most tokens of one reply", tokens, "It can only lower what the model may write."), groups, grants, operations, single, preview, error, actions,
@@ -279,7 +364,7 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
         const picked = chosen("tool_groups");
         const jobs = chosen("operations");
         return {
-          ...(agent.based_on ? { title: form.elements.title.value.trim(), about: form.elements.about.value.trim() } : {}),
+          title: form.elements.title.value.trim(), about: form.elements.about.value.trim(),
           instructions: text.value.trim(), model: form.elements.model.value, thinking: form.elements.thinking.value || null,
           max_steps: steps.value ? Number(steps.value) : null, max_tokens: tokens.value ? Number(tokens.value) : null,
           // All of them stays "all", also of those that a later version adds.
@@ -395,9 +480,9 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
     };
   }
 
-  return { createAgentPanel, agentLabel, editedSettings, findAgent };
+  return { createAgentPanel, agentLabel, choiceState, editedSettings, findAgent, toolState };
 })();
 
 if (typeof module !== "undefined") {
-  module.exports = { agentLabel, editedSettings, findAgent };
+  module.exports = { agentLabel, choiceState, editedSettings, findAgent, toolState };
 }

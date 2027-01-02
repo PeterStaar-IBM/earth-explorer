@@ -19,6 +19,9 @@ agents:
     # Leave operations out for all: the background jobs that it may prepare.
     # operations: [summarize, extract_metadata]
   geo:
+    # Another name, and the line in the list. The ID stays geo.
+    title: Map guide
+    about: Finds places and things on the map.
     # The groups of /tools, or ["*"] for all tools. An empty list takes all tools away.
     tool_groups: [catalogue, geo.search, geo.calculate, wikidata, tables.read, tables.edit, charts, globe, jobs.read, navigation]
     # Tools besides those of the groups, and tools that it never gets.

@@ -196,7 +196,7 @@ def choices(task: Task, box: Any, caller: Permissions | None) -> list[Executor]:
 def described(box: Any) -> list[dict[str, Any]]:
     """The tasks for the form in Jobs, with who can do them."""
     return [{"name": task.name, "title": task.title, "about": task.about, "regions": [FEWEST_REGIONS, MOST_REGIONS], "agents": [
-        {"id": each.agent, "title": agents.BUILT_IN[each.agent].title, "about": each.about, "needs_table": each.needs_table,
+        {"id": each.agent, "title": agents.title_of(each.agent), "about": each.about, "needs_table": each.needs_table,
          "looks_up": [services.SERVICES[service].name for service in each.services], "problem": not_now(each, box)} for each in task.executors]}
         for task in TASKS.values()]
 
@@ -205,7 +205,7 @@ def choose(request: Mapping[str, Any], box: Any, caller: Permissions | None, ori
     """Who does it, how that was decided, and whether a request without an agent gets the same one."""
     able, reasons = candidates(request, box, caller)
     wanted = request["agent"]
-    titles = {name: agents.BUILT_IN[name].title for name in reasons}
+    titles = {name: agents.title_of(name) for name in reasons}
     if wanted is not None and not TASKS[request["task"]].executor(wanted):
         raise AppError(f"{wanted[:80]} can't do this task. Choose from {', '.join(each.agent for each in able) or 'nothing now'}, or leave agent out.")
     if wanted in reasons:

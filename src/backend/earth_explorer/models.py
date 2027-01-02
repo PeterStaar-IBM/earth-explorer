@@ -1262,11 +1262,11 @@ def can_call_tools(agent: Agent, chat_model: str | None) -> bool:
 
 def describe_agent(toolbox: Toolbox, agent: Agent, chat_model: str | None) -> dict[str, Any]:
     """An agent for the panel: its settings, what is built in, and what it can do now."""
-    built_in = agents.base_of(agent)
+    built_in, granted = agents.base_of(agent), agent.grant.tools(TOOLS)
 
     def settings(of: Agent) -> dict[str, Any]:
         return {
-            "instructions": of.instructions, "model": of.model, "thinking": of.thinking, "max_steps": of.max_steps, "max_tokens": of.max_tokens,
+            "title": of.title, "about": of.about, "instructions": of.instructions, "model": of.model, "thinking": of.thinking, "max_steps": of.max_steps, "max_tokens": of.max_tokens,
             "tool_groups": list(of.grant.groups), "tools": list(of.grant.include), "exclude_tools": list(of.grant.exclude),
             "grants": sorted(of.grant.grants), "operations": None if of.grant.operations is None else sorted(of.grant.operations),
         }
@@ -1281,9 +1281,9 @@ def describe_agent(toolbox: Toolbox, agent: Agent, chat_model: str | None) -> di
         now = {"model": None, "thinking": None, "max_steps": None, "max_tokens": None}
     return {
         "id": agent.id, "title": agent.title, "about": agent.about, "based_on": agent.based_on,
-        "settings": {**settings(agent), **({"title": agent.title, "about": agent.about} if agent.based_on else {})}, "built_in": settings(built_in),
+        "settings": settings(agent), "built_in": settings(built_in),
         "changed": sorted(agent.changed), "problems": problems, "now": now,
-        "tools": [{"name": tool.name, "title": tool.title, "reason": allowed.excluded.get(tool.name),
+        "tools": [{"name": tool.name, "title": tool.title, "granted": tool.name in granted, "reason": allowed.excluded.get(tool.name),
                    "withheld": sorted(allowed.withheld.get(tool.name, ()))} for tool in TOOLS.values()],
     }
 
@@ -1294,9 +1294,10 @@ def agents_overview(toolbox: Toolbox, chat_model: str | None) -> dict[str, Any]:
         "file": str(paths.agents_file()), "default": known.default, "revision": revision,
         "agents": [describe_agent(toolbox, agent, chat_model) for agent in known.agents.values()],
         "most_instructions": agents.MOST_INSTRUCTIONS, "most_title": agents.MOST_TITLE, "most_about": agents.MOST_ABOUT, "most_steps": agents.MOST_STEPS, "thinking": list(EFFORTS),
-        "groups": [{"id": name, "title": group.title} for name, group in GROUPS.items()],
-        "grants": [{"id": name, "title": about} for name, about in GRANTS.items()],
-        "operations": [{"id": name, "title": operation.title} for name, operation in analysis_operations.OPERATIONS.items()],
+        "groups": [{"id": name, "title": group.title, "tools": list(group.tools)} for name, group in GROUPS.items()],
+        "grants": [{"id": name, "title": about, "tools": [tool.name for tool in TOOLS.values() if name in tool.grants.values()]}
+                   for name, about in GRANTS.items()],
+        "operations": [{"id": name, "title": operation.title, "tools": ["prepare_analysis_job"]} for name, operation in analysis_operations.OPERATIONS.items()],
     }
 
 

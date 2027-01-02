@@ -149,9 +149,9 @@ So the real count can be higher than the estimate, and as low as 0.63 of it (1 /
 | --- | --- | --- | --- | --- |
 | General | 25 | 29,684 bytes | 3 of 7, 241,259, 24 s | 5 of 7, 222,079, 45 s |
 | Documents | 11 | 15,898 bytes | 2 of 5, 147,293, 18 s | 3 of 5, 201,255, 60 s |
-| Geo | 17 | 17,327 bytes | 4 of 5, 135,699, 17 s | 4 of 5, 123,768, 30 s |
+| Maps | 17 | 17,327 bytes | 4 of 5, 135,699, 17 s | 4 of 5, 123,768, 30 s |
 
-"Done" counts only questions that the agent has tools for. The models are small, and one run says little about how good an agent is: in an earlier run General did 4 of 7 with both, and Documents used 131,354 tokens with the larger model. What holds in each run is that Documents and Geo send about half of the definitions, and fewer tokens in all than General. No call of a tool that wasn't offered did anything. Most failed calls gave the name of a table where its ID is needed; the answers to those now say where the ID is.
+"Done" counts only questions that the agent has tools for. The models are small, and one run says little about how good an agent is: in an earlier run General did 4 of 7 with both, and Documents used 131,354 tokens with the larger model. What holds in each run is that Documents and Maps send about half of the definitions, and fewer tokens in all than General. No call of a tool that wasn't offered did anything. Most failed calls gave the name of a table where its ID is needed; the answers to those now say where the ID is.
 
 ## Windows that fit in a model
 
@@ -169,7 +169,7 @@ These tests use a model that is made up and finds everything. Whether a real mod
 
 ## Background tasks of an agent
 
-`agent_tasks.py` says what an agent can do by itself. On 1 January 2027 the first one, `compare_regions` by Geo, was compared with the same search written by hand: `power=plant` with `plant:source=geothermal` in Iceland and Italy, through the same job. The model was gpt-oss-20b in LM Studio, on a Mac with 64 GB.
+`agent_tasks.py` says what an agent can do by itself. On 1 January 2027 the first one, `compare_regions` by Maps, was compared with the same search written by hand: `power=plant` with `plant:source=geothermal` in Iceland and Italy, through the same job. The model was gpt-oss-20b in LM Studio, on a Mac with 64 GB.
 
 | | By hand | Agent, public servers | Agent, local copy of the map |
 | --- | --- | --- | --- |
@@ -188,17 +188,17 @@ These tests use a model that is made up and finds everything. Whether a real mod
 
 ### Which agent a model chooses
 
-With a saved table, General and Geo can both do it. `test_agent_choice.py` checks the whole way from the chat to the table with a made-up model. These are real models on 1 January 2027, with a local copy of the map. No question named an agent. gpt-oss-20b got each question 5 times, with small changes of the descriptions after the first 2; Qwen 3.6 35B A3B got each once.
+With a saved table, General and Maps can both do it. `test_agent_choice.py` checks the whole way from the chat to the table with a made-up model. These are real models on 1 January 2027, with a local copy of the map. No question named an agent. gpt-oss-20b got each question 5 times, with small changes of the descriptions after the first 2; Qwen 3.6 35B A3B got each once.
 
 | The question | Right | gpt-oss-20b | Qwen 3.6 |
 | --- | --- | --- | --- |
-| How many does my table have in each region? | General | 2 of 5. 2 chose Geo, 1 answered without a job | 1 of 1 |
-| Check my table against the map, and add what it misses | Geo | 5 of 5 | 1 of 1 |
+| How many does my table have in each region? | General | 2 of 5. 2 chose Maps, 1 answered without a job | 1 of 1 |
+| Check my table against the map, and add what it misses | Maps | 5 of 5 | 1 of 1 |
 | Compare with my table, look nothing up | General | 5 of 5 | 1 of 1 |
-| Compare the regions. I have this table | Either, or ask | 1 General, 4 Geo, 1 of these without the table. It never asked | Geo |
-| Compare the regions, without a table | Geo, the only one | 5 of 5 | 1 of 1 |
+| Compare the regions. I have this table | Either, or ask | 1 General, 4 Maps, 1 of these without the table. It never asked | Maps |
+| Compare the regions, without a table | Maps, the only one | 5 of 5 | 1 of 1 |
 
-- **A wrong choice costs lookups and time,** and nothing else: on the first question General took 2 requests, no lookups, 2,382 tokens and 8 s, and Geo 8 requests, 8 lookups, 14,014 tokens and 36 s. With Geo as the only agent, each such question would cost that. The overview shows the choice before Start.
-- **A table that was to be checked was left out.** Geo once made its table from the map alone. Since then the app refuses a result in which a region misses the saved table or the map. After that Qwen and gpt-oss both gave 12 places in Iceland and 24 in Italy, and found 8 of 9 and 15 of 15 places of the table on the map. The ninth was made up for this test.
+- **A wrong choice costs lookups and time,** and nothing else: on the first question General took 2 requests, no lookups, 2,382 tokens and 8 s, and Maps 8 requests, 8 lookups, 14,014 tokens and 36 s. With Maps as the only agent, each such question would cost that. The overview shows the choice before Start.
+- **A table that was to be checked was left out.** Maps once made its table from the map alone. Since then the app refuses a result in which a region misses the saved table or the map. After that Qwen and gpt-oss both gave 12 places in Iceland and 24 in Italy, and found 8 of 9 and 15 of 15 places of the table on the map. The ninth was made up for this test.
 - **Too much was counted.** gpt-oss once took all 111 power plants of Iceland for geothermal ones. The app can't know that, so it now says under the numbers what was counted.
 - These are few runs of one kind of question. That is why there are no more tasks or agents to choose from yet.

@@ -273,7 +273,7 @@ class AnalysisJobs:
         """Who asked and whose kind of work it is, for people. Nothing else follows from it."""
         by = request.get("requester")
         return {"requester": by["title"] if by else "the chat" if request.get("chat") else "you, in Jobs",
-                "specialization": agents.BUILT_IN[operation.specialization].title}
+                "specialization": agents.title_of(operation.specialization)}
 
     @staticmethod
     def made_before(db: sqlite3.Connection, origin: str, request_id: str, intent: str) -> int | None:

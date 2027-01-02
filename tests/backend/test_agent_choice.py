@@ -53,7 +53,7 @@ class ChoiceTest(harness.TaskTest):
         self.assertEqual(list(general["rows"][0]), list(geo["rows"][0]))
         self.assertIn("Looks nothing up", general["lines"])
         self.assertNotIn("lookups with every try", general["lines"])
-        self.assertIn("Geo would do it in another way", general["lines"])
+        self.assertIn("Maps would do it in another way", general["lines"])
 
     def test_general_has_no_way_out(self):
         number = self.done([WELL[0], *GENERAL], table=self.table(), agent="general")
@@ -73,8 +73,8 @@ class ChoiceTest(harness.TaskTest):
         number = self.ready(table=table)
         self.assertEqual(self.choice(number), ("general", "only"))
         self.assertNotIn("nominatim", json.dumps(json.loads(self.rows("SELECT profile FROM agent_tasks")[0][0])["services"]))
-        self.refused("Geo can't do this now. Overpass is off", table=table, agent="geo")
-        self.refused("No agent can do this now. General: It needs a saved table. Geo: Overpass is off")
+        self.refused("Maps can't do this now. Overpass is off", table=table, agent="geo")
+        self.refused("No agent can do this now. General: It needs a saved table. Maps: Overpass is off")
         services.save_setting("services", "overpass", "enabled", None)
         services.save_setting("tools", "query_tables", "enabled", False)
         self.refused("No agent can do this now", table=table)
@@ -240,7 +240,7 @@ class DelegationTest(harness.TaskTest):
             self.restart()
             self.ask("Compare our plants in Iceland and Italy in the background.", self.prepared())
             self.assertIn("geo does it then", self.offered()["agent"]["description"])
-            self.assertEqual(self.jobs.read(self.only_job(2))["overview"]["agent"], {"id": "geo", "title": "Geo", "chosen": "default"})
+            self.assertEqual(self.jobs.read(self.only_job(2))["overview"]["agent"], {"id": "geo", "title": "Maps", "chosen": "default"})
         self.assertEqual(self.jobs.read(1)["overview"]["agent"]["chosen"], "default")
 
     def test_nothing_may_be_looked_up(self):

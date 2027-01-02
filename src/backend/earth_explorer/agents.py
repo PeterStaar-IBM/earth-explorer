@@ -1,4 +1,4 @@
-"""The agents of the chat: General, Documents and Geo, and those of the user, with the choices saved in agents.yaml.
+"""The agents of the chat: General, Documents and Maps, and those of the user, with the choices saved in agents.yaml.
 
 An agent is a prompt, what it may do (permissions.py), and maybe a model of its own."""
 
@@ -76,7 +76,7 @@ BUILT_IN = {agent.id: agent for agent in (
              "tables.read", "jobs.read", "jobs.manage", "navigation"), grants=frozenset({EXPORT_TABLES})),
     ),
     Agent(
-        "geo", "Geo", "Finds places and things on the map, measures, and shows results on the globe.", "geo.v1", Grant(
+        "geo", "Maps", "Finds places and things on the map, measures, and shows results on the globe.", "geo.v1", Grant(
             ("catalogue", "geo.search", "geo.calculate", "wikidata", "tables.read", "tables.edit", "charts", "globe", "geo.background", "jobs.read",
              "navigation"),
             grants=frozenset({SAVE_TABLES})),
@@ -109,8 +109,8 @@ def names(value: Any, where: str, known: Mapping[str, Any] | frozenset[str], sta
     return tuple(dict.fromkeys(value))
 
 
-FIELDS = ("instructions", "model", "thinking", "max_steps", "max_tokens", "tool_groups", "tools", "exclude_tools", "grants", "operations")
-# What only an agent of the user has.
+FIELDS = ("title", "about", "instructions", "model", "thinking", "max_steps", "max_tokens", "tool_groups", "tools", "exclude_tools", "grants", "operations")
+# What an agent of the user keeps when it is reset. Only it has based_on.
 OWN_FIELDS = ("title", "about", "based_on")
 
 
@@ -121,13 +121,18 @@ def one_line(value: Any, where: str, most: int) -> str:
     return text
 
 
+def name_of(value: Any, where: str) -> str:
+    title = one_line(value, f"{where}.title", MOST_TITLE)
+    if not title or title.isdigit():
+        raise AppError(f"{where}.title must be a name, and not only a number.")
+    return title
+
+
 def own_agent(name: Any, settings: Any, where: str) -> Agent:
     """An agent of the user, before its other settings: the built-in one that it is based on, with its own name."""
     if not isinstance(name, str) or not OWN_ID.fullmatch(name):
         raise AppError(f"{where}: the ID of an agent has small letters, digits and -, and starts with a letter, such as my-maps.")
-    title = one_line(settings["title"], f"{where}.title", MOST_TITLE)
-    if not title or title.isdigit():
-        raise AppError(f"{where}.title must be a name, and not only a number.")
+    title = name_of(settings["title"], where)
     base = settings.get("based_on")
     base = GENERAL if base is None else base
     if not isinstance(base, str) or base not in BUILT_IN:
@@ -149,12 +154,16 @@ def changed_agent(base: Agent, settings: Any, where: str) -> Agent:
         return base
     if not isinstance(settings, dict):
         raise AppError(f"{where} must have settings, such as model: chat.")
-    fields = (*OWN_FIELDS, *FIELDS) if base.based_on else FIELDS
+    fields = ("based_on", *FIELDS) if base.based_on else FIELDS
     unknown = [name for name in settings if name not in fields]
     if unknown:
         raise AppError(f"{where}.{unknown[0]} is not a setting. Use {', '.join(fields)}.")
     given = {name: value for name, value in settings.items() if value is not None and name in FIELDS}
     changes: dict[str, Any] = {}
+    if "title" in given:
+        changes["title"] = name_of(given["title"], where)
+    if "about" in given:
+        changes["about"] = one_line(given["about"], f"{where}.about", MOST_ABOUT)
     if "instructions" in given:
         text = given["instructions"]
         if not isinstance(text, str) or len(text) > MOST_INSTRUCTIONS:
@@ -197,7 +206,7 @@ def changed_agent(base: Agent, settings: Any, where: str) -> Agent:
             users = [tool for tool, about in TOOLS.items() if name in about.grants.values()]
             if not set(users) & set(mine):
                 raise AppError(f"{where}.grants: {name} needs the tool {' or '.join(users)}, which this agent doesn't have.")
-    return replace(base, **changes, changed=frozenset(given))
+    return replace(base, **changes, changed=frozenset(given) - (set(OWN_FIELDS) if base.based_on else set()))
 
 
 def parse(document: Mapping[str, Any]) -> Agents:
@@ -216,23 +225,31 @@ def parse(document: Mapping[str, Any]) -> Agents:
             continue
         if not isinstance(own, dict) or own.get("title") is None:
             raise AppError(f"{file}: there is no agent {name}. The agents are {', '.join(BUILT_IN)}. One of your own needs a title.")
-        agent = own_agent(name, own, f"{file}: agents.{name}")
-        # /agents takes an ID or a title, so that each must mean one agent.
-        called = {name, agent.title.casefold()}
-        for other in bases.values():
-            if called & {other.id, other.title.casefold()}:
-                raise AppError(f"{file}: agents.{name}: there is already an agent {other.title}. Give it another name.")
-        bases[name] = agent
+        bases[name] = own_agent(name, own, f"{file}: agents.{name}")
     default = document.get("default", GENERAL)
     if not isinstance(default, str) or default not in bases:
         raise AppError(f"{file}: default must be one of {', '.join(bases)}.")
-    return Agents(default, MappingProxyType({
-        name: changed_agent(agent, settings.get(name), f"{file}: agents.{name}") for name, agent in bases.items()
-    }))
+    found = {name: changed_agent(agent, settings.get(name), f"{file}: agents.{name}") for name, agent in bases.items()}
+    # /agents takes an ID or a title, so that each must mean one agent.
+    called: dict[str, str] = {}
+    for name, agent in found.items():
+        for word in (name, agent.title.casefold()):
+            other = called.setdefault(word, name)
+            if other != name:
+                raise AppError(f"{file}: agents.{name}: there is already an agent {found[other].title}, with the ID {other}. Give it another name.")
+    return Agents(default, MappingProxyType(found))
 
 
 def read() -> Agents:
     return parse(read_yaml(paths.agents_file())[1])
+
+
+def title_of(name: str) -> str:
+    """What the user calls a built-in agent. A mistake in agents.yaml is no reason not to show a job."""
+    try:
+        return read().agents[name].title
+    except AppError:
+        return BUILT_IN[name].title
 
 
 def read_all() -> tuple[Agents, dict[str, Any], str]:
@@ -273,8 +290,9 @@ def add(settings: Any, revision: Any, write: bool = True) -> Agent:
         start = start if start[:1].isalpha() else f"agent-{start}".strip("-")
         taken = {*known, *(agent.title.casefold() for agent in known.values())}
         # A title that is there already is an error of parse, and not another number.
-        if " ".join(title.split()).casefold() in taken:
-            raise AppError(f"There is already an agent {' '.join(title.split())}. Give it another name.")
+        for other in known.values():
+            if " ".join(title.split()).casefold() in (other.id, other.title.casefold()):
+                raise AppError(f"There is already an agent {other.title}, with the ID {other.id}. Give it another name.")
         name = next(each for each in (start, *(f"{start}-{number}" for number in range(2, len(taken) + 3))) if each not in taken)
         entries = entries_of(document)
         entries[name] = {key: value for key, value in settings.items() if value is not None}

@@ -40,7 +40,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/prompts/common.v1.md` | What every agent is told. A line that starts with names of tools in brackets is only for who has them |
 | `src/backend/earth_explorer/prompts/general.v1.md` | The prompt of General |
 | `src/backend/earth_explorer/prompts/documents.v1.md` | The prompt of Documents |
-| `src/backend/earth_explorer/prompts/geo.v1.md` | The prompt of Geo |
+| `src/backend/earth_explorer/prompts/geo.v1.md` | The prompt of Maps |
 | `src/backend/earth_explorer/turns.py` | What the next request gets of the earlier questions: every step, only the answer, or nothing |
 | `src/backend/earth_explorer/tools.py` | The tools for chat models |
 | `src/backend/earth_explorer/trace.py` | Reports the requests to services, for the session log |
@@ -200,7 +200,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/scripts/check-classes.py` | By hand: the classes of made-up pictures and the types of made-up documents by a model server of yours, compared with what they are, and one document with one agent and with eight |
 | `src/scripts/check-doclang.py` | By hand: compares how two versions of the app or of its packages read every document of a library |
 | `src/scripts/check-agents.py` | By hand: 50 agents on 4 threads with a model server of yours and made-up questions, fewer agents while they run, Stop and Resume |
-| `src/scripts/check-agent-profiles.py` | By hand: asks General, Documents and Geo the same questions about made-up data with a model of yours, and counts requests, tokens and results |
+| `src/scripts/check-agent-profiles.py` | By hand: asks General, Documents and Maps the same questions about made-up data with a model of yours, and counts requests, tokens and results |
 | `src/scripts/fetch-doclang-viewer.sh` | Fetches the DocLang viewer at a fixed commit into `vendor/` |
 | `src/scripts/move-legacy-data.sh` | Moves data from before 25 December 2026 aside (see [data.md](data.md)) |
 

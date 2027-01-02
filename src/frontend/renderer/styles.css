@@ -2835,6 +2835,133 @@ code.row-id {
   font-size: 0.84rem;
 }
 
+/* The card of an agent: as its form, to read. */
+.agent-card {
+  gap: 1rem;
+}
+
+.agent-card p,
+.agent-card ul,
+.agent-card dl,
+.agent-card dd,
+.agent-card h4 {
+  margin: 0;
+}
+
+/* The buttons go below the name when there is no room beside it. */
+#agents-view .detail-bar {
+  flex-wrap: wrap;
+}
+
+#agents-view .detail-heading {
+  flex-basis: 9rem;
+}
+
+#agents-view .detail-origin {
+  white-space: normal;
+}
+
+.agent-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.agent-label {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.15rem 0.65rem;
+  color: var(--accent);
+  font-size: 0.78rem;
+}
+
+.agent-card h4,
+.agent-card dt,
+.agent-card summary {
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: normal;
+}
+
+.agent-instructions p,
+.agent-fact {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0a1a32;
+  padding: 0.55rem 0.75rem;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.agent-instructions p {
+  margin-top: 0.25rem;
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.agent-instructions p.empty {
+  color: var(--muted);
+}
+
+.agent-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: 0.6rem;
+}
+
+.agent-marks {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.45rem 1rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.86rem;
+}
+
+.agent-card details .agent-marks {
+  margin-top: 0.6rem;
+}
+
+.agent-mark {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.agent-mark.off {
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.agent-none {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.agent-sign {
+  flex: none;
+  width: 1rem;
+  color: var(--accent);
+  font-weight: 700;
+  text-align: center;
+}
+
+.agent-mark.off .agent-sign {
+  color: inherit;
+}
+
+.agent-mark.blocked .agent-sign {
+  color: #ffc46b;
+}
+
+.agent-note {
+  display: block;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
 .agent-form details label {
   grid-template-columns: 1fr 12rem;
   align-items: center;

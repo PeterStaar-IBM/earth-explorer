@@ -291,7 +291,7 @@ class AgentTaskJobs:
         if not executor:
             raise AppError("This version of Earth Explorer doesn't have this task.")
         if reason := agent_tasks.why_not(executor, request, self.box, None):
-            raise AppError(f"{agents.BUILT_IN[executor.agent].title} can't do this now. {reason}")
+            raise AppError(f"{agents.title_of(executor.agent)} can't do this now. {reason}")
         named = "_v" in (request["table"] or "")
         number = before["number"] if before and named else None
         if before and not named:
@@ -683,7 +683,7 @@ class AgentTaskJobs:
             "Makes one new table: the region, name, position, link and source of each place. It changes nothing else, and your view stays where it is.",
         ]
         if others:
-            lines.insert(1, " ".join(f"{agents.BUILT_IN[each.agent].title} would do it in another way. {each.about}" for each in others))
+            lines.insert(1, " ".join(f"{agents.title_of(each.agent)} would do it in another way. {each.about}" for each in others))
         return {
             "lines": lines, **about, "stale": stale, "blocked": blocked, "operation": row["task"], "title": task.title if task else row["task"],
             "agent": {"id": row["executor"], "title": profile["title"], "chosen": row["chosen"]}, "limits": limits,

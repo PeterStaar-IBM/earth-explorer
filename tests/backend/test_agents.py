@@ -71,7 +71,7 @@ class AgentsTest(unittest.TestCase):
             "agents: [geo]": "agents must have the settings",
             "agents: {maps: {}}": "no agent maps. The agents are general, documents, geo",
             "agents: {geo: fast}": "agents.geo must have settings",
-            "agents: {geo: {prompt: x}}": "agents.geo.prompt is not a setting. Use instructions",
+            "agents: {geo: {prompt: x}}": "agents.geo.prompt is not a setting. Use title, about, instructions",
             "agents: {geo: {tool_groups: [maps]}}": "agents.geo.tool_groups: there is no maps. Choose from \\*, catalogue",
             "agents: {geo: {tool_groups: globe}}": "agents.geo.tool_groups must be a list",
             "agents: {geo: {tools: [fly]}}": "agents.geo.tools: there is no fly",
@@ -86,8 +86,8 @@ class AgentsTest(unittest.TestCase):
         }.items():
             with self.subTest(text[:60]), self.assertRaisesRegex(AppError, expected):
                 self.read(text)
-        with self.assertRaisesRegex(AppError, "There is no agent Maps"):
-            agents.Agents().find("Maps")
+        with self.assertRaisesRegex(AppError, "There is no agent Atlas"):
+            agents.Agents().find("Atlas")
 
     def test_the_example_is_valid(self):
         found = agents.parse(read_yaml(ROOT / "docs" / "config" / "agents.example.yaml")[1])
@@ -147,9 +147,9 @@ class AgentsTest(unittest.TestCase):
     # Agents of the user
 
     def test_an_own_agent_starts_from_a_built_in_one(self):
-        found = self.read("default: maps\nagents:\n  maps: {title: My maps, based_on: geo, max_steps: 5, tools: [search_web]}\n  plain: {title: Plain}\n")
-        mine, geo = found.agents["maps"], agents.BUILT_IN["geo"]
-        self.assertEqual((found.default, list(found.agents)), ("maps", ["general", "documents", "geo", "maps", "plain"]))
+        found = self.read("default: atlas\nagents:\n  atlas: {title: My maps, based_on: geo, max_steps: 5, tools: [search_web]}\n  plain: {title: Plain}\n")
+        mine, geo = found.agents["atlas"], agents.BUILT_IN["geo"]
+        self.assertEqual((found.default, list(found.agents)), ("atlas", ["general", "documents", "geo", "atlas", "plain"]))
         self.assertEqual((mine.title, mine.about, mine.prompt, mine.based_on, mine.max_steps), ("My maps", "", geo.prompt, "geo", 5))
         self.assertEqual(mine.changed, {"max_steps", "tools"})
         self.assertEqual(set(mine.grant.tools(tools.TOOLS)) - set(geo.grant.tools(tools.TOOLS)), {"search_web"})
@@ -163,21 +163,39 @@ class AgentsTest(unittest.TestCase):
             "agents: {maps: {title: '12'}}": "agents.maps.title must be a name",
             "agents: {maps: {title: '  '}}": "agents.maps.title must be a name",
             f"agents: {{maps: {{title: {'x' * 41}}}}}": "at most 40 characters",
-            "agents: {maps: {title: Mine, based_on: other}, other: {title: Other}}": "based_on must be one of general, documents, geo",
-            "agents: {maps: {title: GEO}}": "already an agent Geo",
-            "agents: {maps: {title: Mine}, other: {title: maps}}": "already an agent Mine",
-            "agents: {maps: {title: Mine, prompt: x}}": "maps.prompt is not a setting. Use title, about, based_on",
-            "agents: {geo: {title: Mine}}": "geo.title is not a setting",
+            "agents: {atlas: {title: Mine, based_on: other}, other: {title: Other}}": "based_on must be one of general, documents, geo",
+            "agents: {maps: {title: GEO}}": "already an agent Maps, with the ID geo",
+            "agents: {atlas: {title: Mine}, other: {title: atlas}}": "already an agent Mine",
+            "agents: {atlas: {title: Mine, prompt: x}}": "atlas.prompt is not a setting. Use based_on, title, about",
+            "agents: {geo: {based_on: general}}": "geo.based_on is not a setting",
+            "agents: {geo: {title: '3'}}": "geo.title must be a name",
+            "agents: {geo: {title: Documents}}": "geo: there is already an agent Documents",
+            "agents: {geo: {title: Atlas}, atlas: {title: Mine}}": "atlas: there is already an agent Atlas, with the ID geo",
         }.items():
             with self.subTest(text[:60]), self.assertRaisesRegex(AppError, expected):
                 self.read(text)
+
+    def test_a_built_in_agent_can_have_another_name(self):
+        changed = agents.change("geo", {"title": " Map  guide ", "about": "Finds places."}, self.revision())
+        self.assertEqual((changed.id, changed.title, changed.about, changed.changed), ("geo", "Map guide", "Finds places.", {"title", "about"}))
+        self.assertEqual((agents.title_of("geo"), agents.title_of("general")), ("Map guide", "General"))
+        with self.assertRaisesRegex(AppError, "already an agent Map guide"):
+            agents.add({"title": "map guide"}, self.revision())
+        # The ID is still of this agent: sessions have it.
+        with self.assertRaisesRegex(AppError, "already an agent Map guide, with the ID geo"):
+            agents.add({"title": "Geo"}, self.revision())
+        agents.change("geo", {"title": None}, self.revision())
+        self.assertEqual(agents.read().agents["geo"].changed, {"about"})
+        self.assertEqual(agents.change("geo", None, self.revision()), agents.BUILT_IN["geo"])
+        self.file.write_text("agents: 3")
+        self.assertEqual(agents.title_of("geo"), "Maps")
 
     def test_an_own_agent_is_added_changed_reset_and_removed(self):
         self.file.write_text("# Mine\nagents:\n  geo:\n    max_steps: 5  # few\n")
         before = self.file.read_text()
         self.assertEqual(agents.add({"title": "Looked at"}, None, write=False).id, "looked-at")
         for settings, revision, expected in (({"title": "Late"}, "old", "changed since you opened"), ({"title": " "}, self.revision(), "a name"),
-                                             ({"title": "geo"}, self.revision(), "already an agent geo"), (None, self.revision(), "Give the settings"),
+                                             ({"title": "geo"}, self.revision(), "already an agent Maps"), (None, self.revision(), "Give the settings"),
                                              ({"title": "Steps", "max_steps": 0}, self.revision(), "max_steps")):
             with self.subTest(settings), self.assertRaisesRegex(AppError, expected):
                 agents.add(settings, revision)
@@ -227,6 +245,10 @@ class AgentsTest(unittest.TestCase):
         reasons = {tool["name"]: tool["reason"] for tool in documents["tools"]}
         self.assertIsNone(reasons["read_document"])
         self.assertIn("agent", reasons["show_markers"])
+        self.assertEqual({tool["name"] for tool in documents["tools"] if tool["granted"]}, set(agents.BUILT_IN["documents"].grant.tools(tools.TOOLS)))
+        # The card shows each tool in a group, and each choice with the tools that it is for.
+        self.assertEqual({name for group in found["groups"] for name in group["tools"]}, set(tools.TOOLS))
+        self.assertTrue(all(each["tools"] for each in found["grants"] + found["operations"]))
         [query] = [tool for tool in documents["tools"] if tool["name"] == "query_tables"]
         self.assertEqual(query["withheld"], ["replaces", "save_as"])
         # Without a chat model the settings are still there.
