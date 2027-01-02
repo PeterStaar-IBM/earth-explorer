@@ -35,11 +35,12 @@ Good to know:
 
 An agent is who answers in a session, with its own instructions and tools:
 
-- **General** can use nearly everything, and asks the two mappers for the rest. It answers in new sessions.
+- **General** can use nearly everything, and asks the two mappers and the materials expert for the rest. It answers in new sessions.
 - **Documents** reads, compares and analyzes your documents, and cites them. It has no web and no maps.
 - **Maps** finds places and things on the map, measures, and shows results on the globe.
 - **Geographic mapper** finds out where a map or a cross-section in a document is on Earth, adds a table with the locations to that picture, and shows them on the globe.
 - **Chart mapper** turns a line, scatter, bar or pie chart in a document into a table with its numbers, and adds it to that picture.
+- **Materials expert** is a chemist and a solid-state physicist: it finds the materials in a document, with their properties, compositions and how they are made, reads drawn molecules, and saves all of it in the document.
 
 Type `/agents` to see them, or `/agents maps`, a part of a name or a number to use one in this session, from your next question. An answer that is being written goes on with its own agent. Each session keeps its agent, also after a restart. The line below the name of the session says who answers, and with which model; click the agent to open the list.
 
@@ -54,7 +55,7 @@ Open an agent to see its instructions, model, limits and tools on one card. **âœ
 
 #### Agents that ask each other
 
-An agent can ask other agents while it answers. Open it in `/agents`, click **Edit**, and choose them in **May ask these agents**. Several agents can ask the same one, and one agent can ask several. At first only General and Documents may ask others: the two mappers.
+An agent can ask other agents while it answers. Open it in `/agents`, click **Edit**, and choose them in **May ask these agents**. Several agents can ask the same one, and one agent can ask several. At first only General and Documents may ask others: the two mappers and the materials expert.
 
 For example, let Documents ask Maps. Then ask Documents "which of the fields in this report are within 50 km of Bergen?": it reads the report, asks Maps about the distances, and answers you. The chat shows each question to another agent as a step, with what that agent used and answered. The **description** of an agent tells the others when to ask it, so write there what it is for.
 
@@ -72,6 +73,23 @@ Ask General or Documents, such as "where are Areas 1 and 2 of the location map i
 - **The table is saved in the picture,** in a new version of the document, without a button. Open the picture in the Library to see it, with **Show on the globe** for places. The earlier version stays.
 - **It is measured, and not certain.** Places come with an uncertainty in km, and `approximate` means that nothing was left to check them with. The numbers of a chart are as exact as its pixels. How it works is in [tools.md](tools.md#maps-and-charts-in-documents).
 - Without numbers at the edges, two known places, or one with a scale and north, a map can't be placed. Then you hear what is missing. You can help: "the dot at the top left is Hail".
+
+#### Materials in documents
+
+Ask General or Documents, such as "which materials are in this paper, and what are their band gaps?", "read the structure in Figure 2 as SMILES" or "how was the polymer in section 2 made?". It asks the materials expert, or you use it yourself with `/agents materials-expert`. It finds:
+
+- **Materials:** organic and inorganic compounds, polymers, alloys, minerals and so on, with every place where each is mentioned.
+- **Drawn molecules,** as SMILES. A structure with an R is a Markush structure: its backbone is saved, with the open places. The model must see images for it.
+- **Values,** such as a band gap or a yield strength, with their conditions. They stay as the document writes them, in its units.
+- **Compositions,** such as the elements of an alloy, and **formulations:** ingredients, amounts and steps.
+
+What it finds is saved in the document, in a new version, without a button. Open the document in the Library and click **materials** to see it. Say "save them as a table" to compare several documents.
+
+- **Each name, number and quote must be in the document,** or it is refused. Whether a number belongs to the right material is still up to the model, so check what matters: hover over a value to see its words.
+- **A molecule that was read from a picture can be wrong.** The model compares a drawing of its SMILES with the picture, and looks for it in PubChem. Large structures, and those with metals, go wrong most often.
+- A long document takes many steps. Ask for some pages or some materials at a time, or for more when it stops. What was saved stays, and more is added to it.
+- Names, formulas and SMILES are sent to PubChem and the databases of crystals. See [services.md](services.md#databases-of-molecules-and-crystals).
+- When you convert the document again, the new version has no materials. The earlier one keeps them.
 
 **Earlier questions stay where they were answered until you say otherwise.** When the next answer comes from another server, because you chose another model or the agent has its own, the chat asks once if your earlier questions may go there. To a model on this computer they may always go.
 

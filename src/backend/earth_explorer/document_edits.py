@@ -143,10 +143,44 @@ def publish(assets: Any, library: Any, asset_id: str, base: int, edits: list[Edi
             result.refused += [(each, reason, None) for each, reason in alone]
         if not todo:
             return result
-        if number := write(assets, asset_id, parent, origin, path, index, row["title"], todo, made_by, job_no, job_item, check):
+        changes = [(each.kind, each.number, *(None if value is None else str(value) for value in (each.before, each.after))) for each in todo]
+        if number := write(assets, asset_id, parent, origin, row["title"], lambda target: archive_editor.edit(path, target, index, todo),
+                           changes, made_by, job_no, job_item, check):
             result.number = number
             result.done += todo
             return result
+    raise AppError("Other versions of this document were saved again and again. Nothing was changed. Try again.")
+
+
+# The kind of a change of the annotations, in document_edit_changes. Its number is always 1.
+ANNOTATIONS = "annotations"
+
+
+def annotate(assets: Any, library: Any, asset_id: str, change: Callable[[Path, Any], tuple[dict[str, list[dict[str, Any]]], str | None, str] | None],
+             made_by: str, effect: str) -> int | None:
+    """Saves other annotations of the latest version (materials.py) as a new one. change gets its file and its index, and gives
+    all rows, and what there was and is, in short. It is asked again when another version was saved meanwhile. None: nothing changed."""
+    for _ in range(TRIES):
+        if saved := assets.saved_by(effect):
+            return saved[1]["number"]
+        with assets.catalogue.reading() as db:
+            row = db.execute(
+                "SELECT a.current_number, v.title, v.folder, f.name, f.sha256 FROM assets a JOIN versions v ON v.asset_id = a.asset_id "
+                "AND v.number = a.current_number JOIN files f ON f.asset_id = v.asset_id AND f.number = v.number AND f.role = 'document' "
+                "WHERE a.asset_id = ? AND a.state = 'live'", (asset_id,)).fetchone()
+            if not row:
+                raise AppError("The document is in the trash.")
+            origin = origin_of(db, asset_id, row["current_number"])
+        path = assets.home / row["folder"] / row["name"]
+        if document_index.file_digest(path) != row["sha256"]:
+            raise AppError("The file of this document is not the one that was saved in the library.")
+        found = change(path, library.index(path))
+        if found is None:
+            return None
+        rows, before, after = found
+        if number := write(assets, asset_id, row["current_number"], origin, row["title"], lambda target: archive_editor.annotate(path, target, rows),
+                           [(ANNOTATIONS, 1, before, after)], made_by, None, effect):
+            return number
     raise AppError("Other versions of this document were saved again and again. Nothing was changed. Try again.")
 
 
@@ -176,9 +210,10 @@ def whole_tree(index: Any, edits: list[Edit]) -> tuple[list[Edit], list[tuple[Ed
                                              "Accept the changes of the headings around it too."))
 
 
-def write(assets: Any, asset_id: str, parent: int, origin: int, path: Path, index: Any, title: str, edits: list[Edit], made_by: str,
-          job_no: int | None, job_item: str, check: Callable[[sqlite3.Connection], None] | None = None) -> int | None:
-    """Writes the file and saves it, if parent is still the current version then. Returns the new number, or None."""
+def write(assets: Any, asset_id: str, parent: int, origin: int, title: str, make: Callable[[Path], None], changes: list[tuple[str, int, str | None, str | None]],
+          made_by: str, job_no: int | None, job_item: str, check: Callable[[sqlite3.Connection], None] | None = None) -> int | None:
+    """Has make write the file, and saves it, if parent is still the current version then. changes: the kind, the number, and
+    what was there before and after. Returns the new number, or None."""
     staged = assets.stage_document()
 
     def move_in(folder: Path) -> dict[str, Any]:
@@ -196,10 +231,10 @@ def write(assets: Any, asset_id: str, parent: int, origin: int, path: Path, inde
                    (number, asset_id, parent))
         db.execute("INSERT INTO document_edits VALUES (?, ?, ?, ?, ?, ?)", (asset_id, number, parent, origin, made_by, job_no))
         db.executemany("INSERT INTO document_edit_changes VALUES (?, ?, ?, ?, ?, ?)",
-                       [(asset_id, number, each.kind, each.number, *(None if value is None else str(value) for value in (each.before, each.after))) for each in edits])
+                       [(asset_id, number, *each) for each in changes])
 
     try:
-        archive_editor.edit(path, staged / "document.dclx", index, edits)
+        make(staged / "document.dclx")
         with assets.lock:
             with assets.catalogue.reading() as db:
                 current = db.execute("SELECT current_number FROM assets WHERE asset_id = ? AND state = 'live'", (asset_id,)).fetchone()

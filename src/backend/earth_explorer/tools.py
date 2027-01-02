@@ -373,6 +373,14 @@ class Toolbox:
                     else f"picture {values['picture']}" if values.get("picture") is not None
                     else f"“{values['find']}”" if values.get("find") else f"part {values.get('part') or 1}")
             details = f"{what} of {self.document_title(str(values.get('document') or ''))}"
+        elif name == "check_molecule":
+            details = str(values.get("smiles") or f"PubChem {values.get('pubchem_cid')}")
+        elif name in ("save_materials", "read_materials"):
+            details = self.document_title(str(values.get("document") or ""))
+        elif name == "search_pubchem":
+            details = next((str(values[given]) for given in ("name", "smiles", "inchikey", "formula", "cid") if values.get(given)), "")
+        elif name == "search_crystals":
+            details = str(values.get("formula") or "-".join(text_list(values.get("elements"))))
         elif name in ("locate_map", "show_picture_places", "read_chart"):
             details = f"picture {values.get('picture')} of {self.document_title(str(values.get('document') or ''))}"
         elif name == "edit_table":
@@ -2591,11 +2599,41 @@ async def read_chart(box: Toolbox, arguments: dict[str, Any], notify: Notify, qu
     return await picture_tools.read_chart(box, arguments, notify, question, call_id)
 
 
+async def check_molecule(box: Toolbox, arguments: dict[str, Any], notify: Notify, question: Question | None, call_id: str | None) -> Outcome:
+    from earth_explorer import material_tools  # It needs the tools.
+
+    return await material_tools.check_molecule(box, arguments, notify, question, call_id)
+
+
+async def save_materials(box: Toolbox, arguments: dict[str, Any], notify: Notify, question: Question | None, call_id: str | None) -> Outcome:
+    from earth_explorer import material_tools
+
+    return await material_tools.save_materials(box, arguments, notify, question, call_id)
+
+
+async def read_materials(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    from earth_explorer import material_tools
+
+    return await material_tools.read_materials(box, arguments, notify)
+
+
+async def search_pubchem(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    from earth_explorer import material_databases
+
+    return await material_databases.search_pubchem(box, arguments, notify)
+
+
+async def search_crystals(box: Toolbox, arguments: dict[str, Any], notify: Notify) -> Outcome:
+    from earth_explorer import material_databases
+
+    return await material_databases.search_crystals(box, arguments, notify)
+
+
 PIXEL = {"type": "array", "items": {"type": "number"}, "description": "[x, y] from the top left corner of the image, y down"}
 BOX = {"type": "array", "items": {"type": "number"}}
 
 
-def objects_of(description: str, required: tuple[str, ...], properties: dict[str, Any]) -> dict[str, Any]:
+def objects_of(description: Text, required: tuple[str, ...], properties: dict[str, Any]) -> dict[str, Any]:
     return {"type": "array", "description": description, "items": {"type": "object", "required": list(required), "properties": properties}}
 
 
@@ -2624,6 +2662,30 @@ AXIS = {
         }),
     },
 }
+
+# A molecule, as it is or by its number in PubChem.
+MOLECULE = {
+    "smiles": {"type": "string"},
+    "pubchem_cid": {"type": "string", "description": "Instead of smiles: a compound that was looked up. For a large molecule always use this, as a long SMILES can't be copied without mistakes"},
+    "open_place": {"type": "object", "description": "To make an R in that compound, for a Markush structure",
+                   "properties": {"on": {"type": "string", "description": "The element of the only atom that R is on, such as Co"},
+                                  "instead_of": {"type": "string", "description": "The group that R takes the place of, as SMILES, such as C#N"}}},
+}
+# Where a document says something.
+SAID = {
+    "place": {"type": "string", "description": "The handle of the element or the cell that says it, from the text of the document, such as e12 or e40:r3c2. Or that of the heading above it"},
+    "text": {"type": "string", "description": "The exact words there, short, such as 'band gap of 3.2 eV'"},
+}
+MUCH = {
+    "value": {"type": "number", "description": "As the document has it, in its unit. It must be in text"},
+    "to": {"type": "number", "description": "The other end of a range"},
+    "value_text": {"type": "string", "description": "Instead of value, when it is no number, such as 'n-type' or 'trace'"},
+    "qualifier": {"type": "string", "enum": ["about", "at_least", "at_most", "above", "below"]},
+    "unit": {"type": "string", "description": "As printed, such as eV, MPa, wt%, mol% or mL"},
+}
+CONFIDENCE = {"confidence": {"type": "number", "description": "0 to 1, when you are not sure"}}
+CONDITIONS = {"type": "array", "items": {"type": "string"}, "description": "Each as the document says it, such as '300 K', 'in N2', 'for 2 h' or 'by XRD'"}
+MATERIAL_NAME = {"type": "string", "description": "The name or a synonym of a material in materials, or of one that was saved before"}
 
 
 PLACE_SEARCH = ("nominatim", "open_meteo")
@@ -3055,6 +3117,95 @@ TOOLS = {tool.name: tool for tool in (
         },
         ("document", "picture", "type", "series"), (), read_chart,
         effect="saves", grants={"save_as": SAVE_TABLES}, asks=True,
+    ),
+    Tool(
+        "check_molecule", "Check molecule", "Checks the SMILES of a molecule, and draws it next to the picture that it was read from.",
+        "Check a SMILES: whether it is a possible molecule, and its formula, weight and InChIKey. With document and picture, returns an image of the picture next to a "
+        "drawing of the SMILES, to compare them. An open place, such as R, is * in SMILES, and can have its name: *c1ccccc1 |$R1;;;;;;$|, with one field for each atom.",
+        {
+            **MOLECULE,
+            "document": {"type": "string", "description": "The document_id"},
+            "picture": {"type": "integer", "description": "The number of the picture with the molecule"},
+            "area": {**BOX, "description": "[left, top, right, bottom] of this molecule in the picture, when it has more than one"},
+            "image_size": MEASURED_PICTURE["image_size"],
+        },
+        (), (), check_molecule,
+        effect="reads", asks=True,
+    ),
+    Tool(
+        "search_pubchem", "Search PubChem", "Looks up a molecule by its name, SMILES, InChIKey or formula.",
+        "Look up a molecule in PubChem. Give one of name, smiles, inchikey, formula or cid. Returns the compounds with their CID, names, formula, weight, SMILES and InChIKey.",
+        {
+            "name": {"type": "string", "description": "A name, a trade name or a CAS number"}, "smiles": {"type": "string", "description": "Without open places"},
+            "inchikey": {"type": "string"}, "formula": {"type": "string", "description": "Such as C9H8O4. It gives 10 of the compounds that have it"}, "cid": {"type": "integer"},
+        },
+        (), (("pubchem",),), search_pubchem,
+        effect="reads",
+    ),
+    Tool(
+        "search_crystals", "Search crystals", "Looks up crystal structures by their formula or elements in databases of materials.",
+        "Look up crystals in the Open Materials Database, the Materials Project or OQMD. Give a formula, or all the elements of a compound. Returns their ids, unit cells in Å "
+        "and, where the database has them, the space group, the calculated band gap and how stable they are.",
+        {
+            "formula": {"type": "string", "description": "With whole numbers, such as TiO2 or Ca(OH)2"},
+            "elements": {"type": "array", "items": {"type": "string"}, "description": "All elements of it, such as ['Ti', 'Al', 'V']"},
+            "database": {"type": "string", "enum": ["open_materials_database", "materials_project", "oqmd"],
+                         "description": "Without it, the Open Materials Database. oqmd has band gaps and space groups, and materials_project how stable a crystal is"},
+        },
+        (), (("open_materials_database", "materials_project", "oqmd"),), search_crystals,
+        effect="reads",
+    ),
+    Tool(
+        "save_materials", "Save materials", "Saves the materials in a document with their properties, compositions and how they are made.",
+        "Save what a document says about materials in the document itself, as a new version: the materials with where they are mentioned, their measured values, what they "
+        "are made of, and how they are made. It adds to what was saved before. Each place, text and number is looked up in the document, and what is not there is refused. "
+        "Other mentions of each name are found by the app. Each call makes a new version of the document, so give much in one call.",
+        {
+            "document": {"type": "string", "description": "The document_id"},
+            "materials": objects_of("The materials", ("name", "kind"), {
+                "name": {"type": "string", "description": "As the document has it most often"},
+                "kind": {"type": "string", "enum": ["element", "compound", "polymer", "alloy", "mineral", "ceramic", "glass", "composite", "mixture", "solution", "markush", "other"]},
+                "class": {"type": "string", "enum": ["organic", "inorganic", "hybrid"]},
+                "synonyms": {"type": "array", "items": {"type": "string"}, "description": "Other names, abbreviations and labels in this document"},
+                "identifiers": {"type": "object", "description": "Only what is in the document, was read from a picture or was looked up. Never from memory", "properties": {
+                    "formula": {"type": "string"}, "smiles": {"type": "string"}, "pubchem_cid": {"type": "string"}, "cas": {"type": "string"},
+                    "crystal_id": {"type": "string", "description": "From a database of crystals, such as mp-2657"}, "grade": {"type": "string", "description": "Such as AISI 316L"}}},
+                "mentions": objects_of("One place for each way of writing it", ("place", "text"), {
+                    "place": SAID["place"], "text": {"type": "string", "description": "Only the name of the material, as it is there"}}),
+                "structures": objects_of(("Pictures that draw this molecule, each with smiles, or pubchem_cid and open_place.", When("check_molecule", "Check it with check_molecule before.")),
+                                         ("picture",), {"picture": {"type": "integer"}, **MOLECULE}),
+                "components": objects_of("What it is made of, such as the elements of an alloy", ("material",), {
+                    "material": {"type": "string", "description": "A symbol such as Al, or a material in materials"}, **MUCH,
+                    "balance": {"type": "boolean", "description": "True for the one that is the rest"}, "role": {"type": "string", "description": "Such as dopant or matrix"}, **SAID}),
+                "values": {"type": "array", "items": {"type": "object"}, "description": "Its values, as in values below but without material. Or give them there"},
+                "composition_from": {"type": "object", "properties": SAID, "description": "For components without a place of their own: the place that has all of them"},
+                **CONFIDENCE,
+            }),
+            "values": objects_of("The measured or calculated properties", ("material", "property", "place", "text"), {
+                "material": MATERIAL_NAME, "property": {"type": "string", "description": "In lower case, such as 'band gap' or 'yield strength'"}, **MUCH, "conditions": CONDITIONS, **SAID, **CONFIDENCE,
+            }),
+            "formulations": objects_of("How something is made", ("name", "place", "text"), {
+                "name": {"type": "string", "description": "Such as 'Synthesis of PANI by oxidative polymerization'"}, **SAID, "produces": MATERIAL_NAME,
+                "ingredients": objects_of("What goes in", ("material",), {"material": MATERIAL_NAME, **MUCH, "role": {"type": "string", "description": "Such as monomer, catalyst, solvent or filler"}, **SAID}),
+                "steps": objects_of("In order", ("step", "place", "text"), {"step": {"type": "string", "description": "Short, such as 'Stir at room temperature'"}, "conditions": CONDITIONS, **SAID}),
+                **CONFIDENCE,
+            }),
+            "remove": {"type": "array", "items": {"type": "string"}, "description": "Names of saved materials or formulations that are wrong, to take out before the rest is added"},
+        },
+        ("document",), (), save_materials,
+        effect="saves", asks=True,
+    ),
+    Tool(
+        "read_materials", "Read materials", "Shows the materials that were found in a document, with their values and how they are made.",
+        ("Read the catalogue of materials that is saved in a document: names, identifiers, values, compositions and formulations, each with its place.",
+         When("save_materials", "It is made with save_materials."), When(("query_tables", "read_materials.save_as"), "To compare several documents, save each as a table, and query those.")),
+        {
+            "document": {"type": "string", "description": "The document_id"}, "name": {"type": "string", "description": "Only those with this in their name, synonyms or identifiers"},
+            "start": {"type": "integer", "description": "To go on in a long list"},
+            "save_as": {"type": "string", "description": "A name, to save it as a table too, with one row for each value and component, when the user asks for one"},
+        },
+        ("document",), (), read_materials,
+        effect="saves", grants={"save_as": SAVE_TABLES},
     ),
     Tool(
         "edit_document_metadata", "Edit document metadata",

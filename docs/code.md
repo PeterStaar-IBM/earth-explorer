@@ -43,6 +43,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/prompts/geo.v1.md` | The prompt of Maps |
 | `src/backend/earth_explorer/prompts/geographic-mapper.v1.md` | The prompt of Geographic mapper |
 | `src/backend/earth_explorer/prompts/chart-mapper.v1.md` | The prompt of Chart mapper |
+| `src/backend/earth_explorer/prompts/materials-expert.v1.md` | The prompt of Materials expert |
 | `src/backend/earth_explorer/turns.py` | What the next request gets of the earlier questions: every step, only the answer, or nothing |
 | `src/backend/earth_explorer/tools.py` | The tools for chat models |
 | `src/backend/earth_explorer/trace.py` | Reports the requests to services, for the session log |
@@ -52,6 +53,10 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/charts.py` | Calculates the numbers behind a chart |
 | `src/backend/earth_explorer/chart_reading.py` | Measures the lines, dots, bars and slices of a chart in its image |
 | `src/backend/earth_explorer/georeference.py` | Calculates where the pixels of a map or a cross-section are on Earth |
+| `src/backend/earth_explorer/chemistry.py` | Checks and draws molecules with RDKit, and counts the elements of a formula |
+| `src/backend/earth_explorer/materials.py` | The materials of a document in its annotations: their mentions, values, compositions and formulations |
+| `src/backend/earth_explorer/material_tools.py` | The tools that check molecules, and save and read the materials of a document |
+| `src/backend/earth_explorer/material_databases.py` | Looks up molecules in PubChem, and crystals in databases with OPTIMADE |
 | `src/backend/earth_explorer/picture_tools.py` | The tools that measure pictures of documents, and save the result in the document |
 | `src/backend/earth_explorer/documents.py` | Reads web pages safely, converts them with Docling, and reads documents |
 | `src/backend/earth_explorer/formats.py` | The formats of documents that the library reads, and how the format of a file is found |
@@ -138,6 +143,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/store/migrations/0027_analysis_plans.sql` | What the overview of an analysis job compared with the limits of its models |
 | `src/backend/earth_explorer/store/migrations/0028_agent_tasks.sql` | The tasks that an agent does by itself, and everything that it did |
 | `src/backend/earth_explorer/store/migrations/0029_picture_data.sql` | The data of pictures, as a change of a document |
+| `src/backend/earth_explorer/store/migrations/0030_annotations.sql` | Annotations, such as materials, as a change of a document |
 | `src/backend/scripts/process_pdf_docling.py` | Converts a PDF to Docling JSON |
 
 ## Main process: `src/frontend/main/`

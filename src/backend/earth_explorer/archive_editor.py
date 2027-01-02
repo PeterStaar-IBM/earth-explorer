@@ -40,6 +40,9 @@ LONGEST = 4_000
 CLASS_NAME = re.compile(r"[a-z][a-z0-9_]{0,59}")
 # The table of contents that an archive can have beside its markup.
 CONTENTS = "annotations/toc.dclg"
+# The tables with what somebody found in a document, and the list of what each part of an archive is, which names them too.
+ANNOTATED = ("annotations/instances.csv", "annotations/entities.csv", "annotations/relations.csv", "annotations/properties.csv")
+CONTENT_TYPES = "[Content_Types].xml"
 # Characters that XML can't have.
 FORBIDDEN = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 
@@ -116,6 +119,32 @@ def edit(source: Path, target: Path, index: DocumentIndex, edits: Sequence[Edit]
     check(source, target, index, wanted, renewed)
 
 
+def annotate(source: Path, target: Path, rows: dict[str, list[dict[str, Any]]]) -> None:
+    """Writes target: source with these annotations (materials.py) in the place of those that it has. document.xml is not
+    written again. Raises NotEdited, and then target must not be used."""
+    try:
+        dclx = read_dclx(source)
+        dclx.set_instances(rows["instances"])
+        dclx.set_entities(rows["entities"])
+        dclx.set_relations(rows["relations"])
+        dclx.set_properties(rows["properties"])
+        written(dclx, target)
+        old, new = read_dclx(source), read_dclx(target)
+        names = {name for name in old.archive_paths() if name not in ANNOTATED}
+        lost = old.xml_bytes() != new.xml_bytes() or old.source_info() != new.source_info() or \
+            names != {name for name in new.archive_paths() if name not in ANNOTATED} or any(
+                old.part_info(name) != new.part_info(name) or new.get_part_bytes(name) is None for name in names - {CONTENT_TYPES})
+        there = {"instances": new.instances(), "entities": new.entities(), "relations": new.relations(), "properties": new.properties()}
+    except (Unreadable, IndexError, KeyError, OSError, ValueError, RuntimeError) as error:
+        raise NotEdited(f"The annotations could not be written. {str(error)[:200]}") from error
+    if lost:
+        raise NotEdited("The new file of this document lost something.")
+    if any(list(there[name]) != list(rows[name]) for name in there):
+        raise NotEdited("DocLang would read other annotations than those that were written.")
+    if (wrong := problems(target)) and (more := wrong - problems(source)):
+        raise NotEdited(f"The new file of this document would not be valid DocLang. {next(iter(more))[-1][:300]}")
+
+
 def checked_data(said: Any) -> list[list[str]]:
     """The rows of the data of a picture, which all have the same columns."""
     try:
@@ -163,17 +192,21 @@ def write(source: Path, target: Path, wanted: dict[str, Edit]) -> tuple[str, ...
         # DocLang can't tell what an edit means for these: no text and no path changes, as check() proves, and the
         # contents were made again.
         reviewed = {"allow_stale_annotations": True, "allow_stale_sidecars": True}
-        try:
-            dclx.write_updated(str(target), **reviewed)
-        except ValueError as error:
-            # It moves the file in with a hard link, which some disks don't have, such as exFAT.
-            if "hard_link" not in str(error):
-                raise
-            with target.open("xb") as file:
-                file.write(dclx.write_updated_bytes(**reviewed))
+        written(dclx, target, **reviewed)
     except (Unreadable, IndexError, OSError, ValueError, RuntimeError) as error:
         raise NotEdited("The new file of this document could not be written.") from error
     return (MARKUP,) if generated is None else (MARKUP, CONTENTS)
+
+
+def written(dclx: DoclangXDocument, target: Path, **reviewed: bool) -> None:
+    try:
+        dclx.write_updated(str(target), **reviewed)
+    except ValueError as error:
+        # It moves the file in with a hard link, which some disks don't have, such as exFAT.
+        if "hard_link" not in str(error):
+            raise
+        with target.open("xb") as file:
+            file.write(dclx.write_updated_bytes(**reviewed))
 
 
 def contents_options(source: Path, dclx: DoclangXDocument) -> dict[str, bool] | None:

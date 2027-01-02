@@ -88,7 +88,7 @@ function registerHandlers(backend) {
     }
     return backend.geocode(query.trim(), findSession(id, page).recorder.trace);
   });
-  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "setLimits", "setTask", "settings", "saveSettings", "services", "saveService", "tools", "saveTool", "agents", "saveAgent", "addAgent", "removeAgent", "saveDefaultAgent", "chatDestination", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentSection", "thumbnail", "picture", "picturePlaces", "tableRows", "documentTable", "jobs", "job", "jobItems", "changeJob", "analysisOperations", "prepareAnalysis", "agentTasks", "prepareTask", "jobResults", "jobResult",
+  for (const method of ["models", "saveServer", "removeServer", "useModel", "setThinking", "setLimits", "setTask", "settings", "saveSettings", "services", "saveService", "tools", "saveTool", "agents", "saveAgent", "addAgent", "removeAgent", "saveDefaultAgent", "chatDestination", "assetMarkers", "assetRows", "createAsset", "editAsset", "copyAsset", "viewDocument", "documentSection", "thumbnail", "picture", "picturePlaces", "materials", "tableRows", "documentTable", "jobs", "job", "jobItems", "changeJob", "analysisOperations", "prepareAnalysis", "agentTasks", "prepareTask", "jobResults", "jobResult",
   "jobEvidence", "jobHeadings", "jobWritten", "jobSession", "collections", "collectionMembers", "changeCollection"]) {
     handle(`backend:${method}`, (args) => backend[method](...args));
   }

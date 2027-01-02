@@ -12,6 +12,7 @@ flowchart LR
     API -.->|fallback| OpenMeteo["Open-Meteo"]
     API --> Overpass
     API --> Wikidata
+    API --> Materials["PubChem, Open Materials Database,<br/>Materials Project, OQMD"]
     API -.->|optional| Web["Web search, web pages"]
     API -.->|optional| LLM["Your chat models"]
     UI --> Tiles["OpenStreetMap tiles"]

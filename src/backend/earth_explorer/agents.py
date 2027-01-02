@@ -67,16 +67,16 @@ def prompt_lines(name: str) -> tuple[str | When, ...]:
     return advice((PROMPTS / f"{name}.md").read_text(encoding="utf-8"))
 
 
-# The agents that work on pictures of documents. General and Documents ask them, and can't do the same by themselves.
-MAPPERS = ("geographic-mapper", "chart-mapper")
+# The agents that know one kind of thing in documents. General and Documents ask them, and can't do the same by themselves.
+SPECIALISTS = ("geographic-mapper", "chart-mapper", "materials-expert")
 BUILT_IN = {agent.id: agent for agent in (
     Agent(GENERAL, "General", "Answers about everything: places, documents, tables and the web.", "general.v1",
-          Grant(exclude=("locate_map", "read_chart"), agents=MAPPERS)),
+          Grant(exclude=("locate_map", "read_chart", "check_molecule", "save_materials"), agents=SPECIALISTS)),
     Agent(
         "documents", "Documents", "Reads, compares and analyzes your documents, and cites them. It has no web and no maps.",
         "documents.v1", Grant(
-            ("catalogue", "documents.read", "documents.edit", "documents.analyze", "collections.read", "collections.edit",
-             "tables.read", "jobs.read", "jobs.manage", "navigation"), grants=frozenset({EXPORT_TABLES}), agents=MAPPERS),
+            ("catalogue", "documents.read", "materials.read", "documents.edit", "documents.analyze", "collections.read", "collections.edit",
+             "tables.read", "jobs.read", "jobs.manage", "navigation"), grants=frozenset({EXPORT_TABLES}), agents=SPECIALISTS),
     ),
     Agent(
         "geo", "Maps", "Finds places and things on the map, measures, and shows results on the globe.", "geo.v1", Grant(
@@ -97,6 +97,14 @@ BUILT_IN = {agent.id: agent for agent in (
         "Turns a line, scatter, bar or pie chart in a document into a table with its numbers, measured in the image, and adds it to the picture in the document. "
         "Ask it with the document and the number or the caption of the picture. Its model needs Vision.",
         "chart-mapper.v1", Grant(("catalogue", "documents.read", "pictures.charts", "tables.read", "charts"), grants=frozenset({SAVE_TABLES})),
+    ),
+    Agent(
+        "materials-expert", "Materials expert",
+        "A chemist and solid-state physicist that reads a document and finds its materials: organic and inorganic compounds, polymers, alloys and minerals, with their "
+        "measured properties, their compositions and how they are made. It reads drawn molecules as SMILES, checks them in PubChem and databases of crystals, and saves "
+        "all of it in the document. Ask it with the document, and say which materials, properties, pages or pictures matter. Its model needs Vision for drawn molecules.",
+        "materials-expert.v1", Grant(
+            ("catalogue", "documents.read", "materials.read", "materials.find", "materials.databases", "tables.read", "charts"), grants=frozenset({SAVE_TABLES})),
     ),
 )}
 

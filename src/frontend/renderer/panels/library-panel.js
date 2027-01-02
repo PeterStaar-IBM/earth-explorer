@@ -101,7 +101,7 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
   // How a version was made (plan of Docling's models, §3.6): the pipeline, the model and engine, and Docling's version.
   // The model's repository and revision go in the tooltip.
   // Of a version that a job or a decision made from an earlier one (document_edits.py): what is new in it.
-  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", classify_pictures: "classes of pictures", locate_map: "places of a map", read_chart: "numbers of a chart", repair_headings: "other levels of headings",
+  const EDITS = { describe_pictures: "descriptions of pictures", describe_tables: "descriptions of tables", classify_pictures: "classes of pictures", locate_map: "places of a map", read_chart: "numbers of a chart", save_materials: "materials", repair_headings: "other levels of headings",
     undo: "changes undone", accept: "accepted changes" };
   function editedLine({ edited }) {
     return edited ? `Version ${edited.from_version} with ${EDITS[edited.by] ?? "changes"}${edited.job ? `, job #${edited.job}` : ""}` : null;
@@ -275,7 +275,7 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
     let openAsset = null;
     let openVersion = null;
     const editButton = details.querySelector("#edit-document");
-    // Metadata, contents, tables, pictures and Details, folded next to each other below the bar: one opens at a time.
+    // Metadata, contents, tables, pictures, materials and Details, folded next to each other below the bar: one opens at a time.
     const folds = [...details.querySelectorAll(".fold")];
     const panel = (name) => details.querySelector(`[data-panel="${name}"]`);
     function fold(name, open = null) {
@@ -748,6 +748,44 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
       box.replaceChildren(foldTable(["Picture", "Page", "", "Caption", "Description", "Classified as"], rows, "picture-rows"));
     }
 
+    // The materials that an agent found in this version: what each is, its values and composition with their pages, and
+    // how things are made. Without any, there is no fold.
+    async function drawMaterials(reference) {
+      const materialFold = folds.find((each) => each.dataset.fold === "materials");
+      materialFold.hidden = true;
+      panel("materials").replaceChildren();
+      const { materials, formulations } = await call("materials", reference);
+      if (opened?.reference !== reference || !(materials.length + formulations.length)) {
+        return;
+      }
+      const small = (text) => create("div", "model-detail", text);
+      const line = (text, place) => {
+        const found = create("div", "", text, ...(place.page ? [" ", create("span", "model-detail", "p. ", pageLink(place.page))] : []));
+        found.title = place.text ?? "";
+        return found;
+      };
+      const given = ({ property, value, conditions }) => `${property}: ${value}${conditions ? ` (${conditions})` : ""}`;
+      const part = ({ material, amount, role }) => [`${material}: ${amount}`, role ? ` (${role})` : ""].join("");
+      const CALLED = { formula: "Formula", smiles: "SMILES", inchikey: "InChIKey", pubchem_cid: "PubChem", cas: "CAS", crystal_id: "Crystal", grade: "Grade", synonym: "Also" };
+      const rows = materials.map((each) => create("tr", "material-row",
+        create("td", "material-name", create("strong", "", each.name), small([each.kind, each.class].filter(Boolean).join(", ")),
+          ...Object.entries(each.identifiers ?? {}).map(([kind, values]) => small(`${CALLED[kind] ?? kind}: ${values.join(", ")}`))),
+        create("td", "", ...each.values.map((value) => line(given(value), value))),
+        create("td", "", ...each.components.map((component) => line(part(component), component))),
+        create("td", "material-places", ...each.pictures.map((number) => button(`Picture ${number}`, "text-button page-link", () => openPart("picture", number))),
+          small(each.mentions ? count(each.mentions, "mention") : "Only drawn"),
+          ...(each.pages.length ? [create("div", "model-detail", "p. ", ...each.pages.slice(0, 12).flatMap((page) => [pageLink(page), " "]))] : []))));
+      const made = formulations.map((each) => create("section", "formulation",
+        create("h4", "", each.name, ...(each.produces.length ? [create("span", "model-detail", ` → ${each.produces.join(", ")}`)] : [])),
+        ...each.ingredients.map((ingredient) => line(part(ingredient), ingredient)),
+        ...each.steps.map((step) => line(`${step.step}${step.conditions ? ` (${step.conditions})` : ""}`, step))));
+      panel("materials").replaceChildren(
+        create("p", "model-detail", "Found in the text and the pictures by an agent. Hover over a value to see the words that it comes from."),
+        ...(rows.length ? [foldTable(["Material", "Values", "Made of", "Where"], rows, "material-rows")] : []), ...made);
+      materialFold.textContent = count(materials.length, "material");
+      materialFold.hidden = false;
+    }
+
     // Details, folded: where it came from, how it was made, its versions, sessions and collections, and the BibTeX.
     function aboutDocument(asset, version, facts = {}) {
       const made = madeWith(version.conversion);
@@ -863,6 +901,12 @@ const { createLibraryPanel, libraryScreen, createPartState, contentsList, tableN
         show = pages && (version.format ?? "").toLowerCase() === "pdf" ? "both" : "pages";
         showGroup.hidden = !pages;
         startViewer();
+        // They come a moment later: reading them should not keep the document waiting.
+        drawMaterials(version.reference).catch((error) => {
+          if (opened?.reference === version.reference) {
+            message.textContent = error.message;
+          }
+        });
         list.hidden = true;
         details.hidden = false;
         openDetail(element, backToList);

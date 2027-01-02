@@ -19,7 +19,7 @@ services:
   # open_meteo:
   #   enabled: false
 
-  # The other services: nominatim, wikidata, web_pages (reading web pages). map_tiles can't be changed.
+  # The other services: nominatim, wikidata, pubchem, open_materials_database, materials_project, oqmd, web_pages (reading web pages). map_tiles can't be changed.
 
 # Tools that a chat model may not use. All tools are on unless they are turned off here.
 tools:

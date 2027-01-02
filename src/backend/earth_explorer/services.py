@@ -57,6 +57,10 @@ class Service:
                 return {"url": f"{url.removesuffix('/search')}/status", "params": {"format": "json"}}
             case "open_meteo":
                 return {"url": url, "params": {"name": "Paris", "count": 1}}
+            case "pubchem":
+                return {"url": f"{url}/compound/cid/962/property/MolecularFormula/JSON"}
+            case "open_materials_database" | "materials_project" | "oqmd":
+                return {"url": f"{url}/info"}
             case "overpass":
                 return {"url": f"{url.removesuffix('/interpreter')}/status"}
             case _:
@@ -83,6 +87,22 @@ SERVICES = {service.id: service for service in (
     Service(
         "wikidata", "Wikidata", "Finds notable things of one kind, regions that Nominatim doesn't know, and answers SPARQL queries",
         "https://query.wikidata.org/sparql", "EARTH_EXPLORER_WIKIDATA_URL",
+    ),
+    Service(
+        "pubchem", "PubChem", "Finds molecules by name, formula or SMILES",
+        "https://pubchem.ncbi.nlm.nih.gov/rest/pug", "EARTH_EXPLORER_PUBCHEM_URL",
+    ),
+    Service(
+        "open_materials_database", "Open Materials Database", "Finds crystals by their formula or elements, with OPTIMADE",
+        "https://openmaterialsdb.se/optimade/v1", "EARTH_EXPLORER_OPEN_MATERIALS_DATABASE_URL",
+    ),
+    Service(
+        "materials_project", "Materials Project", "Finds crystals and how stable they are, with OPTIMADE",
+        "https://optimade.materialsproject.org/v1", "EARTH_EXPLORER_MATERIALS_PROJECT_URL",
+    ),
+    Service(
+        "oqmd", "OQMD", "Finds crystals with their calculated band gap and energies, with OPTIMADE",
+        "https://oqmd.org/optimade/v1", "EARTH_EXPLORER_OQMD_URL",
     ),
     Service(
         "web_search", "Web search",

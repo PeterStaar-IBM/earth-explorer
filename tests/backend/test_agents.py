@@ -30,10 +30,10 @@ class AgentsTest(unittest.TestCase):
 
     def test_without_a_file_the_built_in_agents_are_there(self):
         found = agents.read()
-        self.assertEqual((found.default, list(found.agents)), ("general", ["general", "documents", "geo", *agents.MAPPERS]))
+        self.assertEqual((found.default, list(found.agents)), ("general", ["general", "documents", "geo", *agents.SPECIALISTS]))
         self.assertEqual(found.find(None).id, "general")
-        self.assertEqual(found.agents["general"].grant.tools(tools.TOOLS), tuple(name for name in tools.TOOLS if name not in ("locate_map", "read_chart")))
-        self.assertEqual([agent.grant.agents for agent in found.agents.values()], [agents.MAPPERS, agents.MAPPERS, (), (), ()])
+        self.assertEqual(found.agents["general"].grant.tools(tools.TOOLS), tuple(name for name in tools.TOOLS if name not in ("locate_map", "read_chart", "check_molecule", "save_materials")))
+        self.assertEqual([agent.grant.agents for agent in found.agents.values()], [agents.SPECIALISTS, agents.SPECIALISTS, (), (), (), ()])
         for empty in ("", "# Nothing yet\n", "agents:\n", "agents:\n  geo:\n"):
             self.assertEqual(self.read(empty), found)
 
@@ -150,7 +150,7 @@ class AgentsTest(unittest.TestCase):
     def test_an_own_agent_starts_from_a_built_in_one(self):
         found = self.read("default: atlas\nagents:\n  atlas: {title: My maps, based_on: geo, max_steps: 5, tools: [search_web]}\n  plain: {title: Plain}\n")
         mine, geo = found.agents["atlas"], agents.BUILT_IN["geo"]
-        self.assertEqual((found.default, list(found.agents)), ("atlas", ["general", "documents", "geo", *agents.MAPPERS, "atlas", "plain"]))
+        self.assertEqual((found.default, list(found.agents)), ("atlas", ["general", "documents", "geo", *agents.SPECIALISTS, "atlas", "plain"]))
         self.assertEqual((mine.title, mine.about, mine.prompt, mine.based_on, mine.max_steps), ("My maps", "", geo.prompt, "geo", 5))
         self.assertEqual(mine.changed, {"max_steps", "tools"})
         self.assertEqual(set(mine.grant.tools(tools.TOOLS)) - set(geo.grant.tools(tools.TOOLS)), {"search_web"})
@@ -266,7 +266,7 @@ class AgentsTest(unittest.TestCase):
         found = models.agents_overview(box, "Gateway")
         general, documents, *_ = found["agents"]
         self.assertEqual((found["default"], general["now"]["model"], general["problems"]), ("general", "Gateway", []))
-        self.assertEqual([tool["name"] for tool in general["tools"] if tool["reason"]], ["locate_map", "read_chart"])
+        self.assertEqual([tool["name"] for tool in general["tools"] if tool["reason"]], ["locate_map", "read_chart", "check_molecule", "save_materials"])
         reasons = {tool["name"]: tool["reason"] for tool in documents["tools"]}
         self.assertIsNone(reasons["read_document"])
         self.assertIn("agent", reasons["show_markers"])

@@ -1362,6 +1362,24 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* The materials of a document: long SMILES break, and how each is made comes below the table. */
+.material-rows td {
+  vertical-align: top;
+}
+
+.material-name {
+  max-width: 24rem;
+  overflow-wrap: anywhere;
+}
+
+.formulation {
+  margin: 0.8rem 0.6rem;
+}
+
+.formulation h4 {
+  margin: 0 0 0.3rem;
+}
+
 .fold-table tr.opening-row {
   cursor: pointer;
 }

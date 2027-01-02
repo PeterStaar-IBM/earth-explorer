@@ -83,7 +83,7 @@ class NavigationTest(unittest.TestCase):
         views = {}
         for name, agent in agents.BUILT_IN.items():
             allowed = box.permissions(agent.grant)
-            if name in agents.MAPPERS:
+            if name in agents.SPECIALISTS:
                 # They work on a picture, and open nothing.
                 self.assertNotIn("show_view", allowed.tools)
                 continue

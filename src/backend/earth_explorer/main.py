@@ -407,6 +407,16 @@ async def view_document(request: Request, payload: dict[str, Any]) -> dict[str, 
     return {"result": await asyncio.to_thread(read)}
 
 
+@app.post("/api/library/materials")
+async def document_materials(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    """The materials and the formulations that an agent found in this version (materials.py)."""
+    from earth_explorer import material_tools
+
+    box = request.app.state.toolbox
+    found = await asyncio.to_thread(material_tools.of_document, box, box.assets.document_path(*found_document(request, payload.get("reference"))))
+    return {"result": found or {"materials": [], "formulations": []}}
+
+
 @app.post("/api/library/section")
 async def document_section(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     """The text below a heading, by its number in the contents, for a document without pages to go to."""

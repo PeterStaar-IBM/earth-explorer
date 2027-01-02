@@ -55,6 +55,7 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   // A small picture of the first page: { image } as a data address, or null.
   thumbnail: (reference) => ipcRenderer.invoke("backend:thumbnail", reference),
   picture: (reference, number) => ipcRenderer.invoke("backend:picture", reference, number),
+  materials: (reference) => ipcRenderer.invoke("backend:materials", reference),
   picturePlaces: (reference, number) => ipcRenderer.invoke("backend:picturePlaces", reference, number),
   tableRows: (reference, table) => ipcRenderer.invoke("backend:tableRows", reference, table),
   documentTable: (reference, table, title) => ipcRenderer.invoke("backend:documentTable", reference, table, title),

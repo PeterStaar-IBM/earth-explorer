@@ -95,6 +95,10 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
     EARTH_EXPLORER_NOMINATIM_URL: `${host}/search`,
     EARTH_EXPLORER_OPEN_METEO_URL: `${host}/meteo`,
     EARTH_EXPLORER_OVERPASS_URL: `${host}/interpreter`,
+    EARTH_EXPLORER_PUBCHEM_URL: `${host}/pubchem`,
+    EARTH_EXPLORER_OPEN_MATERIALS_DATABASE_URL: `${host}/omdb`,
+    EARTH_EXPLORER_MATERIALS_PROJECT_URL: `${host}/mp`,
+    EARTH_EXPLORER_OQMD_URL: `${host}/oqmd`,
     EARTH_EXPLORER_WIKIDATA_URL: `${host}/sparql`,
   });
   const root = path.resolve(__dirname, "..", "..");
@@ -468,8 +472,8 @@ test("a model can use tools in several steps", { timeout: 60_000 }, async (t) =>
   writeFileSync(modelsFile, models);
 
   // Switches decide which tools a model gets: General gets each one that can be used, but for
-  // what the two mappers do, which it asks instead.
-  const all = (await backend.tools()).tools.filter(({ name, reason }) => !reason && !["locate_map", "read_chart"].includes(name)).map(({ name }) => name).concat("ask_agent");
+  // what the two mappers and the materials expert do, which it asks instead.
+  const all = (await backend.tools()).tools.filter(({ name, reason }) => !reason && !["locate_map", "read_chart", "check_molecule", "save_materials"].includes(name)).map(({ name }) => name).concat("ask_agent");
   const names = async () => {
     await ask([]);
     return (chats.at(-1).tools ?? []).map((tool) => tool.function.name);

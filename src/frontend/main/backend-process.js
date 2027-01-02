@@ -251,6 +251,7 @@ function startBackend(root, home = dataHome(root)) {
     documentSection: (reference, heading) => request("/api/library/section", { reference, heading }),
     thumbnail: (reference) => request("/api/library/thumbnail", { reference }),
     picture: (reference, number) => request("/api/library/picture", { reference, number }),
+    materials: (reference) => request("/api/library/materials", { reference }),
     picturePlaces: (reference, number) => request("/api/library/picture-places", { reference, number }),
     tableRows: (reference, table) => request("/api/library/table-rows", { reference, table }),
     documentTable: (reference, table, title) => request("/api/library/table", { reference, table, title }),

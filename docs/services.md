@@ -11,12 +11,22 @@ Type `/services` to see whether each service works, or to use another URL:
 | Open-Meteo | `open_meteo` | Finding places when Nominatim can't |
 | Overpass | `overpass` | Finding everything of one kind in an area |
 | Wikidata | `wikidata` | Finding notable things of one kind, regions that Nominatim doesn't know, and SPARQL queries |
+| PubChem | `pubchem` | Finding molecules by name, formula, SMILES or InChIKey |
+| Open Materials Database | `open_materials_database` | Finding crystals by their formula or elements. Often needs 10 seconds |
+| Materials Project | `materials_project` | The same, with how stable each crystal is |
+| OQMD | `oqmd` | The same, with calculated band gaps, energies and space groups |
 | Web search | `web_search` | Searching the web. See [web search](#web-search) |
 | Web pages | `web_pages` | Reading the pages that you or a model ask for, and converting them with Docling |
 | Docling in the app | `docling_app` | Converting the documents that you add to the library, on this computer. Its line says whether it reads PDFs and images too (with `npm run setup -- --pdf`). Below it: the vision-language models that `--model` can use on this computer, with their engine, and whether MLX is ready, installed by the first job with `--model`, or not used on this computer |
 | Docling Serve | `docling_serve` | Converting documents on a [Docling Serve](https://github.com/docling-project/docling-serve) server. **Off** until you turn it on. See [Docling Serve](#docling-serve) |
 
 Changes are saved in `.local/config/services.yaml`, which Git ignores. See [`config/services.example.yaml`](config/services.example.yaml).
+
+## Databases of molecules and crystals
+
+The agent Materials expert looks up what it finds in a document in PubChem and in databases of crystals. They get what is looked for, such as a name, a formula or the SMILES of a molecule, and nothing else of the document. When a document is confidential, its molecules can be too: turn these services off in `/services` before you ask, or take the tools `search_pubchem` and `search_crystals` from the agent in `/agents`.
+
+The databases of crystals speak [OPTIMADE](https://www.optimade.org/), so you can use another one that speaks it, by its address up to `/v1`. None of them needs a key.
 
 ## Web search
 
@@ -60,6 +70,8 @@ Set these environment variables before starting the app:
 | `EARTH_EXPLORER_NOMINATIM_URL` | Use another Nominatim search endpoint |
 | `EARTH_EXPLORER_OPEN_METEO_URL` | Use another Open-Meteo geocoding endpoint |
 | `EARTH_EXPLORER_OVERPASS_URL`, `EARTH_EXPLORER_WIKIDATA_URL` | Use another Overpass or Wikidata endpoint |
+| `EARTH_EXPLORER_PUBCHEM_URL` | Use another address for PubChem's PUG REST |
+| `EARTH_EXPLORER_OPEN_MATERIALS_DATABASE_URL`, `EARTH_EXPLORER_MATERIALS_PROJECT_URL`, `EARTH_EXPLORER_OQMD_URL` | Use another address with OPTIMADE |
 | `EARTH_EXPLORER_WEB_SEARCH_URL`, `EARTH_EXPLORER_WEB_SEARCH_KEY` | Use another web search, and its key |
 | `EARTH_EXPLORER_DOCLING_SERVE_URL`, `EARTH_EXPLORER_DOCLING_SERVE_KEY` | Use Docling Serve at another address, and its key |
 | `EARTH_EXPLORER_USER_AGENT` | Identify your app to the online services |
