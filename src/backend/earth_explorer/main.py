@@ -249,6 +249,20 @@ def save_agent(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     return {"result": {"agent": agent}} if check else list_agents(request, model)
 
 
+@app.post("/api/agents/add")
+def add_agent(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    model = payload.get("model") if isinstance(payload.get("model"), str) else None
+    check = payload.get("check") is True
+    agent = models.add_agent(request.app.state.toolbox, payload.get("settings"), payload.get("revision"), model, not check)
+    return {"result": {"agent": agent}} if check else {"result": {**list_agents(request, model)["result"], "added": agent["id"]}}
+
+
+@app.post("/api/agents/remove")
+def remove_agent(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
+    agents.remove(payload.get("id"), payload.get("revision"))
+    return list_agents(request, payload.get("model") if isinstance(payload.get("model"), str) else None)
+
+
 @app.post("/api/agents/default")
 def save_default_agent(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
     agents.set_default(payload.get("id"))

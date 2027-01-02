@@ -18,7 +18,7 @@ const COMMANDS = [
     aliases: ["agent"],
     argument: "[name or number]",
     optional: true,
-    description: "Show the agents, or use one in this session: General, Documents or Geo",
+    description: "Show the agents, or use one in this session, such as Geo",
   },
   { name: "services", aliases: ["service"], description: "Show the online services" },
   { name: "tools", aliases: ["tool"], description: "Show what a model can do" },

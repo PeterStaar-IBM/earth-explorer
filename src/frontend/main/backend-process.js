@@ -224,6 +224,8 @@ function startBackend(root, home = dataHome(root)) {
     saveTool: (name, enabled, agent, model) => request("/api/tools/save", { name, enabled, agent, model }),
     agents: (model) => request(`/api/agents${pageQuery(null, { model })}`),
     saveAgent: (id, settings, revision, model, check) => request("/api/agents/save", { id, settings, revision, model, check }),
+    addAgent: (settings, revision, model, check) => request("/api/agents/add", { settings, revision, model, check }),
+    removeAgent: (id, revision, model) => request("/api/agents/remove", { id, revision, model }),
     saveDefaultAgent: (id, model) => request("/api/agents/default", { id, model }),
     assets: (cursor, collection) => request(`/api/assets${pageQuery(cursor, { collection })}`),
     byReference: (reference, kind) => request(`/api/assets/by-reference/${encodeURIComponent(reference)}?kind=${kind}`),

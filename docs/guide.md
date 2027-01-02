@@ -48,6 +48,8 @@ Open an agent to see its tools and why it doesn't have the others:
 - **Edit** changes its instructions, model, thinking, steps and tools, in all sessions. **Check** shows what it would have, without saving. **Reset** goes back to what is built in. The choices are saved in `.local/config/agents.yaml`; see [`config/agents.example.yaml`](config/agents.example.yaml).
 - **Use for new sessions** makes it the agent of new sessions. The open ones keep theirs.
 
+**An agent of your own:** click **Add agent** in `/agents`. Give it a name, such as Volcanoes, and choose which agent it starts from: it gets the built-in instructions and tools of General, Documents or Geo, without your changes to them. Then write your own instructions for it, and choose its model and tools. Use it as the others, for example with `/agents volcanoes`. **Reset** keeps its name and where it started from. **Remove** takes it away; a session that used it asks for another agent. It answers in the chat: [comparing regions in the background](#compare-regions-in-the-background) is still done by General or Geo.
+
 **Earlier questions stay where they were answered until you say otherwise.** When the next answer comes from another server, because you chose another model or the agent has its own, the chat asks once if your earlier questions may go there. To a model on this computer they may always go.
 
 ### Threads and concurrent model tasks

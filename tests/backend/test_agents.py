@@ -1,4 +1,4 @@
-"""The three agents, and what agents.yaml can change of them."""
+"""The built-in agents, what agents.yaml can change of them, and agents of the user."""
 
 import os
 import tempfile
@@ -143,6 +143,77 @@ class AgentsTest(unittest.TestCase):
         with self.assertRaisesRegex(AppError, "no such agent"):
             agents.set_default("maps")
         self.assertEqual(self.file.read_text(), before)
+
+    # Agents of the user
+
+    def test_an_own_agent_starts_from_a_built_in_one(self):
+        found = self.read("default: maps\nagents:\n  maps: {title: My maps, based_on: geo, max_steps: 5, tools: [search_web]}\n  plain: {title: Plain}\n")
+        mine, geo = found.agents["maps"], agents.BUILT_IN["geo"]
+        self.assertEqual((found.default, list(found.agents)), ("maps", ["general", "documents", "geo", "maps", "plain"]))
+        self.assertEqual((mine.title, mine.about, mine.prompt, mine.based_on, mine.max_steps), ("My maps", "", geo.prompt, "geo", 5))
+        self.assertEqual(mine.changed, {"max_steps", "tools"})
+        self.assertEqual(set(mine.grant.tools(tools.TOOLS)) - set(geo.grant.tools(tools.TOOLS)), {"search_web"})
+        self.assertEqual(found.agents["plain"].grant, agents.BUILT_IN["general"].grant)
+        self.assertEqual(found.agents["geo"], geo)
+
+    def test_a_mistake_in_an_own_agent_is_named(self):
+        for text, expected in {
+            "agents: {maps: {based_on: geo}}": "no agent maps. .* needs a title",
+            "agents: {My Maps: {title: Mine}}": "the ID of an agent has small letters",
+            "agents: {maps: {title: '12'}}": "agents.maps.title must be a name",
+            "agents: {maps: {title: '  '}}": "agents.maps.title must be a name",
+            f"agents: {{maps: {{title: {'x' * 41}}}}}": "at most 40 characters",
+            "agents: {maps: {title: Mine, based_on: other}, other: {title: Other}}": "based_on must be one of general, documents, geo",
+            "agents: {maps: {title: GEO}}": "already an agent Geo",
+            "agents: {maps: {title: Mine}, other: {title: maps}}": "already an agent Mine",
+            "agents: {maps: {title: Mine, prompt: x}}": "maps.prompt is not a setting. Use title, about, based_on",
+            "agents: {geo: {title: Mine}}": "geo.title is not a setting",
+        }.items():
+            with self.subTest(text[:60]), self.assertRaisesRegex(AppError, expected):
+                self.read(text)
+
+    def test_an_own_agent_is_added_changed_reset_and_removed(self):
+        self.file.write_text("# Mine\nagents:\n  geo:\n    max_steps: 5  # few\n")
+        before = self.file.read_text()
+        self.assertEqual(agents.add({"title": "Looked at"}, None, write=False).id, "looked-at")
+        for settings, revision, expected in (({"title": "Late"}, "old", "changed since you opened"), ({"title": " "}, self.revision(), "a name"),
+                                             ({"title": "geo"}, self.revision(), "already an agent geo"), (None, self.revision(), "Give the settings"),
+                                             ({"title": "Steps", "max_steps": 0}, self.revision(), "max_steps")):
+            with self.subTest(settings), self.assertRaisesRegex(AppError, expected):
+                agents.add(settings, revision)
+        self.assertEqual(self.file.read_text(), before)
+        ids = [agents.add({"title": title, "based_on": "geo", "about": None}, self.revision()).id
+               for title in ("Vulkane & Öfen", "Vulkane - Öfen", "火山", "3 wells")]
+        self.assertEqual(ids, ["vulkane-ofen", "vulkane-ofen-2", "agent", "agent-3-wells"])
+        # Another name keeps the ID, so that sessions still find it.
+        agents.change("agent", {"title": "Volcanoes", "max_steps": 3}, self.revision())
+        self.assertEqual((agents.read().agents["agent"].title, agents.read().agents["agent"].max_steps), ("Volcanoes", 3))
+        reset = agents.change("agent", None, self.revision())
+        self.assertEqual((reset.title, reset.based_on, reset.max_steps, reset.changed), ("Volcanoes", "geo", None, frozenset()))
+        agents.set_default("agent")
+        with self.assertRaisesRegex(AppError, "changed since"):
+            agents.remove("agent", "old")
+        for name in ids:
+            agents.remove(name, self.revision())
+        self.assertEqual((agents.read().default, list(agents.read().agents)), ("general", list(agents.BUILT_IN)))
+        self.assertIn("max_steps: 5  # few", self.file.read_text())
+        for name in ("geo", "agent", None):
+            with self.assertRaisesRegex(AppError, "Only an agent of your own"):
+                agents.remove(name, self.revision())
+
+    def test_an_own_agent_answers_with_its_instructions(self):
+        (self.file.parent / "models.yaml").write_text("models:\n  - { name: Gateway, url: 'https://gateway.test/v1', model: m }\n")
+        box = tools.Toolbox(mock.Mock(), mock.Mock(), mock.Mock())
+        with self.assertRaisesRegex(AppError, "There is no model Gone"):
+            models.add_agent(box, {"title": "Wells", "model": "Gone"}, self.revision(), "Gateway", True)
+        added = models.add_agent(box, {"title": "Wells", "about": "For wells", "based_on": "geo", "instructions": "Name the operator."}, self.revision(), "Gateway", True)
+        self.assertEqual((added["id"], added["based_on"], added["changed"], added["problems"]), ("wells", "geo", ["instructions"], []))
+        self.assertEqual((added["settings"]["title"], added["settings"]["about"], added["built_in"]["instructions"]), ("Wells", "For wells", ""))
+        answerer = models.find_answerer(box, "wells", "Gateway")
+        prompt = models.system_prompt(answerer.agent, answerer.allowed, box)
+        self.assertIn("You are the guide for places and maps.", prompt)
+        self.assertIn("Name the operator.", prompt)
+        self.assertIsNone(models.agents_overview(box, "Gateway")["agents"][0]["based_on"])
 
     def test_the_overview_says_what_each_agent_can_do_now(self):
         (self.file.parent / "models.yaml").write_text("models:\n  - { name: Gateway, url: 'https://gateway.test/v1', model: m }\n")

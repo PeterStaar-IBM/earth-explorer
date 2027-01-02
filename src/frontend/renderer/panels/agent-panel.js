@@ -40,6 +40,7 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
     details.hidden = true;
     list.classList.add("document-rows");
     list.after(details);
+    const add = element.querySelector("#add-agent");
     let data = { agents: [], default: "general" };
     let opened = null;
     let latest = 0;
@@ -102,11 +103,6 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
         return;
       }
       opened = id;
-      const back = () => {
-        close();
-        draw();
-        list.querySelector(".document-title")?.focus();
-      };
       const standard = data.default === id;
       const bar = detailBar({
         title: agent.title, origin: agent.about, label: "All agents", back,
@@ -115,13 +111,44 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
           ...(standard ? [] : [button("Use for new sessions", "secondary", () => change("saveDefaultAgent", id, getModel()))]),
           button("Edit", "secondary", () => open(id, true)),
           ...(agent.changed.length ? [button("Reset", "secondary", () => reset(agent))] : []),
+          ...(agent.based_on ? [button("Remove", "secondary", () => remove(agent))] : []),
         ],
       });
-      details.replaceChildren(bar, ...(editing ? [editor(agent)] : drawAgent(agent)));
+      showDetails(bar, ...(editing ? [editor(agent)] : drawAgent(agent)));
+    }
+
+    function back() {
+      close();
+      draw();
+      list.querySelector(".document-title")?.focus();
+    }
+
+    function showDetails(...parts) {
+      details.replaceChildren(...parts);
       list.hidden = true;
       file.hidden = true;
       details.hidden = false;
       openDetail(element, back);
+    }
+
+    const titleOf = (id) => data.agents.find((agent) => agent.id === id)?.title ?? id;
+
+    // The form of a new agent. It starts with what is built in for another one. typed: what stays when the user
+    // chooses another start.
+    function openNew(basedOn = "general", typed = {}) {
+      const base = data.agents.find(({ id }) => id === basedOn);
+      if (!base) {
+        return;
+      }
+      opened = null;
+      const draft = { id: null, title: "", about: "", based_on: basedOn, settings: { title: "", about: "", ...base.built_in }, built_in: base.built_in, tools: base.tools };
+      const form = editor(draft);
+      for (const [name, value] of Object.entries(typed)) {
+        form.elements[name].value = value;
+      }
+      form.elements.instructions.dispatchEvent(new Event("input"));
+      showDetails(detailBar({ title: "Add an agent", label: "All agents", back, tools: [] }), form);
+      form.elements[Object.keys(typed).length ? "based_on" : "title"].focus();
     }
 
     function drawAgent(agent) {
@@ -131,6 +158,7 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
         ...problems(agent).map((text) => create("p", "form-error", text)),
         detailsBox({ open: true, rows: [
           ["Session", agent.id === getActive() ? "answers in this session" : "not used in this session"],
+          ["Based on", agent.based_on ? titleOf(agent.based_on) : ""],
           ["New sessions", data.default === agent.id ? "start with this agent" : ""],
           ["Model", describedModel(agent)],
           ["Thinking", settings.thinking ?? (now.thinking ? `${now.thinking} (of the model)` : "default of the model")],
@@ -184,6 +212,7 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
     // The form of an agent. A mistake keeps what was typed, and nothing typed here goes to a model before it is saved.
     function editor(agent) {
       const { settings } = agent;
+      const adding = !agent.id;
       // Of the file that the user sees now.
       const { revision } = data;
       const form = create("form", "server-form agent-form");
@@ -195,7 +224,7 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
       text.value = settings.instructions;
       const counter = create("span", "model-detail");
       const count = () => {
-        counter.textContent = `${text.value.length.toLocaleString("en-US")} of ${data.most_instructions.toLocaleString("en-US")} characters. They come after the built-in instructions.`;
+        counter.textContent = `${text.value.length.toLocaleString("en-US")} of ${data.most_instructions.toLocaleString("en-US")} characters. They come after the built-in instructions${agent.based_on ? ` of ${titleOf(agent.based_on)}` : ""}.`;
       };
       text.addEventListener("input", count);
       count();
@@ -217,13 +246,26 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
       error.setAttribute("role", "alert");
       const preview = create("p", "model-detail");
       preview.setAttribute("role", "status");
-      const save = create("button", "", "Save");
+      const save = create("button", "", adding ? "Add" : "Save");
       save.type = "submit";
       const actions = create("div", "form-actions");
-      actions.append(button("Cancel", "secondary", () => open(agent.id)), button("Check", "secondary", () => send(true)), save);
+      actions.append(button("Cancel", "secondary", () => (adding ? back() : open(agent.id))), button("Check", "secondary", () => send(true)), save);
+      const line = (name, most, placeholder) => Object.assign(document.createElement("input"),
+        { name, type: "text", maxLength: most, placeholder, value: settings[name] });
+      const own = agent.based_on ? [
+        field("Name", Object.assign(line("title", data.most_title, "such as Volcanoes"), { required: true })),
+        field("Description", line("about", data.most_about, "what it is for, for the list of agents")),
+      ] : [];
+      if (adding) {
+        const start = select("based_on", data.agents.filter((each) => !each.based_on).map(({ id, title }) => [id, title]), agent.based_on);
+        start.addEventListener("change", () => openNew(start.value, Object.fromEntries(
+          ["title", "about", "instructions", "model", "thinking", "max_steps", "max_tokens"].map((name) => [name, form.elements[name].value]))));
+        own.push(field("Start from", start, "It gets the built-in instructions and tools of this agent. Another choice sets the tools below again."));
+      }
       form.append(
-        create("p", "model-detail", `This changes ${agent.title} in all sessions, from the next question. It doesn't change which agent a session uses.`),
-        instructions,
+        create("p", "model-detail", adding ? "A new agent can be used in every session. Adding it doesn't change which agent a session uses."
+          : `This changes ${agent.title} in all sessions, from the next question. It doesn't change which agent a session uses.`),
+        ...own, instructions,
         field("Model", select("model", [["chat", "the model of the chat"], ...getModels().map((name) => [name, name])], settings.model)),
         field("Thinking", select("thinking", [["", "as the model is set"], ...data.thinking.map((level) => [level, level])], settings.thinking ?? "")),
         field("Most steps with tools", steps), field("Most tokens of one reply", tokens, "It can only lower what the model may write."), groups, grants, operations, single, preview, error, actions,
@@ -237,6 +279,7 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
         const picked = chosen("tool_groups");
         const jobs = chosen("operations");
         return {
+          ...(agent.based_on ? { title: form.elements.title.value.trim(), about: form.elements.about.value.trim() } : {}),
           instructions: text.value.trim(), model: form.elements.model.value, thinking: form.elements.thinking.value || null,
           max_steps: steps.value ? Number(steps.value) : null, max_tokens: tokens.value ? Number(tokens.value) : null,
           // All of them stays "all", also of those that a later version adds.
@@ -253,13 +296,14 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
         save.disabled = true;
         try {
           const changes = editedSettings(values(), agent);
-          const result = await call("saveAgent", agent.id, changes, revision, getModel(), check);
+          const result = adding ? await call("addAgent", { ...changes, based_on: agent.based_on }, revision, getModel(), check)
+            : await call("saveAgent", agent.id, changes, revision, getModel(), check);
           if (check) {
-            preview.textContent = `${agent.title} would have: ${usable(result.agent).map(({ title }) => title).join(", ") || "no tools"}. `
+            preview.textContent = `${result.agent.title} would have: ${usable(result.agent).map(({ title }) => title).join(", ") || "no tools"}. `
               + `${result.agent.problems.join(" ")}`;
           } else {
             take(result);
-            open(agent.id);
+            open(agent.id ?? result.added);
           }
         } catch (problem) {
           error.textContent = problem.message;
@@ -281,6 +325,15 @@ const { createAgentPanel, agentLabel, editedSettings, findAgent } = (() => {
         button("Keep", "text-button", () => line.remove()));
       details.querySelector(".detail-bar").after(line);
     }
+
+    function remove(agent) {
+      const line = create("p", "model-detail", `Remove ${agent.title}? Its instructions and choices are lost. Sessions that use it stay, and need another agent for their next question. `);
+      line.append(button("Remove", "text-button", () => change("removeAgent", agent.id, data.revision, getModel())), " · ",
+        button("Keep", "text-button", () => line.remove()));
+      details.querySelector(".detail-bar").after(line);
+    }
+
+    add.addEventListener("click", () => openNew());
 
     function draw() {
       list.replaceChildren(...data.agents.map(drawRow));

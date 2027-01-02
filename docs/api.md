@@ -46,8 +46,10 @@ Answers are JSON. Most `POST` routes answer `{"result": …}`. An error has `{"d
 | --- | --- | --- |
 | `GET /api/services` | – | The services, their addresses, whether they work, and whether a key is set (never the key). Docling in the app also has `presets` and `mlx`, as `GET /api/vlm-models` |
 | `POST /api/services/save` | `{"id": …, "enabled": …, "url": …, "key": …}` | Changes a service |
-| `GET /api/agents` | `?model=` the model of the chat | The agents in `agents`, each with its `settings`, what is `built_in`, the fields that are `changed`, what it has `now` (model, thinking, steps), its `problems`, and its `tools` with the `reason` of each that it can't use and the inputs that are `withheld`. Also the `default` of new sessions, the `revision` of `agents.yaml`, and the choices: `groups`, `grants`, `operations`, `thinking` |
+| `GET /api/agents` | `?model=` the model of the chat | The agents in `agents`, each with its `settings`, what is `built_in`, the agent it is `based_on` (null for a built-in one), the fields that are `changed`, what it has `now` (model, thinking, steps), its `problems`, and its `tools` with the `reason` of each that it can't use and the inputs that are `withheld`. Also the `default` of new sessions, the `revision` of `agents.yaml`, and the choices: `groups`, `grants`, `operations`, `thinking` |
 | `POST /api/agents/save` | `{"id": …, "settings": {…} or null, "revision": …, "model": …, "check": false}` | Changes the given settings of an agent; null for one goes back to the built-in value, and null for all resets it. An older `revision` saves nothing. With `check`, nothing is saved, and `agent` is how it would be. Else answers as `GET /api/agents` |
+| `POST /api/agents/add` | `{"settings": {"title": …, "about": …, "based_on": …, …}, "revision": …, "model": …, "check": false}` | Adds an agent of the user, which starts from a built-in one (`general` when `based_on` is left out). Its ID comes from its title. With `check`, nothing is saved, and `agent` is how it would be. Else answers as `GET /api/agents`, with its ID in `added` |
+| `POST /api/agents/remove` | `{"id": …, "revision": …, "model": …}` | Removes an agent of the user. When new sessions start with it, they start with `general` again. Answers as `GET /api/agents` |
 | `POST /api/agents/default` | `{"id": …, "model": …}` | The agent of new sessions. Answers as `GET /api/agents` |
 | `GET /api/tools` | `?agent=&model=` (optional: as this agent has them, with this model of the chat) | The groups, and the tools: whether each is on, its groups, effect, inputs and services, and the `reason` when it can't be used now |
 | `POST /api/tools/save` | `{"name": …, "enabled": …, "agent": …, "model": …}` | Turns a tool on or off, for all agents. Answers as `GET /api/tools` |
@@ -208,6 +210,8 @@ The window reports a view only once its latest request is drawn (a picture once 
 | `backend:saveService` | `saveService(id, changes)` | `POST /api/services/save` |
 | `backend:agents` | `agents(model)` | `GET /api/agents` |
 | `backend:saveAgent` | `saveAgent(id, settings, revision, model, check)` | `POST /api/agents/save` |
+| `backend:addAgent` | `addAgent(settings, revision, model, check)` | `POST /api/agents/add` |
+| `backend:removeAgent` | `removeAgent(id, revision, model)` | `POST /api/agents/remove` |
 | `backend:saveDefaultAgent` | `saveDefaultAgent(id, model)` | `POST /api/agents/default` |
 | `backend:tools` | `tools(agent, model)` | `GET /api/tools` |
 | `backend:saveTool` | `saveTool(name, enabled, agent, model)` | `POST /api/tools/save` |

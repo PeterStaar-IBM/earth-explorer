@@ -25,6 +25,8 @@ contextBridge.exposeInMainWorld("earthExplorer", {
   // model: the one of the chat, for what each agent can do now. settings null resets; check: only look at the result.
   agents: (model) => ipcRenderer.invoke("backend:agents", model),
   saveAgent: (id, settings, revision, model, check) => ipcRenderer.invoke("backend:saveAgent", id, settings, revision, model, check),
+  addAgent: (settings, revision, model, check) => ipcRenderer.invoke("backend:addAgent", settings, revision, model, check),
+  removeAgent: (id, revision, model) => ipcRenderer.invoke("backend:removeAgent", id, revision, model),
   saveDefaultAgent: (id, model) => ipcRenderer.invoke("backend:saveDefaultAgent", id, model),
   // The lists come in pages: without a cursor the first one, else the one after it.
   assets: (cursor, collection) => ipcRenderer.invoke("assets:list", cursor, collection),

@@ -1,7 +1,7 @@
 # The agents of the chat (/agents). To change them, copy this file to .local/config/agents.yaml.
 # Only what differs from the built-in agents is needed. A change is for the next question.
 
-# The agent of a new session: general, documents or geo.
+# The agent of a new session: general, documents, geo, or one of your own.
 default: general
 
 agents:
@@ -26,3 +26,12 @@ agents:
     exclude_tools: [query_wikidata]
     # What some inputs of tools need: tables.save for saving queries, documents.export for saving tables of documents.
     grants: [tables.save]
+  # An agent of your own (Add agent in /agents). Its ID has small letters, digits and -.
+  volcanoes:
+    # Its name is needed, at most 40 characters. about is the line in the list.
+    title: Volcanoes
+    about: Finds volcanoes, and says when they last erupted.
+    # The built-in agent that it starts from: general (the default), documents or geo.
+    based_on: geo
+    # All settings above can be used here too.
+    instructions: "Always give the year of the last known eruption, and its source."

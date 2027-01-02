@@ -584,10 +584,11 @@ async function boot() {
     const name = activeModel && agentLabel(agent, activeModel);
     const level = agent?.settings.thinking && !agent.problems.length ? agent.settings.thinking : thinkingLevel(name);
     const facts = panel.choices().find((item) => item.name === name)?.facts ?? {};
-    agentButton.textContent = agent?.title ?? "";
+    // An agent of the user can be removed while sessions still have it.
+    agentButton.textContent = agent?.title ?? "Choose an agent";
     modelName.textContent = ["", ...(name ? ["Using " + name, ...modelFacts(facts), level && `thinking: ${level}`,
       preparing === name && "getting ready…"] : ["no chat model"])].filter((part) => part || part === "").join(" · ");
-    modelLabel.hidden = !agent;
+    modelLabel.hidden = !agentPanel.agents().length;
   }
 
   // What was made ready last: the agent, its model and the day, which is in the prompt. Null after any change of
@@ -1452,7 +1453,7 @@ async function boot() {
       return;
     }
     if (command.plain && activeModel) {
-      await ask(command.plain);
+      await ask(command.plain).catch(showError);
     } else {
       if (!["clear", "help"].includes(command.name)) {
         leftView.moved();

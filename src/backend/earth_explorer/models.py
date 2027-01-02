@@ -1262,7 +1262,7 @@ def can_call_tools(agent: Agent, chat_model: str | None) -> bool:
 
 def describe_agent(toolbox: Toolbox, agent: Agent, chat_model: str | None) -> dict[str, Any]:
     """An agent for the panel: its settings, what is built in, and what it can do now."""
-    built_in = agents.BUILT_IN[agent.id]
+    built_in = agents.base_of(agent)
 
     def settings(of: Agent) -> dict[str, Any]:
         return {
@@ -1280,7 +1280,8 @@ def describe_agent(toolbox: Toolbox, agent: Agent, chat_model: str | None) -> di
         problems, allowed = [str(error)], toolbox.permissions(agent.grant)
         now = {"model": None, "thinking": None, "max_steps": None, "max_tokens": None}
     return {
-        "id": agent.id, "title": agent.title, "about": agent.about, "settings": settings(agent), "built_in": settings(built_in),
+        "id": agent.id, "title": agent.title, "about": agent.about, "based_on": agent.based_on,
+        "settings": {**settings(agent), **({"title": agent.title, "about": agent.about} if agent.based_on else {})}, "built_in": settings(built_in),
         "changed": sorted(agent.changed), "problems": problems, "now": now,
         "tools": [{"name": tool.name, "title": tool.title, "reason": allowed.excluded.get(tool.name),
                    "withheld": sorted(allowed.withheld.get(tool.name, ()))} for tool in TOOLS.values()],
@@ -1292,18 +1293,28 @@ def agents_overview(toolbox: Toolbox, chat_model: str | None) -> dict[str, Any]:
     return {
         "file": str(paths.agents_file()), "default": known.default, "revision": revision,
         "agents": [describe_agent(toolbox, agent, chat_model) for agent in known.agents.values()],
-        "most_instructions": agents.MOST_INSTRUCTIONS, "most_steps": agents.MOST_STEPS, "thinking": list(EFFORTS),
+        "most_instructions": agents.MOST_INSTRUCTIONS, "most_title": agents.MOST_TITLE, "most_about": agents.MOST_ABOUT, "most_steps": agents.MOST_STEPS, "thinking": list(EFFORTS),
         "groups": [{"id": name, "title": group.title} for name, group in GROUPS.items()],
         "grants": [{"id": name, "title": about} for name, about in GRANTS.items()],
         "operations": [{"id": name, "title": operation.title} for name, operation in analysis_operations.OPERATIONS.items()],
     }
 
 
-def change_agent(toolbox: Toolbox, wanted: Any, settings: Any, revision: Any, chat_model: str | None, write: bool) -> dict[str, Any]:
-    """Checks the settings of an agent and its model, and saves them if write. Gives the agent as it is then."""
+def check_model(settings: Any) -> None:
     model = settings.get("model") if isinstance(settings, dict) else None
     if isinstance(model, str) and model.strip() != CHAT_MODEL and not resolve(parse_document(read_document()[1])[0], model.strip()):
         raise ModelError(f"There is no model {model[:80]}. Choose one of /model, or the one that the chat uses.")
+
+
+def add_agent(toolbox: Toolbox, settings: Any, revision: Any, chat_model: str | None, write: bool) -> dict[str, Any]:
+    """Checks a new agent of the user and its model, and saves it if write. Gives the agent as it is then."""
+    check_model(settings)
+    return describe_agent(toolbox, agents.add(settings, revision, write), chat_model)
+
+
+def change_agent(toolbox: Toolbox, wanted: Any, settings: Any, revision: Any, chat_model: str | None, write: bool) -> dict[str, Any]:
+    """Checks the settings of an agent and its model, and saves them if write. Gives the agent as it is then."""
+    check_model(settings)
     return describe_agent(toolbox, agents.change(wanted, settings, revision, write), chat_model)
 
 

@@ -36,7 +36,7 @@ vendor/        the DocLang viewer, fetched by setup (Git ignores it)
 | `src/backend/earth_explorer/services.py` | The online services and `services.yaml` |
 | `src/backend/earth_explorer/navigation.py` | Where `show_view` can go: checks the view and what it names |
 | `src/backend/earth_explorer/permissions.py` | What one question may do: the groups of tools, what some of their arguments need, and advice that is only given to who may use the tools it names |
-| `src/backend/earth_explorer/agents.py` | The agents of the chat: what is built in, and what `agents.yaml` changes of it |
+| `src/backend/earth_explorer/agents.py` | The agents of the chat: what is built in, what `agents.yaml` changes of it, and the agents that the user added |
 | `src/backend/earth_explorer/prompts/common.v1.md` | What every agent is told. A line that starts with names of tools in brackets is only for who has them |
 | `src/backend/earth_explorer/prompts/general.v1.md` | The prompt of General |
 | `src/backend/earth_explorer/prompts/documents.v1.md` | The prompt of Documents |

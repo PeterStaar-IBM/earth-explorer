@@ -42,4 +42,7 @@ test("only what was changed is saved, and a built-in value is taken out of the f
   assert.deepEqual(editedSettings({ ...agent.settings }, agent), {});
   assert.deepEqual(editedSettings({ instructions: "", model: "Own", thinking: "low", tool_groups: [] }, agent),
     { instructions: null, thinking: "low", tool_groups: [] });
+  // The name of an agent of the user has no built-in value to go back to.
+  const own = { settings: { ...agent.settings, title: "Wells", about: "For wells" }, built_in: agent.built_in };
+  assert.deepEqual(editedSettings({ title: "Oil wells", about: "", instructions: "Cite." }, own), { title: "Oil wells", about: "" });
 });

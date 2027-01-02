@@ -1,9 +1,11 @@
-"""The agents of the chat: General, Documents and Geo, with the choices saved in agents.yaml.
+"""The agents of the chat: General, Documents and Geo, and those of the user, with the choices saved in agents.yaml.
 
 An agent is a prompt, what it may do (permissions.py), and maybe a model of its own."""
 
 import hashlib
+import re
 import threading
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
@@ -25,6 +27,10 @@ CHAT_MODEL = "chat"
 # The most characters of the user's own instructions for an agent.
 MOST_INSTRUCTIONS = 4_000
 MOST_STEPS = 1_000
+MOST_TITLE = 40
+MOST_ABOUT = 200
+# The ID of an agent of the user, as it is in agents.yaml and after /agents.
+OWN_ID = re.compile(r"[a-z][a-z0-9-]{0,49}")
 # One change of agents.yaml at a time.
 SAVING = threading.Lock()
 
@@ -46,6 +52,8 @@ class Agent:
     max_steps: int | None = None
     # The most tokens of one reply in the chat. It can only lower what the model may write.
     max_tokens: int | None = None
+    # The built-in agent that an agent of the user started from, or None for a built-in one.
+    based_on: str | None = None
     # The fields that agents.yaml sets. All others are built in.
     changed: frozenset[str] = frozenset()
 
@@ -102,20 +110,50 @@ def names(value: Any, where: str, known: Mapping[str, Any] | frozenset[str], sta
 
 
 FIELDS = ("instructions", "model", "thinking", "max_steps", "max_tokens", "tool_groups", "tools", "exclude_tools", "grants", "operations")
+# What only an agent of the user has.
+OWN_FIELDS = ("title", "about", "based_on")
+
+
+def one_line(value: Any, where: str, most: int) -> str:
+    text = " ".join(value.split()) if isinstance(value, str) else None
+    if text is None or len(text) > most:
+        raise AppError(f"{where} must be text of at most {most} characters.")
+    return text
+
+
+def own_agent(name: Any, settings: Any, where: str) -> Agent:
+    """An agent of the user, before its other settings: the built-in one that it is based on, with its own name."""
+    if not isinstance(name, str) or not OWN_ID.fullmatch(name):
+        raise AppError(f"{where}: the ID of an agent has small letters, digits and -, and starts with a letter, such as my-maps.")
+    title = one_line(settings["title"], f"{where}.title", MOST_TITLE)
+    if not title or title.isdigit():
+        raise AppError(f"{where}.title must be a name, and not only a number.")
+    base = settings.get("based_on")
+    base = GENERAL if base is None else base
+    if not isinstance(base, str) or base not in BUILT_IN:
+        raise AppError(f"{where}.based_on must be one of {', '.join(BUILT_IN)}.")
+    about = settings.get("about")
+    return replace(BUILT_IN[base], id=name, title=title, about=one_line("" if about is None else about, f"{where}.about", MOST_ABOUT), based_on=base)
+
+
+def base_of(agent: Agent) -> Agent:
+    """An agent without the settings of the user, for what is built in."""
+    return replace(BUILT_IN[agent.based_on], id=agent.id, title=agent.title, about=agent.about, based_on=agent.based_on) if agent.based_on else BUILT_IN[agent.id]
 
 
 def changed_agent(base: Agent, settings: Any, where: str) -> Agent:
-    """A built-in agent with the fields of agents.yaml over it. Only what is given changes: an empty list takes all away."""
+    """An agent with the fields of agents.yaml over it. Only what is given changes: an empty list takes all away."""
     from earth_explorer.models import EFFORTS  # It needs this.
 
     if settings is None:
         return base
     if not isinstance(settings, dict):
         raise AppError(f"{where} must have settings, such as model: chat.")
-    unknown = [name for name in settings if name not in FIELDS]
+    fields = (*OWN_FIELDS, *FIELDS) if base.based_on else FIELDS
+    unknown = [name for name in settings if name not in fields]
     if unknown:
-        raise AppError(f"{where}.{unknown[0]} is not a setting. Use {', '.join(FIELDS)}.")
-    given = {name: value for name, value in settings.items() if value is not None}
+        raise AppError(f"{where}.{unknown[0]} is not a setting. Use {', '.join(fields)}.")
+    given = {name: value for name, value in settings.items() if value is not None and name in FIELDS}
     changes: dict[str, Any] = {}
     if "instructions" in given:
         text = given["instructions"]
@@ -168,18 +206,28 @@ def parse(document: Mapping[str, Any]) -> Agents:
     unknown = [name for name in document if name not in ("default", "agents")]
     if unknown:
         raise AppError(f"{file}: {unknown[0]} is not a setting. Use default and agents.")
-    default = document.get("default", GENERAL)
-    if not isinstance(default, str) or default not in BUILT_IN:
-        raise AppError(f"{file}: default must be one of {', '.join(BUILT_IN)}.")
     settings = document.get("agents")
     settings = {} if settings is None else settings
     if not isinstance(settings, dict):
         raise AppError(f"{file}: agents must have the settings of {', '.join(BUILT_IN)}.")
-    unknown = [name for name in settings if name not in BUILT_IN]
-    if unknown:
-        raise AppError(f"{file}: there is no agent {unknown[0]}. The agents are {', '.join(BUILT_IN)}.")
+    bases = dict(BUILT_IN)
+    for name, own in settings.items():
+        if name in BUILT_IN:
+            continue
+        if not isinstance(own, dict) or own.get("title") is None:
+            raise AppError(f"{file}: there is no agent {name}. The agents are {', '.join(BUILT_IN)}. One of your own needs a title.")
+        agent = own_agent(name, own, f"{file}: agents.{name}")
+        # /agents takes an ID or a title, so that each must mean one agent.
+        called = {name, agent.title.casefold()}
+        for other in bases.values():
+            if called & {other.id, other.title.casefold()}:
+                raise AppError(f"{file}: agents.{name}: there is already an agent {other.title}. Give it another name.")
+        bases[name] = agent
+    default = document.get("default", GENERAL)
+    if not isinstance(default, str) or default not in bases:
+        raise AppError(f"{file}: default must be one of {', '.join(bases)}.")
     return Agents(default, MappingProxyType({
-        name: changed_agent(agent, settings.get(name), f"{file}: agents.{name}") for name, agent in BUILT_IN.items()
+        name: changed_agent(agent, settings.get(name), f"{file}: agents.{name}") for name, agent in bases.items()
     }))
 
 
@@ -197,24 +245,81 @@ def revision_of(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
+def check_revision(revision: Any, text: str) -> None:
+    if revision != revision_of(text):
+        raise AppError(f"{paths.agents_file().name} changed since you opened this. Nothing was saved: open it again to see what it has now.")
+
+
+def entries_of(document: Mapping[str, Any]) -> dict[str, Any]:
+    saved = document.get("agents")
+    return saved if isinstance(saved, dict) else {}
+
+
+def add(settings: Any, revision: Any, write: bool = True) -> Agent:
+    """Saves a new agent of the user, or only checks it. settings has its title, and maybe about, based_on and what
+    every agent has. Its ID comes from its title, and stays when the title changes."""
+    with SAVING:
+        text, document = read_yaml(paths.agents_file())
+        known = parse(document).agents
+        if not isinstance(settings, dict):
+            raise AppError("Give the settings of the agent.")
+        title = settings.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise AppError("Give the agent a name.")
+        if write:
+            check_revision(revision, text)
+        plain = unicodedata.normalize("NFKD", title).encode("ascii", "ignore").decode().lower()
+        start = re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:MOST_TITLE].strip("-")
+        start = start if start[:1].isalpha() else f"agent-{start}".strip("-")
+        taken = {*known, *(agent.title.casefold() for agent in known.values())}
+        # A title that is there already is an error of parse, and not another number.
+        if " ".join(title.split()).casefold() in taken:
+            raise AppError(f"There is already an agent {' '.join(title.split())}. Give it another name.")
+        name = next(each for each in (start, *(f"{start}-{number}" for number in range(2, len(taken) + 3))) if each not in taken)
+        entries = entries_of(document)
+        entries[name] = {key: value for key, value in settings.items() if value is not None}
+        document["agents"] = entries
+        found = parse(document).agents[name]
+        if write:
+            write_yaml(paths.agents_file(), text, document)
+        return found
+
+
+def remove(wanted: Any, revision: Any) -> None:
+    """Takes an agent of the user away. When new sessions start with it, they start with General again."""
+    with SAVING:
+        text, document = read_yaml(paths.agents_file())
+        entries = entries_of(document)
+        if not isinstance(wanted, str) or wanted in BUILT_IN or wanted not in entries:
+            raise AppError("Only an agent of your own can be removed.")
+        check_revision(revision, text)
+        entries.pop(wanted)
+        if not entries:
+            document.pop("agents")
+        if document.get("default") == wanted:
+            document.pop("default")
+        parse(document)
+        write_yaml(paths.agents_file(), text, document)
+
+
 def change(wanted: Any, settings: Any, revision: Any, write: bool = True) -> Agent:
     """Saves the settings of one agent, or only checks them. A setting of None goes back to the built-in one, and None
     for all of them resets the agent. revision: of the file that the user saw, so that nothing is lost that somebody
     else saved since."""
     with SAVING:
         text, document = read_yaml(paths.agents_file())
-        if wanted not in BUILT_IN:
+        entries = entries_of(document)
+        if not isinstance(wanted, str) or wanted not in {*BUILT_IN, *entries}:
             raise AppError("There is no such agent.")
         if settings is not None and not isinstance(settings, dict):
             raise AppError("Give the settings of the agent.")
-        if write and revision != revision_of(text):
-            raise AppError(f"{paths.agents_file().name} changed since you opened this agent. Nothing was saved: open it again to see what it has now.")
-        saved = document.get("agents")
-        entries = saved if isinstance(saved, dict) else {}
+        if write:
+            check_revision(revision, text)
         entry = entries.get(wanted)
         entry = entry if isinstance(entry, dict) else {}
         if settings is None:
-            entry = {}
+            # An agent of the user keeps its name, and what it is based on.
+            entry = {} if wanted in BUILT_IN else {name: entry[name] for name in OWN_FIELDS if name in entry}
         for name, value in (settings or {}).items():
             if value is None:
                 entry.pop(name, None)
@@ -239,7 +344,7 @@ def set_default(wanted: Any) -> None:
     """The agent of new sessions."""
     with SAVING:
         text, document = read_yaml(paths.agents_file())
-        if not isinstance(wanted, str) or wanted not in BUILT_IN:
+        if not isinstance(wanted, str) or wanted not in {*BUILT_IN, *entries_of(document)}:
             raise AppError("There is no such agent.")
         if wanted == GENERAL:
             document.pop("default", None)
